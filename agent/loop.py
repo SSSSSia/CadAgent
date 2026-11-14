@@ -157,6 +157,19 @@ class AgentLoop:
         while self._steering:
             self._controller.session.add_user_message(self._steering.pop(0))
 
+    def _finish_action(self, **fields) -> LoopAction:
+        """Build a FINISH action, first draining queued steering.
+
+        A turn can end without ever reaching the next LLM call boundary
+        (plain-text finish, stop, API error, iteration cap) — so
+        prepare_llm_call is never entered and its drain never runs. Without
+        this, input the panel already announced as queued would silently
+        vanish with the loop (S11-R2).
+        """
+        if self._steering:
+            self._drain_steering()
+        return LoopAction(kind=LoopActionKind.FINISH, **fields)
+
     def start(self, user_text: str) -> LoopAction:
         ctx = self._build_context()
         system_content = AGENT_SYSTEM_PROMPT.replace("{context}", ctx)
@@ -225,16 +238,14 @@ class AgentLoop:
 
     def prepare_llm_call(self) -> LoopAction:
         if self._stopped:
-            return LoopAction(
-                kind=LoopActionKind.FINISH,
+            return self._finish_action(
                 success=False,
                 summary="Agent stopped.",
                 iterations=self._iteration,
             )
 
         if self._iteration >= _config.MAX_ITERATIONS:
-            return LoopAction(
-                kind=LoopActionKind.FINISH,
+            return self._finish_action(
                 success=False,
                 summary="Max iterations reached.",
                 iterations=self._iteration,
@@ -273,8 +284,7 @@ class AgentLoop:
         choices = data.get("choices") or []
         if not choices:
             # Malformed/empty API response — never index blindly (S2-A10)
-            return LoopAction(
-                kind=LoopActionKind.FINISH,
+            return self._finish_action(
                 success=False,
                 summary="API returned a malformed or empty response.",
                 iterations=self._iteration,
@@ -289,16 +299,25 @@ class AgentLoop:
             f"has_tool_calls={has_tools}, content_len={len(content)}"
         )
 
-        self._controller.session.add_assistant_message(assistant_msg)
-
         if finish_reason == "interrupted" or data.get("interrupted"):
             self._stopped = True
+            # An interrupted stream often cuts tool_calls mid-JSON. Keeping
+            # them in history poisons every later request: the API demands a
+            # tool result for each tool_call, which never arrives, so every
+            # following turn fails with HTTP 400 until the session is
+            # abandoned (S11-R2). Drop them; the partial prose stays.
+            if assistant_msg.get("tool_calls"):
+                assistant_msg = {
+                    key: value for key, value in assistant_msg.items()
+                    if key != "tool_calls"
+                }
+        self._controller.session.add_assistant_message(assistant_msg)
+
         # User pressed stop during this stream: keep the partial answer in
         # history but finish as an interrupted turn — never present the
         # truncated text as a successful final answer (S3-D7).
         if self._stopped:
-            return LoopAction(
-                kind=LoopActionKind.FINISH,
+            return self._finish_action(
                 success=False,
                 summary="Stopped by user.",
                 from_stream=False,
@@ -323,8 +342,7 @@ class AgentLoop:
                 allowed, reason = self._check_quality_gate()
                 if not allowed:
                     return self._quality_gate_block(reason)
-                return LoopAction(
-                    kind=LoopActionKind.FINISH,
+                return self._finish_action(
                     success=True,
                     summary=content,
                     from_stream=has_streaming_text,
@@ -351,8 +369,7 @@ class AgentLoop:
             allowed, reason = self._check_quality_gate()
             if not allowed:
                 return self._quality_gate_block(reason)
-            return LoopAction(
-                kind=LoopActionKind.FINISH,
+            return self._finish_action(
                 success=True,
                 summary=content,
                 iterations=self._iteration,
@@ -362,8 +379,7 @@ class AgentLoop:
         allowed, reason = self._check_quality_gate()
         if not allowed:
             return self._quality_gate_block(reason)
-        return LoopAction(
-            kind=LoopActionKind.FINISH,
+        return self._finish_action(
             success=True,
             summary=content,
             from_stream=has_streaming_text,
@@ -497,8 +513,7 @@ class AgentLoop:
                 f"Quality gate escape hatch: {self._quality_gate_blocks} blocks, "
                 f"allowing FINISH with failure"
             )
-            return LoopAction(
-                kind=LoopActionKind.FINISH,
+            return self._finish_action(
                 success=False,
                 summary=(
                     f"Agent stopped after quality gate blocked {self._quality_gate_blocks} "
@@ -635,8 +650,7 @@ class AgentLoop:
         return ""
 
     def handle_error(self, error_msg: str) -> LoopAction:
-        return LoopAction(
-            kind=LoopActionKind.FINISH,
+        return self._finish_action(
             success=False,
             summary=f"API error: {error_msg}",
             iterations=self._iteration,

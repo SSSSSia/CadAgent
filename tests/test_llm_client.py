@@ -230,6 +230,82 @@ class TestCancelSlices:
         assert len(seen) == 1
         assert seen[0] > 5
 
+    def test_open_cancel_stops_within_a_slice(self, monkeypatch):
+        """Stop during a slow first byte must land in ~one second, not at
+        the full deadline (S11-R2)."""
+        flag = threading.Event()
+        release = threading.Event()
+
+        def fake_urlopen(req, timeout=None):
+            release.wait(10)  # blocks like a reasoning model thinking
+            return io.BytesIO(b"")
+
+        monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+        def set_cancel():
+            time.sleep(0.2)
+            flag.set()
+
+        threading.Thread(target=set_cancel, daemon=True).start()
+        started = time.monotonic()
+        try:
+            llm._open_cancellable(object(), time.monotonic() + 30, flag)
+            raise AssertionError("should have cancelled")
+        except llm.LlmCancelled:
+            pass
+        assert time.monotonic() - started < 5
+        release.set()
+
+    def test_natural_eof_wins_over_cancel(self):
+        """A stream that ends while Stop is pressed stays a complete
+        response, not a cancellation (S11-R2)."""
+        flag = threading.Event()
+
+        class _EofCancelResponse:
+            def __init__(self):
+                self._reads = 0
+
+            def readline(self):
+                self._reads += 1
+                if self._reads == 1:
+                    return b'data: {"choices":[{"delta":{"content":"done"}}]}\n'
+                # Cancel fires on the EOF read itself, after a beat so the
+                # consumer's post-yield check has already passed.
+                time.sleep(0.05)
+                flag.set()
+                return b""
+
+            def close(self):
+                pass
+
+        resp = _EofCancelResponse()
+        lines = list(llm._iter_lines(resp, time.monotonic() + 5, flag))
+        assert len(lines) == 1
+
+    def test_stream_options_dropped_on_400(self, monkeypatch):
+        """Providers rejecting stream_options with HTTP 400 get exactly one
+        retry without it, so usage calibration never breaks the call."""
+        payloads = []
+        monkeypatch.setattr(
+            llm, "_make_request",
+            # copy: the 400-fallback mutates the live payload dict
+            lambda payload: payloads.append(dict(payload)) or object(),
+        )
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(1)
+            if len(calls) == 1:
+                raise _http_error(400)
+            return io.BytesIO(b"data: [DONE]\n\n")
+
+        monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+        out = list(llm.call_llm_streaming([{"role": "user", "content": "x"}]))
+        assert out == []
+        assert len(payloads) == 2
+        assert "stream_options" in payloads[0]
+        assert "stream_options" not in payloads[1]
+
     def test_slow_first_byte_is_a_single_request(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 

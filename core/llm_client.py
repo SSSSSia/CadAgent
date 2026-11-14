@@ -127,10 +127,11 @@ def _open_cancellable(request, deadline: float, cancel_event):
     urllib's timeout covers the whole request. A one-second timeout here
     drops the connection while a reasoning model is still thinking, then
     the next loop opens a new request and the panel spins until
-    LLM_TIMEOUT. The open therefore uses the remaining deadline. Stop
-    during the body is handled by ``_iter_lines``, which shortens the
-    socket timeout after the headers arrive. HTTP 429/5xx keep the
-    existing retry budget.
+    LLM_TIMEOUT. The open therefore runs with the remaining deadline on a
+    side thread, and the wait is polled in one-second slices: Stop
+    abandons the wait within about a second instead of hanging until the
+    full deadline (S11-R2). The abandoned opener is a daemon bounded by
+    that same deadline. HTTP 429/5xx keep the existing retry budget.
     """
     last_error = None
     attempt = 0
@@ -142,14 +143,39 @@ def _open_cancellable(request, deadline: float, cancel_event):
             if last_error is not None:
                 raise last_error
             raise TimeoutError("LLM request timed out")
-        try:
-            return urllib.request.urlopen(request, timeout=remaining)
-        except urllib.error.HTTPError as e:
+        opened: queue.Queue = queue.Queue()
+
+        def _opener(timeout=remaining):
+            try:
+                opened.put(urllib.request.urlopen(request, timeout=timeout))
+            except BaseException as exc:  # re-raised with retry budget below
+                opened.put(exc)
+
+        threading.Thread(
+            target=_opener, name="cadagent-llm-open", daemon=True,
+        ).start()
+        item = None
+        while True:
+            try:
+                item = opened.get(timeout=min(_READ_SLICE_S, max(remaining, 0.0)))
+                break
+            except queue.Empty:
+                if _cancel_is_set(cancel_event):
+                    raise LlmCancelled()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if last_error is not None:
+                        raise last_error
+                    raise TimeoutError("LLM request timed out")
+        if not isinstance(item, BaseException):
+            return item
+        e = item
+        if isinstance(e, urllib.error.HTTPError):
             if e.code != 429 and e.code < 500:
-                raise
+                raise e
             last_error = e
             if attempt >= _MAX_RETRIES:
-                raise
+                raise e
             retry_after = _parse_retry_after(e.headers)
             try:
                 e.close()
@@ -161,19 +187,19 @@ def _open_cancellable(request, deadline: float, cancel_event):
             )
             attempt += 1
             _interruptible_sleep(delay, cancel_event)
-        except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as e:
-            reason = getattr(e, "reason", e)
-            if isinstance(e, (TimeoutError, socket.timeout)) or isinstance(
-                reason, (TimeoutError, socket.timeout)
-            ):
-                last_error = TimeoutError("LLM request timed out")
-                continue
-            last_error = e
-            if attempt >= _MAX_RETRIES:
-                raise
-            delay = min(_RETRY_BACKOFF * (2 ** attempt), _RETRY_MAX_SLEEP)
-            attempt += 1
-            _interruptible_sleep(delay, cancel_event)
+            continue
+        reason = getattr(e, "reason", e)
+        if isinstance(e, (TimeoutError, socket.timeout)) or isinstance(
+            reason, (TimeoutError, socket.timeout)
+        ):
+            last_error = TimeoutError("LLM request timed out")
+            continue
+        last_error = e
+        if attempt >= _MAX_RETRIES:
+            raise e
+        delay = min(_RETRY_BACKOFF * (2 ** attempt), _RETRY_MAX_SLEEP)
+        attempt += 1
+        _interruptible_sleep(delay, cancel_event)
 
 
 def _response_socket(resp):
@@ -250,8 +276,10 @@ def _iter_lines(resp, deadline: float, cancel_event):
                 raise LlmCancelled()
             raise item
         if not item:
-            if _cancel_is_set(cancel_event):
-                raise LlmCancelled()
+            # Natural end of stream: the response is complete even if Stop
+            # was pressed in the same instant. Reclassifying a finished
+            # response as cancelled would only mislabel the turn (S11-R2);
+            # the loop's own stop flag still ends the turn as stopped.
             return
         yield item
         if _cancel_is_set(cancel_event):
@@ -296,9 +324,24 @@ def call_llm_streaming(messages: list[dict],
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
+    # Ask the provider for the usage block so token estimates get
+    # calibrated with real numbers (S2-B4). Without this the usage chunk
+    # never arrives and the calibration path is dead code. Providers that
+    # reject the unknown field with HTTP 400 are retried once without it.
+    payload["stream_options"] = {"include_usage": True}
 
     deadline = time.monotonic() + float(_config.LLM_TIMEOUT)
-    resp = _open_cancellable(_make_request(payload), deadline, cancel_event)
+    try:
+        resp = _open_cancellable(_make_request(payload), deadline, cancel_event)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 400:
+            raise
+        try:
+            exc.close()
+        except Exception:
+            pass
+        payload.pop("stream_options", None)
+        resp = _open_cancellable(_make_request(payload), deadline, cancel_event)
     try:
         for raw_line in _iter_lines(resp, deadline, cancel_event):
             line = raw_line.decode("utf-8", errors="replace").strip()

@@ -159,8 +159,14 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         # a still-running thread is never garbage-collected (Qt fatal:
         # "Destroyed while thread is still running") — S1-D1/D2.
         self._llm_threads: list = []
+        # Monotonic id of the current LLM call. Events emitted by an older
+        # call's thread (Stop pressed mid-stream, then send again) carry a
+        # stale id and are dropped instead of polluting the new turn (S11-R2).
+        self._llm_seq = 0
         self._streaming_text = ""
         self._stream_replace_start = 0
+        self._stream_replace_end = 0
+        self._bubble_active = False
         self._stream_timer = None
         self._theme_colors = None
         self._store = SessionStore()
@@ -187,6 +193,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         self._turn_active = False
         self._streaming_text = ""
         self._stream_replace_start = 0
+        self._stream_replace_end = 0
+        self._bubble_active = False
         if self._stream_timer and self._stream_timer.isActive():
             self._stream_timer.stop()
 
@@ -315,6 +323,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         )
         self._turn_active = False
         self._streaming_text = ""
+        self._bubble_active = False
         if self._stream_timer and self._stream_timer.isActive():
             self._stream_timer.stop()
         if self._controller is not None and self._loop is not None:
@@ -387,9 +396,19 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         self._update_token_label(action.token_used, action.token_budget, action.token_trimmed)
         clear_llm_cancel()
         thread = _LlmCallThread(action.messages, action.tools, parent=self)
-        thread.chunkReady.connect(self._on_stream_chunk)
-        thread.streamDone.connect(self._on_stream_done)
-        thread.error.connect(self._on_llm_error)
+        # Tag the thread with this call's sequence number; the handlers drop
+        # events from any older thread (S11-R2).
+        self._llm_seq += 1
+        thread.llm_seq = self._llm_seq
+        thread.chunkReady.connect(
+            lambda delta, t=thread: self._on_stream_chunk(delta, t),
+        )
+        thread.streamDone.connect(
+            lambda data, t=thread: self._on_stream_done(data, t),
+        )
+        thread.error.connect(
+            lambda msg, t=thread: self._on_llm_error(msg, t),
+        )
         thread.finished.connect(lambda t=thread: self._forget_thread(t))
         self._llm_threads.append(thread)
         thread.start()
@@ -423,12 +442,19 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
                     "LLM thread did not stop within "
                     f"{wait_ms}ms; it will finish in the background"
                 )
+                # Detach from the panel before it dies: Qt destroys parented
+                # children with the parent, which would hard-abort on a
+                # still-running thread (S11-R2). The filter below keeps the
+                # Python reference alive until the thread ends by itself.
+                thread.setParent(None)
         self._llm_threads = [
             thread for thread in self._llm_threads if thread.isRunning()
         ]
 
-    def _on_stream_done(self, data):
+    def _on_stream_done(self, data, thread=None):
         """Streaming complete — finalize display, then route response."""
+        if thread is not None and getattr(thread, "llm_seq", None) != self._llm_seq:
+            return  # late event from an abandoned call (S11-R2)
         if self._controller is None:
             self._remove_streaming_bubble()
             return
@@ -464,7 +490,9 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
                 summary=f"Internal error: {e}",
             ))
 
-    def _on_llm_error(self, msg):
+    def _on_llm_error(self, msg, thread=None):
+        if thread is not None and getattr(thread, "llm_seq", None) != self._llm_seq:
+            return  # late event from an abandoned call (S11-R2)
         log_warning(f"LLM API error: {msg}")
         self._remove_streaming_bubble()
         if self._controller is None:
@@ -620,21 +648,14 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
             )
             if reply != QtWidgets.QMessageBox.Yes:
                 return
-        # Stop the running threads and disconnect signals so stale
-        # streamDone / chunkReady don't hit the cleared state below.
+        # Stop the running threads. Stale streamDone / chunkReady events
+        # from those threads are dropped by the per-call sequence guard
+        # (S11-R2); a bound-method disconnect no longer matches the lambda
+        # connections used since then.
         if self._loop:
             self._loop.request_stop()
         request_llm_cancel()
-        for thread in self._live_threads():
-            for sig, slot in (
-                (thread.chunkReady, self._on_stream_chunk),
-                (thread.streamDone, self._on_stream_done),
-                (thread.error, self._on_llm_error),
-            ):
-                try:
-                    sig.disconnect(slot)
-                except (TypeError, RuntimeError):
-                    pass
+        self._llm_seq += 1
         self._shutdown_threads(3000)
         self._store.save_if_not_empty(self._session)
         self._session = ChatSession()

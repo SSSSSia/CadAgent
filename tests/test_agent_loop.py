@@ -912,14 +912,117 @@ class TestSteeringQueue:
         loop.request_stop()
         assert loop.queue_steering("too late") is False
 
-    def test_steering_not_injected_when_max_iterations_reached(self):
+    def test_steering_preserved_when_max_iterations_reached(self):
         loop, ctrl = _make_loop()
         loop._iteration = _config.MAX_ITERATIONS
-        loop.queue_steering("ignored")
+        loop.queue_steering("preserved for next turn")
         action = loop.prepare_llm_call()
         assert action.kind == LoopActionKind.FINISH
-        assert not any(m.get("content") == "ignored"
-                       for m in ctrl.session.get_messages())
+        # S11-R2: the panel already announced the line as queued — a turn
+        # ending at the iteration cap must keep it in the session for the
+        # next turn instead of silently dropping it.
+        assert any(m.get("content") == "preserved for next turn"
+                   for m in ctrl.session.get_messages())
+
+
+class TestSteeringDrainedOnEveryFinish:
+    """Every FINISH path drains queued steering into the session (S11-R2).
+
+    A plain-text finish, an API error, or the iteration cap never reaches
+    the next prepare_llm_call boundary, where the drain used to live — the
+    panel had already told the user the input was queued."""
+
+    def test_steering_drained_on_plain_text_finish(self):
+        loop, ctrl = _make_loop()
+        loop.prepare_llm_call()
+        loop.queue_steering("make it wider")
+        action = loop.handle_stream_done(
+            {"choices": [{"message": {"content": "Done."},
+                          "finish_reason": "stop"}]},
+            has_streaming_text=False,
+        )
+        assert action.kind == LoopActionKind.FINISH
+        assert any(m.get("content") == "make it wider"
+                   for m in ctrl.session.get_messages())
+
+    def test_steering_drained_on_api_error_finish(self):
+        loop, ctrl = _make_loop()
+        loop.prepare_llm_call()
+        loop.queue_steering("retry with fewer holes")
+        action = loop.handle_error("HTTP 502")
+        assert action.kind == LoopActionKind.FINISH
+        assert any(m.get("content") == "retry with fewer holes"
+                   for m in ctrl.session.get_messages())
+
+    def test_stopped_finish_keeps_earlier_steering(self):
+        loop, ctrl = _make_loop()
+        loop.prepare_llm_call()
+        loop.queue_steering("note the fillet")
+        loop.request_stop()
+        action = loop.handle_stream_done(
+            {"choices": [{"message": {"content": "partial"},
+                          "finish_reason": "stop"}]},
+            has_streaming_text=True,
+        )
+        assert action.success is False
+        assert any(m.get("content") == "note the fillet"
+                   for m in ctrl.session.get_messages())
+
+
+class TestInterruptedToolCallsStripped:
+    """Interrupted tool_calls must not enter the session (S11-R2).
+
+    A truncated tool_call's arguments are incomplete JSON; keeping them in
+    history makes every later request fail the API's tool-result pairing
+    rule until the session is abandoned."""
+
+    def test_interrupted_tool_calls_not_written_to_history(self):
+        loop, ctrl = _make_loop()
+        loop.prepare_llm_call()
+        data = {
+            "choices": [{
+                "message": {
+                    "content": "part",
+                    "tool_calls": [{
+                        "id": "call_1", "type": "function",
+                        "function": {
+                            "name": "execute_code",
+                            "arguments": '{"code": "cq.Work',
+                        },
+                    }],
+                },
+                "finish_reason": "interrupted",
+            }],
+            "interrupted": True,
+        }
+        action = loop.handle_stream_done(data, has_streaming_text=True)
+        assert action.kind == LoopActionKind.FINISH
+        assert action.success is False
+        msgs = ctrl.session.get_messages()
+        assistant = [m for m in msgs if m.get("role") == "assistant"]
+        assert assistant and assistant[-1].get("content") == "part"
+        assert not any("tool_calls" in m for m in msgs)
+
+    def test_tool_calls_kept_on_normal_completion(self):
+        loop, _ = _make_loop()
+        loop.prepare_llm_call()
+        data = {
+            "choices": [{
+                "message": {
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call_1", "type": "function",
+                        "function": {"name": "execute_code",
+                                     "arguments": '{"code": "pass"}'},
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+        }
+        action = loop.handle_stream_done(data, has_streaming_text=False)
+        assert action.kind == LoopActionKind.EXECUTE_TOOLS
+        msgs = loop._controller.session.get_messages()
+        assert any("tool_calls" in m for m in msgs if m.get("role") == "assistant")
 
 
 class TestStoppedStreamSemantics:

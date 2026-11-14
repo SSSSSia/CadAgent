@@ -106,9 +106,15 @@ class _PanelStreamMixin:
         cursor.movePosition(cursor.MoveOperation.End)
         self._stream_replace_start = cursor.position()
         self._append_agent_msg("")
+        cursor = self.chat_display.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self._stream_replace_end = cursor.position()
+        self._bubble_active = True
 
-    def _on_stream_chunk(self, delta_text):
+    def _on_stream_chunk(self, delta_text, thread=None):
         """Accumulate streaming text and schedule a batched UI update."""
+        if thread is not None and getattr(thread, "llm_seq", None) != self._llm_seq:
+            return  # late event from an abandoned call (S11-R2)
         if self._loop.mode == "react" if self._loop else False:
             return
         self._streaming_text += delta_text
@@ -121,12 +127,20 @@ class _PanelStreamMixin:
             self._stream_timer.start()
 
     def _update_streaming_display(self):
-        """Replace the streaming bubble with current accumulated text."""
+        """Replace the streaming bubble with current accumulated text.
+
+        The replacement spans exactly [start, end] of the bubble. Rewriting
+        to document-end used to swallow steering messages appended after the
+        bubble while a turn was running (S11-R2).
+        """
         if not self._streaming_text:
             return
         doc = self.chat_display.document()
         max_pos = doc.characterCount() - 1
         start = min(self._stream_replace_start, max(0, max_pos))
+        end = min(self._stream_replace_end, max(0, max_pos))
+        if end < start:
+            end = start
         c = self._get_colors()
         html = markdown_to_html(
             self._streaming_text,
@@ -142,28 +156,42 @@ class _PanelStreamMixin:
         )
         cursor = QTextCursor(doc)
         cursor.setPosition(start)
-        cursor.movePosition(cursor.MoveOperation.End, cursor.MoveMode.KeepAnchor)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         cursor.removeSelectedText()
         cursor.insertHtml(bubble)
+        self._stream_replace_end = cursor.position()
         self._compact_blocks_from(start)
         self._scroll_bottom()
 
     def _finalize_streaming_bubble(self):
         """Final re-render of the streaming bubble after stream ends."""
+        if not getattr(self, "_bubble_active", False):
+            return
         if self._stream_timer and self._stream_timer.isActive():
             self._stream_timer.stop()
         if self._streaming_text:
             self._update_streaming_display()
+        self._bubble_active = False
 
     def _remove_streaming_bubble(self):
         """Remove the streaming placeholder bubble (for tool_calls with no text)."""
+        if not getattr(self, "_bubble_active", False):
+            # No bubble was started for this round (ReAct mode) — removing
+            # from a stale cursor position used to wipe chat history (S11-R2)
+            return
         if self._stream_timer and self._stream_timer.isActive():
             self._stream_timer.stop()
         doc = self.chat_display.document()
         max_pos = doc.characterCount() - 1
         start = min(self._stream_replace_start, max(0, max_pos))
+        end = min(self._stream_replace_end, max(0, max_pos))
+        if end < start:
+            end = start
         cursor = QTextCursor(doc)
         cursor.setPosition(start)
-        cursor.movePosition(cursor.MoveOperation.End, cursor.MoveMode.KeepAnchor)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         cursor.removeSelectedText()
         self._streaming_text = ""
+        self._stream_replace_start = 0
+        self._stream_replace_end = 0
+        self._bubble_active = False
