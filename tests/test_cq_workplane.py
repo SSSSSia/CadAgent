@@ -105,7 +105,25 @@ class _MockShape:
         self.rotated = getattr(self, "rotated", 0) + angle
 
     def mirror(self, base, normal):
-        pass  # no-op in mock
+        """FreeCAD mirror() returns a NEW shape reflected through the plane
+        (base point + normal) and never mutates the original (S11-R1 probe)."""
+        n = (normal.x, normal.y, normal.z)
+        axis = max(range(3), key=lambda i: abs(n[i]))
+        if abs(n[axis]) < 1e-12:
+            raise ValueError("gp_Dir() - input vector has zero norm")
+        c = (base.x, base.y, base.z)[axis]
+        spans = [(self.bounds[0], self.bounds[3]),
+                 (self.bounds[1], self.bounds[4]),
+                 (self.bounds[2], self.bounds[5])]
+        lo, hi = spans[axis]
+        spans[axis] = (2 * c - hi, 2 * c - lo)
+        return _MockShape(
+            shape_type=self.shape_type,
+            volume=self.volume,
+            solids=[self],
+            bounds=(spans[0][0], spans[1][0], spans[2][0],
+                    spans[0][1], spans[1][1], spans[2][1]),
+        )
 
     @property
     def BoundBox(self):
@@ -330,6 +348,14 @@ def _make_fc_mock():
         def extrude(self, vec):
             return _MockShape(shape_type="Solid", volume=500,
                               bounds=(0, 0, 0, 0, 0, vec.z))
+
+        def revolve(self, base, direction, angle):
+            # cq.py revolves a Part.Face (S11-R1) — same stand-in as _Wire
+            return _MockShape(
+                shape_type="Solid",
+                volume=abs(float(angle)) * 10,
+                bounds=(-10, -10, -10, 10, 10, 10),
+            )
 
     part.Face = _Face
 
@@ -841,10 +867,19 @@ def test_rotate_returns_new_wp():
     assert len(rotated._shapes) == 1
 
 
-def test_mirror_xy():
-    wp = Workplane("XY").box(10, 10, 10)
+def test_mirror_xy_flips_and_keeps_original():
+    wp = Workplane("XY").workplane(origin=(0, 0, 10)).box(10, 10, 10)
     mirrored = wp.mirror("XY")
     assert mirrored is not wp
+    # box centered at z=10 spans z 5..15; mirrored through z=0 → z −15..−5
+    assert math.isclose(mirrored.solid().bounds[2], -15.0, abs_tol=1e-9)
+    assert math.isclose(mirrored.solid().bounds[5], -5.0, abs_tol=1e-9)
+    # the original must stay put — the pre-S11-R1 bug dropped the result
+    assert math.isclose(wp.solid().bounds[2], 5.0, abs_tol=1e-9)
+    assert math.isclose(wp.solid().bounds[5], 15.0, abs_tol=1e-9)
+    assert math.isclose(
+        mirrored.solid().volume, wp.solid().volume, rel_tol=1e-9,
+    )
 
 
 def test_mirror_invalid_plane_raises():
@@ -1070,6 +1105,38 @@ def test_cbore_hole_cuts_both_diameters():
     drilled = solid.cboreHole(2, 4, 2)
     removed = math.pi * 10.1 + math.pi * 4 * 2
     assert math.isclose(drilled.solid().volume, 1000 - removed, rel_tol=1e-9)
+
+
+def test_blind_hole_cutter_is_anchored_at_the_top_face(monkeypatch):
+    seen = {}
+
+    def record_cut(a, b):
+        seen["cutter"] = b
+        return _MockShape(shape_type="Solid", volume=a.volume - b.volume,
+                          bounds=a.bounds)
+
+    plate = Workplane("XY").circle(20).extrude(10)  # local z 0..10
+    monkeypatch.setattr(_cq_mod, "safe_cut", record_cut)
+    drilled = plate.hole(2, depth=4)
+    cutter = seen["cutter"]
+    # the blind cutter must reach from the top face (z=10) down 4, not sit
+    # below the workplane where an upward-extruded plate has no material
+    assert math.isclose(cutter.bounds[2], 6.0, abs_tol=1e-9)
+    assert math.isclose(cutter.bounds[5], 10.0, abs_tol=1e-9)
+    assert math.isclose(
+        drilled.solid().volume, plate.solid().volume - math.pi * 4,
+        rel_tol=1e-9,
+    )
+
+
+def test_drill_raises_when_location_misses_the_solid(monkeypatch):
+    solid = Workplane("XY").box(10, 10, 10)
+    monkeypatch.setattr(_cq_mod, "safe_cut", lambda a, b: a)
+    try:
+        solid.hole(2)
+        assert False, "a cutter that removes nothing must raise"
+    except ValueError as exc:
+        assert "removed no material" in str(exc)
 
 
 def test_polar_array_drills_every_location():

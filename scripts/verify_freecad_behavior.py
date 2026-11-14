@@ -459,6 +459,56 @@ def part_c(workdir):
         f"before={before:.2f} after={after:.2f} note={rounded._edge_note}",
     )
 
+    # --- C12: mirror returns a genuinely mirrored solid (S11-R1) ---
+    plate = Workplane("XY").circle(20).extrude(10)  # z 0..10
+    mirrored = plate.mirror("XY")  # through z=0 → z −10..0
+    mb = mirrored.solid().BoundBox
+    pb = plate.solid().BoundBox
+    _report(
+        abs(mb.ZMin - (-10.0)) < 1e-6 and abs(mb.ZMax) < 1e-6
+        and abs(pb.ZMin) < 1e-6 and abs(pb.ZMax - 10.0) < 1e-6
+        and abs(mirrored.solid().Volume - plate.solid().Volume) < 1e-6,
+        "C12 mirror('XY') flips the solid and keeps the original",
+        f"mirrored z {mb.ZMin:.3f}..{mb.ZMax:.3f} "
+        f"plate z {pb.ZMin:.3f}..{pb.ZMax:.3f}",
+    )
+
+    # --- C13: blind hole drills from the solid's top face (S11-R1) ---
+    blind = Workplane("XY").circle(20).extrude(10).hole(4, depth=5)
+    blind_vol = blind.solid().Volume
+    blind_expected = math.pi * 20 * 20 * 10 - math.pi * 2 * 2 * 5
+    _report(
+        abs(blind_vol - blind_expected) / blind_expected < 0.02,
+        "C13 hole(d, depth=5) drills 5 deep from the top face",
+        f"vol={blind_vol:.2f} expected≈{blind_expected:.2f}",
+    )
+
+    # --- C14: counterbore sits at the top face (S11-R1) ---
+    cbored = Workplane("XY").circle(20).extrude(10).cboreHole(4, 8, 2)
+    cb_vol = cbored.solid().Volume
+    # through hole r=2 plus the r=4 collar 2 deep at the top face
+    cb_expected = (math.pi * 20 * 20 * 10
+                   - math.pi * 2 * 2 * 10
+                   - math.pi * (4 * 4 - 2 * 2) * 2)
+    _report(
+        abs(cb_vol - cb_expected) / cb_expected < 0.02,
+        "C14 cboreHole leaves a counterbore at the top face",
+        f"vol={cb_vol:.2f} expected≈{cb_expected:.2f}",
+    )
+
+    # --- C15: partial-angle revolve yields a Solid, not a Shell (S11-R1) ---
+    quarter = (Workplane("XY")
+               .moveTo(20, 0).lineTo(40, 0).lineTo(40, 10).lineTo(20, 10).close()
+               .revolve(90, axis="Y"))
+    qshape = quarter.solid()
+    q_expected = 0.25 * math.pi * (40 * 40 - 20 * 20) * 10
+    _report(
+        qshape.ShapeType == "Solid" and qshape.isValid()
+        and abs(qshape.Volume - q_expected) / q_expected < 0.02,
+        "C15 revolve(90) of a closed profile is a Solid",
+        f"type={qshape.ShapeType} vol={qshape.Volume:.2f} expected≈{q_expected:.2f}",
+    )
+
     _close_all_documents()
 
 

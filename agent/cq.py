@@ -554,9 +554,10 @@ class Workplane:
             base = _fc_vec(*mirror_plane[0])
             normal = _fc_vec(*mirror_plane[1])
 
-        new_shape = self.solid().copy()
-        new_shape.mirror(base, normal)
-        return self._copy(shapes=[new_shape], keep_primitive=False)
+        # FreeCAD mirror() returns a NEW shape and never mutates the original
+        # (probed on FreeCAD 1.1.1); dropping the return value silently no-ops.
+        mirrored = self.solid().mirror(base, normal)
+        return self._copy(shapes=[mirrored], keep_primitive=False)
 
     # -- Holes, shell, edge dress, revolve (S8) -----------------------------
 
@@ -564,7 +565,9 @@ class Workplane:
         """Drill a round hole at each pending location (or the origin).
 
         depth=None cuts through the solid along the plane normal. A finite
-        depth drills along -normal from the workplane.
+        depth drills that deep into the solid from its top face (the face
+        farthest along +normal), so a plate extruded upward gets the blind
+        hole on its upper surface.
         """
         if diameter <= 0:
             raise ValueError(f"hole diameter must be positive: {diameter}")
@@ -577,7 +580,11 @@ class Workplane:
         cboreDepth: float,
         depth: float | None = None,
     ) -> Workplane:
-        """Drill a counterbored hole at each pending location."""
+        """Drill a counterbored hole at each pending location.
+
+        The counterbore sits at the solid's top face; the main hole goes
+        through (depth=None) or *depth* deep from the top face.
+        """
         if diameter <= 0 or cboreDiameter <= 0 or cboreDepth <= 0:
             raise ValueError(
                 "cboreHole sizes must be positive: "
@@ -596,16 +603,20 @@ class Workplane:
         locs = list(self._locations) or [(0.0, 0.0, 0.0)]
         result = host
         for x, y, _rot in locs:
+            before = result.Volume
             cutter = _make_drill(
                 host, radius, depth, x, y, self._plane, self._origin,
             )
             result = safe_cut(result, cutter)
+            _require_material_removed(result, before, x, y, "hole")
             if cbore_radius is not None:
+                before = result.Volume
                 cbore = _make_drill(
                     host, cbore_radius, cbore_depth, x, y,
                     self._plane, self._origin, finite=True,
                 )
                 result = safe_cut(result, cbore)
+                _require_material_removed(result, before, x, y, "counterbore")
         out = self._copy(shapes=[result], keep_primitive=False)
         out._locations = []
         return out
@@ -721,8 +732,12 @@ class Workplane:
         base, direction = _revolve_axis(
             axisStart, axisEnd, axis, self._origin, self._plane,
         )
-        shape = wire.revolve(base, direction, float(angleDegrees))
-        if shape is None or getattr(shape, "isNull", lambda: False)():
+        # Revolve a face, not the bare wire: below 360° wire.revolve() yields
+        # an open Shell (probed on FreeCAD 1.1.1) while face.revolve() gives
+        # a real Solid with side walls (S11-R1).
+        shape = Part.Face(wire).revolve(base, direction, float(angleDegrees))
+        if (shape is None or getattr(shape, "isNull", lambda: False)()
+                or not getattr(shape, "Solids", [shape])):
             raise ValueError(
                 "revolve() produced an empty solid. Keep the profile on one "
                 "side of the axis; a circle spun about its own center is empty."
@@ -926,19 +941,37 @@ _DRILL_OVERLAP = 0.05
 
 
 def _make_drill(host, radius, depth, x, y, plane, origin, finite=False):
-    """Cylinder cutter along the plane normal, through *host* or to *depth*."""
+    """Cylinder cutter along the plane normal, through *host* or to *depth*.
+
+    A through cutter spans the host's full local extent. A finite cutter is
+    anchored at the solid's near face along +normal — the top face in the
+    usual "extruded upward" build — and drills *depth* into the material,
+    so a blind hole or counterbore cuts the solid instead of vanishing in
+    the empty space below the workplane (S11-R1).
+    """
+    local = _local_bbox(host, plane, origin)
     if depth is None and not finite:
-        local = _local_bbox(host, plane, origin)
         z0 = local.ZMin - _DRILL_OVERLAP
         height = (local.ZMax - local.ZMin) + 2 * _DRILL_OVERLAP
     else:
         if depth is None or depth <= 0:
             raise ValueError(f"hole depth must be positive: {depth}")
-        z0 = -float(depth)
+        z0 = local.ZMax - float(depth)
         height = float(depth)
     shape = Part.makeCylinder(radius, height)
     shape.translate(_fc_vec(x, y, z0))
     return _orient_shape(shape, plane, origin)
+
+
+def _require_material_removed(result, before, x, y, what):
+    """Fail loudly when a drill cutter removed nothing — a location off the
+    solid's footprint used to return look-alike geometry silently (S11-R1)."""
+    removed = before - result.Volume
+    if removed <= max(1e-7, abs(before) * 1e-9):
+        raise ValueError(
+            f"{what} at ({x:.4g}, {y:.4g}) removed no material: the location "
+            "is outside the solid. Check the array radius against the footprint."
+        )
 
 
 _SHELL_OVERLAP = 0.05

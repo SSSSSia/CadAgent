@@ -109,8 +109,8 @@ cq API Quick Reference:
 
 - .polarArray(radius, startAngle, angle, count) — circle of locations for the next sketch or hole
 - .rarray(xSpacing, ySpacing, xCount, yCount) — rectangular grid of locations
-- .hole(diameter, depth=None) — drill at each location (depth=None goes through the solid)
-- .cboreHole(diameter, cboreDiameter, cboreDepth, depth=None) — counterbored hole
+- .hole(diameter, depth=None) — drill at each location; depth=None goes through the solid, a finite depth drills that deep from the solid's top face
+- .cboreHole(diameter, cboreDiameter, cboreDepth, depth=None) — counterbored hole; the counterbore sits at the solid's top face
 - .shell(thickness, open=None) — hollow a plain box or cylinder; open is "top", "bottom", or None
 - .fillet(radius, edges="vertical") / .chamfer(length, edges="all") — one edge at a time. "vertical" means parallel to the plane normal
 - .moveTo(x, y).lineTo(x, y).close().revolve(angleDegrees=360, axis="Y") — revolve a closed profile. .circle(R).revolve(angle) also works; the circle must sit off the axis.
