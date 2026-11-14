@@ -61,7 +61,11 @@ _LOOP_TEMPORARY_NAMES = frozenset({
     "r", "t", "angle", "s",
 })
 
-_PARAM_PATTERN = re.compile(r'^([A-Z][A-Z0-9_]*)\s*=\s*([-+]?[\d.]+)\s*$')
+_PARAM_PATTERN = re.compile(
+    r'^([A-Z][A-Z0-9_]*)\s*=\s*'
+    r'([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)'
+    r'\s*(#(?:.*))?$'
+)
 
 
 def _save_user_vars(namespace: dict) -> None:
@@ -79,6 +83,31 @@ def _save_user_vars(namespace: dict) -> None:
 def clear_persistent_vars() -> None:
     """Clear all persisted variables (call on new session)."""
     _EXEC_NAMESPACE.clear()
+    _REPORTED_EDGE_NOTES.clear()
+
+
+# ids of Workplane objects whose fillet/chamfer note was already reported —
+# a saved object must not re-report on every later execute_code (S11-R3).
+_REPORTED_EDGE_NOTES: set[int] = set()
+
+
+def _collect_edge_notes(namespace) -> list[str]:
+    """fillet/chamfer applied/skipped notes not reported yet.
+
+    The statistics live on the returned Workplane (_edge_note) and used to
+    have no path to the LLM: a partly-skipped dress-up looked like a fully
+    applied one (S11-R3).
+    """
+    notes = []
+    for value in list(namespace.values()):
+        try:
+            note = getattr(value, "_edge_note", None)
+        except Exception:
+            continue
+        if note and id(value) not in _REPORTED_EDGE_NOTES:
+            _REPORTED_EDGE_NOTES.add(id(value))
+            notes.append(str(note))
+    return notes
 
 
 def _clean_stale_namespace_vars() -> list[str]:
@@ -150,7 +179,10 @@ def _extract_parameters(code: str) -> dict:
         if not m:
             continue
         raw = m.group(2)
-        val = float(raw) if "." in raw else int(raw)
+        if "." in raw or "e" in raw or "E" in raw:
+            val = float(raw)
+        else:
+            val = int(raw)
         params[m.group(1)] = val
     return params
 
@@ -256,15 +288,22 @@ def _note_undo_frame(recorded: bool) -> None:
     _UNDO_FRAMES.append(bool(recorded))
 
 
-def _pop_undo_frame(doc_name: str) -> None:
-    """Drop the history row that belonged to the snapshot just restored."""
+def _pop_undo_frame(doc_name: str, restored_label: str | None = None) -> None:
+    """Drop the history row that belonged to the snapshot just restored.
+
+    The restored document's internal Name is the snapshot basename, not the
+    name the history rows were recorded under (S11-R3) — the restored doc's
+    Label (restored to the original label) is the reliable match.
+    """
     if not _UNDO_FRAMES:
         return
     recorded = _UNDO_FRAMES.pop()
     if not recorded or not _CODE_HISTORY:
         return
     last_name, _code = _CODE_HISTORY[-1]
-    if last_name == (doc_name or ""):
+    if last_name == (doc_name or "") or (
+        restored_label and last_name == restored_label
+    ):
         _CODE_HISTORY.pop()
 
 
@@ -534,6 +573,17 @@ def _tool_execute_code(args_json: str) -> str:
                 title = "FAIL: Code executed but the handle is a flat slab."
             parts[0] = f"{title}\n{floor}\n" + parts[0]
 
+        # Surface fillet/chamfer edge statistics: skipped edges used to be
+        # silent, so a partly-dressed model looked finished (S11-R3).
+        import re as _re
+        for note in _collect_edge_notes(namespace):
+            m = _re.search(r"skipped=(\d+)", note)
+            if m and int(m.group(1)) > 0:
+                parts.append(f"WARNING: {note} — some edges were skipped; "
+                             "check the radius/length against the geometry.")
+            else:
+                parts.append(f"Note: {note}")
+
         # Rich document state feedback — critical for LLM to verify and plan
         try:
             from core.doc_analyzer import analyze_document
@@ -767,8 +817,8 @@ def _attempt_auto_fix(
 
 def _tool_undo_last(args_json: str) -> str:
     """Undo the last execute_code by restoring document snapshot."""
-    from core.snapshot import restore_latest_snapshot
-    result = restore_latest_snapshot()
+    from core.snapshot import restore_latest_with_entry
+    result, entry = restore_latest_with_entry()
     if result.startswith("SUCCESS"):
         import FreeCAD
         active = FreeCAD.ActiveDocument
@@ -778,7 +828,13 @@ def _tool_undo_last(args_json: str) -> str:
                 doc_name = active.Name or ""
             except (ReferenceError, RuntimeError):
                 doc_name = ""
-        _pop_undo_frame(doc_name)
+        # The restored doc's Label is the original label — history rows were
+        # recorded under the pre-snapshot doc name, which the snapshot-basename
+        # Name no longer matches (S11-R3).
+        restored_label = ""
+        if entry:
+            restored_label = entry.get("original_label", "") or ""
+        _pop_undo_frame(doc_name, restored_label)
         stale = _clean_stale_namespace_vars()
         if stale:
             result += f"\nCleared stale variables: {', '.join(stale)}"
@@ -804,16 +860,43 @@ def apply_param_values(code: str, params: dict) -> str:
     """Replace parameter definition lines in *code* with new values.
 
     Only lines matching the parameter pattern whose name is present in
-    *params* are rewritten; everything else passes through untouched.
+    *params* are rewritten; everything else passes through untouched. A
+    trailing comment on the definition line survives the rewrite (S11-R3).
     """
     out_lines = []
     for line in code.split("\n"):
         m = _PARAM_PATTERN.match(line.strip())
         if m and m.group(1) in params:
-            out_lines.append(f"{m.group(1)} = {params[m.group(1)]}")
+            rebuilt = f"{m.group(1)} = {params[m.group(1)]}"
+            comment = m.group(3)
+            if comment:
+                rebuilt += f" {comment}"
+            out_lines.append(rebuilt)
         else:
             out_lines.append(line)
     return "\n".join(out_lines)
+
+
+def _params_missing_in_history(history, params) -> list[str]:
+    """Parameter names that appear in no replayed code line.
+
+    apply_param_values can never rewrite them, so the geometry would
+    silently keep the old value while the rebuild reports success (S11-R3).
+    """
+    missing = []
+    for name in params:
+        found = False
+        for _doc_name, code in history:
+            for line in code.splitlines():
+                m = _PARAM_PATTERN.match(line)
+                if m and m.group(1) == name:
+                    found = True
+                    break
+            if found:
+                break
+        if not found:
+            missing.append(name)
+    return missing
 
 
 def rebuild_with_params(params: dict) -> str:
@@ -841,6 +924,13 @@ def rebuild_with_params(params: dict) -> str:
                 doc = FreeCAD.getDocument(doc_name)
             except (NameError, RuntimeError):
                 doc = None
+            if doc is None:
+                # A restored snapshot renames the document after the snapshot
+                # basename; the original name survives as the Label (S11-R3).
+                for open_doc in FreeCAD.listDocuments().values():
+                    if getattr(open_doc, "Label", "") == doc_name:
+                        doc = open_doc
+                        break
             if doc is None:
                 # auto-created documents may have been closed; recreate by
                 # name so the replay lands in the same document identity
@@ -880,6 +970,7 @@ def rebuild_with_params(params: dict) -> str:
 
     # --- Clean state: vars, params, cq_show-owned objects -------------------
     previous_params = get_param_store()
+    previous_vars = dict(_EXEC_NAMESPACE)
     clear_persistent_vars()
     set_param_store(dict(params))
     from agent.cad_helpers import clear_cq_objects
@@ -905,7 +996,10 @@ def rebuild_with_params(params: dict) -> str:
                 rolled += 1
             else:
                 break
+        # Restore the pre-rebuild namespace too — the contract is "a failed
+        # rebuild leaves everything as it was" (S11-R3).
         clear_persistent_vars()
+        _EXEC_NAMESPACE.update(previous_vars)
         set_param_store(previous_params)
         log_quiet(
             f"Rebuild failed: {type(e).__name__}: {e}\n{traceback.format_exc()}"
@@ -913,7 +1007,8 @@ def rebuild_with_params(params: dict) -> str:
         note = _history_replay_note()
         rolled_back = (
             f"FAIL: Rebuild failed at step {step}: {type(e).__name__}: {e}\n"
-            f"Rolled back {rolled}/{taken} document(s) to the pre-rebuild state."
+            f"Rolled back {rolled}/{taken} document(s) to the pre-rebuild "
+            f"state; session variables and parameters restored."
         )
         if note:
             rolled_back += "\n" + note
@@ -938,6 +1033,13 @@ def rebuild_with_params(params: dict) -> str:
         parts.append(f"Quality check error: {type(e).__name__}: {e}")
 
     parts.append("Parameters: " + ", ".join(f"{k}={v}" for k, v in params.items()))
+    unmatched = _params_missing_in_history(history, params)
+    if unmatched:
+        parts.append(
+            "WARNING: parameter(s) " + ", ".join(unmatched)
+            + " appear in no replayed code line — the geometry still uses "
+            "the old value(s). Re-record the parameter in the Agent."
+        )
     note = _history_replay_note()
     if note:
         parts.append(note)
@@ -1074,6 +1176,60 @@ def _tool_export_step(args_json: str) -> str:
 # Tool: capture_view
 # ---------------------------------------------------------------------------
 
+def _call_vision_offthread(fn):
+    """Run a vision API call off the main thread, waiting responsively.
+
+    Tools execute on the main thread (FreeCAD constraint), but a vision
+    call can block for up to VISION_TIMEOUT x retries — waiting directly
+    froze the whole FreeCAD UI for minutes while Stop did nothing (S11-R3).
+    The nested QEventLoop keeps paint/Stop alive; pressing Stop abandons
+    the wait (the daemon worker is discarded once it finally returns).
+    """
+    try:
+        from PySide6.QtCore import QEventLoop, QTimer
+    except ImportError:
+        return fn()
+
+    import threading as _threading
+    from core.llm_client import llm_cancel_requested
+
+    outcome: dict = {}
+
+    def _worker():
+        try:
+            outcome["result"] = fn()
+        except BaseException as exc:  # delivered to the caller below
+            outcome["error"] = exc
+
+    worker = _threading.Thread(target=_worker, name="cadagent-vision", daemon=True)
+    worker.start()
+
+    loop = QEventLoop()
+    state = {"cancelled": False}
+
+    def _poll():
+        if "result" in outcome or "error" in outcome:
+            loop.quit()
+        elif llm_cancel_requested():
+            state["cancelled"] = True
+            loop.quit()
+
+    timer = QTimer()
+    timer.setInterval(150)
+    timer.timeout.connect(_poll)
+    timer.start()
+    try:
+        loop.exec()
+    finally:
+        timer.stop()
+
+    if state["cancelled"]:
+        return "ERROR: Vision analysis cancelled by user."
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["result"]
+
+
 def _tool_capture_view(args_json: str) -> str:
     """Capture the FreeCAD 3D viewport and analyze with vision model."""
     args = json.loads(args_json)
@@ -1162,8 +1318,9 @@ def _tool_capture_view(args_json: str) -> str:
              f"{len(png_bytes)} bytes PNG")
 
     from core.vision_client import analyze_image
-    result = analyze_image(image_base64, prompt, mime_type="image/png")
-    return result
+    return _call_vision_offthread(
+        lambda: analyze_image(image_base64, prompt, mime_type="image/png"),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1195,8 +1352,9 @@ def _tool_analyze_image(args_json: str) -> str:
     log_info(f"Analyzing image: {image_path} ({mime_type}, "
              f"{os.path.getsize(image_path)} bytes)")
 
-    result = analyze_image(image_base64, prompt, mime_type=mime_type)
-    return result
+    return _call_vision_offthread(
+        lambda: analyze_image(image_base64, prompt, mime_type=mime_type),
+    )
 
 
 # ---------------------------------------------------------------------------

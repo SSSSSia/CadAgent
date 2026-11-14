@@ -233,22 +233,39 @@ class SnapshotManager:
         if not os.path.isfile(snapshot_path):
             return _fail(f"ERROR: Snapshot file not found: {snapshot_path}")
 
-        try:
-            # Close whatever the restore would duplicate: the doc created
-            # under the snapshot's Name, AND any doc whose FileName already
-            # points at the snapshot (openDocument would just return that
-            # same, un-restored doc — verified on FreeCAD 1.1.1).
-            for name, open_doc in list(FreeCAD.listDocuments().items()):
-                fname = getattr(open_doc, "FileName", "") or ""
-                matches_snapshot = (
-                    fname
-                    and os.path.normcase(os.path.abspath(fname))
-                    == os.path.normcase(os.path.abspath(snapshot_path))
-                )
-                if name == doc_name or matches_snapshot:
-                    FreeCAD.closeDocument(name)
+        def _matches_snapshot(open_doc) -> bool:
+            fname = getattr(open_doc, "FileName", "") or ""
+            return bool(
+                fname
+                and os.path.normcase(os.path.abspath(fname))
+                == os.path.normcase(os.path.abspath(snapshot_path))
+            )
 
+        pre_open = set(FreeCAD.listDocuments().keys())
+        try:
+            # Open the snapshot FIRST: the document being replaced is only
+            # closed after the snapshot content is safely in memory, so a
+            # failed open can never destroy unsaved work (S11-R3).
             restored_doc = FreeCAD.openDocument(snapshot_path)
+
+            # openDocument returns the already-open doc when its FileName
+            # points at the snapshot (verified on FreeCAD 1.1.1) — a
+            # pre-existing Name means we got that stale object: close and
+            # reopen to get the file's true content. (The freshly opened
+            # doc also carries FileName == snapshot, so identity by Name is
+            # the only reliable signal here.)
+            if restored_doc.Name in pre_open:
+                FreeCAD.closeDocument(restored_doc.Name)
+                restored_doc = FreeCAD.openDocument(snapshot_path)
+
+            # Now close whatever the restore replaces: the doc under the
+            # entry's original name, and any doc still pointing at the
+            # snapshot file.
+            for name, open_doc in list(FreeCAD.listDocuments().items()):
+                if name == restored_doc.Name:
+                    continue
+                if name == doc_name or _matches_snapshot(open_doc):
+                    FreeCAD.closeDocument(name)
 
             original_path = entry.get("original_path", "")
             if original_path:
@@ -284,6 +301,11 @@ class SnapshotManager:
             except OSError as e:
                 log_warning(f"Could not delete snapshot {snapshot_path}: {e}")
 
+            # openDocument names the doc after the snapshot basename, so the
+            # restored Name differs from the original one — callers need it
+            # to remap code-history rows (S11-R3).
+            entry["restored_name"] = restored_doc.Name
+
             return (
                 f"SUCCESS: Document restored from snapshot.\n"
                 f"Snapshot: {snapshot_path}\n"
@@ -294,6 +316,12 @@ class SnapshotManager:
             )
 
         except Exception as e:
+            # The snapshot doc may be open if the failure came after the
+            # open — drop it so a half-restore never lingers (S11-R3).
+            try:
+                FreeCAD.closeDocument(restored_doc.Name)
+            except Exception:
+                pass
             return _fail(f"ERROR: Failed to restore snapshot: {type(e).__name__}: {e}")
 
     def cleanup_all(self) -> None:
@@ -389,6 +417,11 @@ def pop_snapshot() -> dict | None:
 
 def restore_latest_snapshot() -> str:
     return _default_manager.restore_latest()
+
+
+def restore_latest_with_entry() -> tuple[str, dict | None]:
+    """restore_latest plus the popped entry (with restored_name on success)."""
+    return _default_manager.restore_latest_with_entry()
 
 
 def cleanup_all_snapshots() -> None:

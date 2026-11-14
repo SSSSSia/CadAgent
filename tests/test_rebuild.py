@@ -44,6 +44,15 @@ class TestApplyParamValues:
         code = "OD = 40" + NL + "x = 1"
         assert TOOLS.apply_param_values(code, {}) == code
 
+    def test_trailing_comment_survives_rewrite(self):
+        """S11-R3: a commented definition line keeps its comment on rewrite."""
+        out = TOOLS.apply_param_values("OD = 80  # outer diameter", {"OD": 60})
+        assert out == "OD = 60 # outer diameter"
+
+    def test_scientific_notation_line_rewrites(self):
+        out = TOOLS.apply_param_values("GAP = 1e-3", {"GAP": 2e-3})
+        assert out == "GAP = 0.002"
+
 
 # ---------------------------------------------------------------------------
 # clear_cq_objects (cad_helpers ownership)
@@ -213,6 +222,54 @@ class TestRebuildWithParams:
             assert tools.get_param_store() == {"KEEP": 3}
         finally:
             tools.set_param_store({})
+            restore_all()
+
+    def test_failed_step_restores_previous_namespace(self):
+        """S11-R3: a failed rebuild restores the pre-rebuild session variables
+        instead of leaving the replay's partial namespace behind."""
+        tools, _docs, _takes, _restores, restore_all = self._setup_env(docs=("A", "B"))
+        tools._EXEC_NAMESPACE["KEEP"] = 123
+        tools.set_code_history([
+            ("A", "x = 1"),
+            ("B", "1 / 0"),
+        ])
+        try:
+            result = tools.rebuild_with_params({})
+            assert result.startswith("FAIL:")
+            assert tools.get_persistent_vars().get("KEEP") == 123
+        finally:
+            restore_all()
+
+    def test_unmatched_param_is_reported(self):
+        """S11-R3: a parameter no replayed line defines would silently keep
+        the old value — the rebuild message must say so."""
+        tools, doc_map, _t, _r, restore_all = self._setup_env()
+        tools.set_code_history([("Model", "A = 5")])
+        try:
+            result = tools.rebuild_with_params({"OD": 60})
+            assert result.startswith("OK:")
+            assert "OD" in result and "no replayed code line" in result
+        finally:
+            restore_all()
+
+    def test_document_resolved_by_label_after_undo_rename(self):
+        """S11-R3: a restored snapshot renames the document to the snapshot
+        basename; the original name survives as the Label, and the rebuild
+        must find the document through it."""
+        tools, doc_map, _t, _r, restore_all = self._setup_env()
+        import sys
+        mock_fc = sys.modules["FreeCAD"]
+        renamed = MagicMock(Name="Model_0007_ab12cd_1234", Objects=[], Label="Model")
+        mock_fc.getDocument = (
+            lambda n: renamed if n == "Model_0007_ab12cd_1234" else None
+        )
+        mock_fc.listDocuments = lambda: {"Model_0007_ab12cd_1234": renamed}
+        tools.set_code_history([("Model", "A = 5")])
+        try:
+            result = tools.rebuild_with_params({"A": 10})
+            assert result.startswith("OK:")
+            assert tools.get_persistent_vars().get("A") == 10
+        finally:
             restore_all()
 
     def test_quality_failure_flips_header_to_fail(self):

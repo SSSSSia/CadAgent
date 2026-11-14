@@ -324,7 +324,7 @@ class TestExecuteCodeMissingCodeKey:
 class TestUndoLast:
     """_tool_undo_last: snapshot restore + stale-var cleanup messaging."""
 
-    def _run(self, restore_result, prepare=None, doc_name="Doc"):
+    def _run(self, restore_result, prepare=None, doc_name="Doc", label=None):
         import core.snapshot as snapshot_mod
         from tests.helpers import install_sys_modules, restore_sys_modules
 
@@ -341,8 +341,13 @@ class TestUndoLast:
         tools.clear_persistent_vars()
         if prepare:
             prepare(tools)
-        orig_restore = snapshot_mod.restore_latest_snapshot
-        snapshot_mod.restore_latest_snapshot = lambda: restore_result
+        orig_restore = snapshot_mod.restore_latest_with_entry
+        entry = (
+            {"doc_name": doc_name, "original_label": label or doc_name}
+            if restore_result.startswith("SUCCESS")
+            else None
+        )
+        snapshot_mod.restore_latest_with_entry = lambda: (restore_result, entry)
         saved = install_sys_modules({"FreeCAD": mock_fc})
         try:
             result = tools._tool_undo_last("{}")
@@ -351,7 +356,7 @@ class TestUndoLast:
             return result, snapshot, history
         finally:
             restore_sys_modules(saved)
-            snapshot_mod.restore_latest_snapshot = orig_restore
+            snapshot_mod.restore_latest_with_entry = orig_restore
             tools.clear_persistent_vars()
             tools.set_code_history([])
 
@@ -387,6 +392,44 @@ class TestUndoLast:
             "SUCCESS: Document restored.", prepare, doc_name="Other",
         )
         assert history == [("Doc", "x = 1")]
+
+    def test_undo_pops_history_when_restored_doc_renamed(self):
+        """S11-R3: the restored doc's internal Name is the snapshot basename,
+        which no history row was recorded under — the restored Label (the
+        original doc name) is the reliable match."""
+        def prepare(tools):
+            tools.set_code_history([("Doc", "x = 1")])
+
+        _result, _ns, history = self._run(
+            "SUCCESS: Document restored.", prepare,
+            doc_name="Doc_0007_ab12cd_1234", label="Doc",
+        )
+        assert history == []
+
+
+class TestEdgeNoteReporting:
+    """S11-R3: fillet/chamfer applied/skipped statistics reach the result."""
+
+    def test_note_collected_once(self):
+        tools, _fc, _gui = _load_tools()
+        tools.clear_persistent_vars()
+        try:
+            wp = MagicMock()
+            wp._edge_note = "fillet applied=4 skipped=3"
+            notes = tools._collect_edge_notes({"w": wp})
+            assert notes == ["fillet applied=4 skipped=3"]
+            # the same object is not re-reported on every later execute_code
+            assert tools._collect_edge_notes({"w": wp}) == []
+        finally:
+            tools.clear_persistent_vars()
+
+    def test_plain_values_are_ignored(self):
+        tools, _fc, _gui = _load_tools()
+        tools.clear_persistent_vars()
+        try:
+            assert tools._collect_edge_notes({"x": 1, "s": "text"}) == []
+        finally:
+            tools.clear_persistent_vars()
 
 
 class TestCleanStaleNamespaceVars:

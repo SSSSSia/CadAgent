@@ -45,6 +45,18 @@ class TestExtractParameters:
         params = _extract_parameters(code)
         assert params == {}
 
+    def test_trailing_comment_param_is_kept(self):
+        """S11-R3: the common LLM style 'OD = 80  # outer diameter' used to
+        fall out of extraction AND out of the rebuild rewrite."""
+        code = "OD = 80  # outer diameter\nHEIGHT = 30 #wall"
+        params = _extract_parameters(code)
+        assert params == {"OD": 80, "HEIGHT": 30}
+
+    def test_scientific_notation_param(self):
+        code = "GAP = 1e-3\nOD = 2.5E2"
+        params = _extract_parameters(code)
+        assert params == {"GAP": 0.001, "OD": 250.0}
+
     def test_empty_code(self):
         assert _extract_parameters("") == {}
 
