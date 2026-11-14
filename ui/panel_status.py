@@ -76,7 +76,7 @@ class _PanelStatusMixin:
         state = self._status_state
 
         if state == "idle":
-            return "Ready"
+            return t("ready")
 
         elapsed = time.time() - self._status_phase_start if self._status_phase_start else 0
         elapsed_str = self._format_elapsed(elapsed)

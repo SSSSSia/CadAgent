@@ -306,6 +306,40 @@ class TestCancelSlices:
         assert "stream_options" in payloads[0]
         assert "stream_options" not in payloads[1]
 
+    def test_iter_lines_deadline_exceeded_raises_timeout(self):
+        """S11-R5: a deadline already in the past closes and raises — it
+        used to be reachable only through the timeout slice."""
+        class _Resp:
+            def readline(self):
+                return b"data: {}\n"
+
+            def close(self):
+                pass
+
+        resp = _Resp()
+        try:
+            list(llm._iter_lines(resp, time.monotonic() - 1, threading.Event()))
+            raise AssertionError("should have timed out")
+        except TimeoutError:
+            pass
+
+    def test_iter_lines_reader_exception_is_reraised(self):
+        """S11-R5: a server-side disconnect (reader thread exception) must
+        surface as the original error, not silently end the stream."""
+        class _Resp:
+            def readline(self):
+                raise OSError("connection reset by peer")
+
+            def close(self):
+                pass
+
+        resp = _Resp()
+        try:
+            list(llm._iter_lines(resp, time.monotonic() + 10, threading.Event()))
+            raise AssertionError("should have re-raised")
+        except OSError:
+            pass
+
     def test_slow_first_byte_is_a_single_request(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 

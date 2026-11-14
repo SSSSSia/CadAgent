@@ -1,7 +1,20 @@
 """Tests for agent/tool_dispatch.py — dispatch routing without FreeCAD."""
 from __future__ import annotations
 
+import pytest
+
 from agent.tool_dispatch import dispatch_tool, register_tool, available_tools
+from agent import tool_dispatch as _td
+
+
+@pytest.fixture(autouse=True)
+def _restore_tool_map():
+    """Test registrations used to leak into available_tools() for the whole
+    process — snapshot and restore the dispatch table around every test."""
+    snapshot = dict(_td._TOOL_MAP)
+    yield
+    _td._TOOL_MAP.clear()
+    _td._TOOL_MAP.update(snapshot)
 
 
 def test_unknown_tool_returns_error():

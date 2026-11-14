@@ -820,3 +820,46 @@ class TestExecNamespaceDocBinding:
         h.append(("C", "z=3"))
         assert tools.get_code_history() == [("A", "x=1"), ("B", "y=2")]
         tools.set_code_history([])
+
+
+class TestDocumentTargeting:
+    """Multi-document branches of execute_code / export_step (S11-R5):
+    unknown-document errors and the auto-create path had no tests."""
+
+    def _tools(self):
+        tools, mock_fc, _gui = _load_tools()
+        tools.clear_persistent_vars()
+        return tools, mock_fc
+
+    def test_execute_code_unknown_document(self):
+        tools, mock_fc = self._tools()
+        mock_fc.getDocument = MagicMock(
+            side_effect=RuntimeError("No document named 'Gone'"))
+        try:
+            result = tools._tool_execute_code(
+                json.dumps({"code": "x = 1", "document": "Gone"}))
+            assert result.startswith("ERROR: Document 'Gone' not found")
+        finally:
+            tools.clear_persistent_vars()
+            tools.set_code_history([])
+
+    def test_export_step_unknown_document(self):
+        tools, mock_fc = self._tools()
+        mock_fc.getDocument = MagicMock(
+            side_effect=RuntimeError("No document named 'Gone'"))
+        result = tools._tool_export_step(
+            json.dumps({"filename": "part.step", "document": "Gone"}))
+        assert result.startswith("ERROR: Document 'Gone' not found")
+
+    def test_auto_creates_document_when_none_active(self):
+        tools, mock_fc = self._tools()
+        mock_fc.ActiveDocument = None
+        new_doc = MagicMock(Name="CadAgentModel")
+        mock_fc.newDocument = MagicMock(return_value=new_doc)
+        try:
+            result = tools._tool_execute_code(
+                json.dumps({"code": "doc.addObject('Part::Feature', 'B')"}))
+            assert "Auto-created document" in result
+        finally:
+            tools.clear_persistent_vars()
+            tools.set_code_history([])

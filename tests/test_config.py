@@ -221,3 +221,16 @@ class TestLoadEnvFile:
             assert os.environ["API_KEY"] == "from-env"
         finally:
             monkeypatch.delenv("API_KEY", raising=False)
+
+
+def test_helpers_env_keys_match_config():
+    """tests/helpers._CONFIG_ENV_KEYS must cover every key core/config reads
+    (S11-R5) — a new config key without the sync leaks developer .env values
+    into TestConstants-style assertions via reload_config."""
+    import core.config as cfg
+    from tests.helpers import _CONFIG_ENV_KEYS
+    expected = set(cfg._CFG_DEFAULTS) | {
+        "MAX_ITERATIONS", "MAX_SNAPSHOTS", "MAX_CODE_HISTORY",
+        "MAX_CONTEXT_TOKENS", "LLM_TIMEOUT",
+    }
+    assert set(_CONFIG_ENV_KEYS) == expected

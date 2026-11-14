@@ -1,7 +1,13 @@
 """Assembly planning without FreeCAD."""
 from __future__ import annotations
 
-from agent.assembly import assemble_with, normalize_link, require_saved_source
+from unittest.mock import MagicMock
+
+import pytest
+
+from tests.helpers import install_sys_modules, restore_sys_modules
+
+from agent.assembly import assemble_links, assemble_with, normalize_link, require_saved_source
 
 
 def test_unsaved_source_is_rejected():
@@ -69,3 +75,66 @@ def test_assemble_with_places_links_and_reports_missing_parts():
         assert False, "a missing source must fail"
     except ValueError as exc:
         assert "Missing" in str(exc)
+
+
+class TestAssembleLinksExecution:
+    """assemble_links against a mocked FreeCAD (S11-R5): the execution layer
+    previously only had the real-machine E1 happy path."""
+
+    def test_rejects_name_collision_with_user_document(self):
+        user_doc = MagicMock()
+        obj = MagicMock()
+        obj.TypeId = "Part::Feature"
+        user_doc.Objects = [obj]
+
+        fake = MagicMock()
+
+        def get_doc(name):
+            if name == "Model":
+                return user_doc
+            raise RuntimeError("No document named " + name)
+
+        fake.getDocument = get_doc
+        fake.newDocument = lambda n: MagicMock(Name=n, Objects=[])
+        saved = install_sys_modules({"FreeCAD": fake})
+        try:
+            with pytest.raises(ValueError, match="non-link"):
+                assemble_links(
+                    "Model", [{"document": "Src", "object": "Body"}],
+                )
+        finally:
+            restore_sys_modules(saved)
+
+    def test_reuses_link_only_document(self):
+        link_doc = MagicMock()
+        existing = MagicMock()
+        existing.TypeId = "App::Link"
+        link_doc.Objects = [existing]
+
+        source = MagicMock()
+        source_doc = MagicMock()
+        source_doc.FileName = "C:/model/Src.FCStd"
+        source.Document = source_doc
+        source_doc.getObject = lambda name: source if name == "Body" else None
+
+        fake = MagicMock()
+
+        def get_doc(name):
+            if name == "Asm":
+                return link_doc
+            if name == "Src":
+                return source_doc
+            raise RuntimeError("No document named " + name)
+
+        fake.getDocument = get_doc
+        fake.Placement = MagicMock()
+        fake.Vector = MagicMock()
+        fake.Rotation = MagicMock()
+        saved = install_sys_modules({"FreeCAD": fake})
+        try:
+            document = assemble_links(
+                "Asm", [{"document": "Src", "object": "Body"}],
+            )
+            assert document is link_doc  # reused, not re-created
+        finally:
+            restore_sys_modules(saved)

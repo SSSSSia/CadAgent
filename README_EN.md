@@ -91,7 +91,7 @@ Available Tools (5):
 
 ## Requirements
 
-- FreeCAD >= 1.0 (with PySide6)
+- FreeCAD >= 1.1 (with PySide6; the behavior gate runs on 1.1.1)
 - Any LLM service with an OpenAI-compatible Chat Completions API (function calling support recommended for best results)
 
 ## File Structure
@@ -112,10 +112,13 @@ CadAgent/
 │   ├── tools.py          # 5 tool implementations (with CQ module injection into sandbox)
 │   ├── cq.py             # CadQuery-style chain API (Workplane class, runtime translation layer)
 │   ├── cad_helpers.py    # CAD helper functions (extract_solid, safe_fuse, safe_cut, cq_show, etc.)
+│   ├── assembly.py       # Assembly composition (assemble_links, App::Link + placement)
+│   ├── annotate.py       # Viewport marks (selected face/point written as [mark])
 │   └── code_fixes.py     # Code pre-check, auto-fixes, error hints (including CQ-specific patterns)
 ├── core/
 │   ├── __init__.py
-│   ├── config.py         # Environment config, .env loading, runtime reload
+│   ├── config.py         # Environment config, .env loading (data root first), runtime reload
+│   ├── paths.py          # User data root resolution (CADAGENT_DATA_DIR)
 │   ├── llm_client.py     # LLM API client (OpenAI-compatible + streaming)
 │   ├── logger.py         # Dual logging (FreeCAD Console + file)
 │   ├── session.py        # ChatSession management (with parameter table and parametric code)
@@ -134,10 +137,14 @@ CadAgent/
 │   ├── panel_stream.py   # Streaming output rendering (chat bubbles, 80ms batched updates)
 │   ├── panel_session.py  # Session list management (switching, history restore)
 │   ├── panel_status.py   # Reactive status bar (elapsed time, iteration count, tool name display)
+│   ├── params_dialog.py  # ƒ(x) parameter editor (deterministic rebuild)
+│   ├── strings.py        # UI string catalog (en/zh, CADAGENT_LANG override)
 │   ├── chat_renderer.py  # Markdown → HTML rendering (with syntax highlighting)
 │   ├── theme.py          # Light/dark mode theme colors
 │   └── settings_dialog.py # Settings dialog (7 provider presets, connection test)
-├── tests/                # 792 unit tests (no FreeCAD dependency)
+├── scripts/
+│   └── verify_freecad_behavior.py  # Real-FreeCAD behavior regression gate (Parts A–E)
+├── tests/                # Unit tests (no FreeCAD dependency)
 ├── .env.example          # API config template
 ├── .gitignore
 ├── LICENSE

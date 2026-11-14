@@ -1150,6 +1150,50 @@ def test_drill_raises_when_location_misses_the_solid(monkeypatch):
         assert "removed no material" in str(exc)
 
 
+def test_polar_array_rejects_bad_count_and_radius():
+    try:
+        Workplane("XY").polarArray(10, 0, 360, 0)
+        assert False, "count must be positive"
+    except ValueError as exc:
+        assert "count must be positive" in str(exc)
+    try:
+        Workplane("XY").polarArray(-2, 0, 360, 4)
+        assert False, "radius must be >= 0"
+    except ValueError as exc:
+        assert "radius must be >= 0" in str(exc)
+
+
+def test_hole_rejects_non_positive_depth():
+    try:
+        Workplane("XY").box(10, 10, 10).hole(2, depth=0)
+        assert False, "depth must be positive"
+    except ValueError as exc:
+        assert "depth must be positive" in str(exc)
+
+
+def test_shell_bottom_open_box():
+    """S11-R5: the open='bottom' branch mirrors the open='top' cutter. The
+    mock cutter carries the face-overlap allowance, hence the loose
+    tolerance against the exact 8x8x9 cavity."""
+    bottom = Workplane("XY").box(10, 10, 10).shell(1, open="bottom")
+    expected = 10 * 10 * 10 - 8 * 8 * 9
+    assert math.isclose(bottom.solid().volume, expected, rel_tol=0.05)
+
+
+def test_workplane_origin_two_tuple_yz():
+    """A 2-tuple shifts inside the plane: on YZ, local +x maps to global +Y."""
+    wp = Workplane("YZ").workplane(origin=(5, 0))
+    assert wp._origin == pytest.approx((0.0, 5.0, 0.0))
+
+
+def test_mirror_tuple_form_flips():
+    wp = Workplane("XY").workplane(origin=(0, 0, 10)).box(10, 10, 10)
+    mirrored = wp.mirror(((0, 0, 0), (0, 0, 1)))
+    assert mirrored is not wp
+    assert math.isclose(mirrored.solid().bounds[2], -15.0, abs_tol=1e-9)
+    assert math.isclose(mirrored.solid().bounds[5], -5.0, abs_tol=1e-9)
+
+
 def test_polar_array_drills_every_location():
     solid = Workplane("XY").box(40, 40, 10)
     drilled = solid.polarArray(12, 0, 360, 4).hole(2)

@@ -100,7 +100,7 @@ CadAgent 会把 LLM 生成的 Python 代码直接在你本机的 FreeCAD Python 
 
 ## 环境要求
 
-- FreeCAD >= 1.0（含 PySide6）
+- FreeCAD >= 1.1（含 PySide6；真机回归门在 1.1.1 上验证）
 - 任何兼容 OpenAI Chat Completions API 的 LLM 服务（需支持 function calling 以获得最佳体验）
 
 ## 文件结构
@@ -121,10 +121,13 @@ CadAgent/
 │   ├── tools.py          # 5 个工具实现（含 CQ 模块注入沙箱）
 │   ├── cq.py             # CadQuery 风格链式 API（Workplane 类，运行时翻译层）
 │   ├── cad_helpers.py    # CAD 辅助函数（extract_solid、safe_fuse、safe_cut、cq_show 等）
+│   ├── assembly.py       # 装配组合（assemble_links，App::Link + 位姿）
+│   ├── annotate.py       # 视口标注（选中面/点写入 [mark]）
 │   └── code_fixes.py     # 代码预检、自动修复、错误提示（含 CQ 特有模式）
 ├── core/
 │   ├── __init__.py
-│   ├── config.py         # 环境配置与 .env 加载、运行时 reload
+│   ├── config.py         # 环境配置与 .env 加载（数据根优先）、运行时 reload
+│   ├── paths.py          # 用户数据根目录解析（CADAGENT_DATA_DIR）
 │   ├── llm_client.py     # LLM API 客户端（OpenAI 兼容 + 流式输出）
 │   ├── logger.py         # 双通道日志（FreeCAD Console + 文件）
 │   ├── session.py        # ChatSession 会话管理（含参数表和参数化代码）
@@ -143,10 +146,14 @@ CadAgent/
 │   ├── panel_stream.py   # 流式输出渲染（聊天气泡、80ms 批量更新）
 │   ├── panel_session.py  # 会话列表管理（切换、历史恢复）
 │   ├── panel_status.py   # 响应式状态栏（耗时、迭代计数、工具名显示）
+│   ├── params_dialog.py  # ƒ(x) 参数编辑对话框（确定性重建）
+│   ├── strings.py        # UI 文案表（en/zh，CADAGENT_LANG 可覆盖）
 │   ├── chat_renderer.py  # Markdown → HTML 渲染（含代码高亮）
 │   ├── theme.py          # 亮/暗模式主题配色
 │   └── settings_dialog.py # 设置对话框（7 个提供商预设、连接测试）
-├── tests/                # 792 个单元测试（不依赖 FreeCAD）
+├── scripts/
+│   └── verify_freecad_behavior.py  # 真机行为回归门（Part A–E）
+├── tests/                # 单元测试（不依赖 FreeCAD，见 CLAUDE.md 计数）
 ├── .env.example          # API 配置模板
 ├── .gitignore
 ├── LICENSE

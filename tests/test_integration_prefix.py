@@ -100,31 +100,28 @@ class TestPrefixQualityTracking:
         assert loop._last_quality_summary == "FAIL: Code executed but CAD quality check failed."
 
     def test_auto_fix_success_prefix_marks_passed(self):
-        """A successful auto-fix must count as a PASS, not a failure.
+        """Current tools.py auto-fix results carry OK:/FAIL: headers directly
+        (S1-A1) — an OK auto-fix counts as a PASS."""
+        loop, _ = _make_loop()
+        loop.handle_tool_results([
+            _tool_execution(
+                result="OK: Auto-fix applied: translate() modifies in-place.\n"
+                       "OK: Code executed. CAD quality check PASSED."
+            )
+        ])
+        assert loop._last_quality_passed is True
 
-        Legacy auto-fix results (pre-S1 tools.py) led with 'AUTO-FIX
-        APPLIED:'; the loop now judges them by the embedded quality report
-        lines. Current tools.py emits OK:/FAIL: headers directly.
-        """
+    def test_unknown_legacy_header_counts_as_failed(self):
+        """S11-R4: the legacy 'AUTO-FIX APPLIED:' branch was unreachable
+        (tools.py has led with OK:/FAIL: since S1-A1) and was removed — a
+        result with no recognized prefix now falls through to the
+        conservative False, keeping the quality gate closed."""
         loop, _ = _make_loop()
         loop.handle_tool_results([
             _tool_execution(
                 result="AUTO-FIX APPLIED:\n"
                        "- Hint: translate() modifies in-place.\n"
                        "OK: Code executed. CAD quality check PASSED."
-            )
-        ])
-        assert loop._last_quality_passed is True
-
-    def test_auto_fix_legacy_prefix_with_embedded_fail_marks_failed(self):
-        """Legacy auto-fix header whose embedded report failed → failure."""
-        loop, _ = _make_loop()
-        loop.handle_tool_results([
-            _tool_execution(
-                result="AUTO-FIX APPLIED:\n"
-                       "- Hint: translate() modifies in-place.\n"
-                       "FAIL: Code executed but CAD quality check failed.\n"
-                       "Quality issues:\n  - Expected 1 solid, got 2"
             )
         ])
         assert loop._last_quality_passed is False
