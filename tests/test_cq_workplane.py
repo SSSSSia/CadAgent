@@ -290,7 +290,9 @@ def _make_fc_mock():
                                   minor_r))
 
     def _make_line(p1, p2):
-        return _MockShape(shape_type="Edge")
+        edge = _MockShape(shape_type="Edge")
+        edge.line_points = (p1, p2)  # for _Wire.isClosed geometry checks
+        return edge
 
     part.makeBox = _make_box
     part.makeCylinder = _make_cylinder
@@ -312,7 +314,14 @@ def _make_fc_mock():
             self.edges = list(edges)
 
         def isClosed(self):
-            return True
+            pts = [e.line_points for e in self.edges if hasattr(e, "line_points")]
+            if not pts:
+                return True  # arcs/circles stand-ins count as closed
+            start = pts[0][0]
+            end = pts[-1][1]
+            return (abs(start.x - end.x) < 1e-9
+                    and abs(start.y - end.y) < 1e-9
+                    and abs(start.z - end.z) < 1e-9)
 
         def makePipe(self, profile):
             return _MockShape(shape_type="Solid", volume=100)
@@ -337,7 +346,9 @@ def _make_fc_mock():
             self.points = (p1, p2, p3)
 
         def toShape(self):
-            return _MockShape(shape_type="Edge", bounds=(0, 0, 0, 1, 0, 0))
+            edge = _MockShape(shape_type="Edge", bounds=(0, 0, 0, 1, 0, 0))
+            edge.line_points = (self.points[0], self.points[2])
+            return edge
 
     part.Arc = _Arc
 
@@ -1207,6 +1218,32 @@ def test_revolve_unclosed_profile_raises():
         assert False, "an open profile cannot revolve"
     except ValueError as exc:
         assert "close" in str(exc).lower()
+
+
+def test_revolve_accepts_geometrically_closed_profile():
+    """S11-R4: a final lineTo back to the start closes the wire — the
+    explicit close() should not be mandatory."""
+    spun = (Workplane("XY")
+            .moveTo(10, 0).lineTo(20, 0).lineTo(20, 10).lineTo(10, 0)
+            .revolve(360))
+    assert spun.solid().volume > 0
+
+
+def test_revolve_rejects_mixed_circle_and_profile():
+    try:
+        (Workplane("XY").circle(4).moveTo(2, 0).lineTo(6, 0).revolve())
+        assert False, "mixing circle() and a line profile must raise"
+    except ValueError as exc:
+        assert "mix" in str(exc)
+
+
+def test_rarray_rejects_non_positive_spacing():
+    for xs, ys in ((0, 5), (5, 0), (-1, 5)):
+        try:
+            Workplane("XY").rarray(xs, ys, 3, 3)
+            assert False, f"rarray({xs}, {ys}) must raise"
+        except ValueError as exc:
+            assert "spacings must be positive" in str(exc)
 
 
 def test_circle_revolve_does_not_need_close():

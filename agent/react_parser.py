@@ -102,6 +102,32 @@ def _normalize_args(args_raw: str) -> str:
     return json.dumps({"input": args_raw})
 
 
+def _strict_args(args_raw: str) -> str | None:
+    """JSON args for an unclosed tag, or None when it is not plausibly JSON.
+
+    The last-resort ``{"input": ...}`` wrap is deliberately absent here:
+    prose that merely quotes the tag format must not become a tool call
+    (S11-R4). Truncated-but-parseable objects (cut mid-args) pass after the
+    missing-brace / trailing-comma fixups.
+    """
+    args_raw = _clean_args(args_raw)
+    if not args_raw:
+        return "{}"
+    if not args_raw.startswith("{"):
+        return None
+    candidates = [args_raw]
+    if not args_raw.rstrip().endswith("}"):
+        candidates.append(args_raw.rstrip() + "}")
+    for cand in candidates:
+        cand = re.sub(r',\s*}', '}', cand)
+        try:
+            json.loads(cand, strict=False)
+            return cand
+        except (json.JSONDecodeError, ValueError):
+            continue
+    return None
+
+
 def parse_react_tool_calls(text: str) -> list[dict]:
     """Parse <tool name="xxx">...</tool> tags from LLM text output.
 
@@ -130,13 +156,21 @@ def parse_react_tool_calls(text: str) -> list[dict]:
     if calls:
         return calls
 
-    # Strategy 3: Unclosed tags
-    for i, m in enumerate(_TOOL_UNCLOSED_RE.finditer(text)):
+    # Strategy 3: Unclosed tags (model stopped generating). The args must
+    # parse as a JSON object after fixups — prose that merely quotes the
+    # format never does, and executing it used to fire spurious tools such
+    # as undo_last (S11-R4).
+    index = 0
+    for m in _TOOL_UNCLOSED_RE.finditer(text):
+        args = _strict_args(m.group(2))
+        if args is None:
+            continue
         calls.append({
-            "id": f"react_{i}",
+            "id": f"react_{index}",
             "function": {
                 "name": m.group(1),
-                "arguments": _normalize_args(m.group(2)),
+                "arguments": args,
             },
         })
+        index += 1
     return calls

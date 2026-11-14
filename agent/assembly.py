@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 import re
 
+from core.logger import log_info
+
 _NUMBER_KEYS = ("x", "y", "z", "yaw", "pitch", "roll")
 
 
@@ -109,14 +111,27 @@ def assemble_links(name, specs):
             document = FreeCAD.getDocument(asm_name)
         except Exception:
             document = FreeCAD.newDocument(asm_name)
+        # Reuse only link-only documents: a name colliding with a user model
+        # used to silently drop App::Link objects into that model document
+        # and saveAs over the user's file identity (S11-R4).
+        objects = list(getattr(document, "Objects", []) or [])
+        foreign = [o for o in objects if getattr(o, "TypeId", "") != "App::Link"]
+        if foreign:
+            raise ValueError(
+                f"document {asm_name!r} already holds {len(foreign)} non-link "
+                "object(s) — pick a different assembly name instead of "
+                "mixing links into a model document."
+            )
         if not document.FileName:
             from core.paths import data_root
             folder = os.path.join(data_root(), "assemblies")
             os.makedirs(folder, exist_ok=True)
             label = document.Label
             safe = re.sub(r"\W+", "_", asm_name).strip("_") or "Assembly"
-            document.saveAs(os.path.join(folder, f"{safe}.FCStd"))
+            save_path = os.path.join(folder, f"{safe}.FCStd")
+            document.saveAs(save_path)
             document.Label = label
+            log_info(f"Assembly document saved to {save_path}")
         return document
 
     def add_link(document, link_name, source, pose):

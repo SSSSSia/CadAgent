@@ -210,7 +210,17 @@ def analyze_quality_from_infos(
         non_main_topo = detect_topology_issues(info)
         non_main_issues = _map_topology_issues(non_main_topo, info.solid_count)
         for iss in non_main_issues:
-            if iss.severity == "fail":
+            # Assembly mode downgrades multi-solid / compound shapes on the
+            # non-main shapes too — a legitimate assembly with one multi-body
+            # sub-object used to FAIL on every execute_code (S11-R4).
+            downgraded = (
+                assembly_mode
+                and iss.code in ("MULTI_SOLID", "COMPOUND_SHAPE")
+            )
+            if downgraded:
+                iss.severity = "warn"
+                iss.suggestion = ""
+            if iss.severity == "fail" or downgraded:
                 iss.message = f"[{label}] {iss.message}"
                 issues.append(iss)
 

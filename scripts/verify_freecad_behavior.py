@@ -424,10 +424,13 @@ def part_c(workdir):
     )
 
     # --- C9b: workplane(origin=) plus one circle revolved into a torus ---
+    # axisStart/axisEnd are workplane-local (CadQuery semantics, S11-R4):
+    # local (-10, 0, 0) maps to the global origin, so the circle at
+    # (10, 0, 0) spins around the global Y axis.
     torus = (Workplane("XY")
              .workplane(origin=(10, 0, 0))
              .circle(2)
-             .revolve(360, axisStart=(0, 0, 0), axisEnd=(0, 1, 0)))
+             .revolve(360, axisStart=(-10, 0, 0), axisEnd=(-10, 1, 0)))
     torus_vol = torus.solid().Volume
     torus_expected = 2 * math.pi ** 2 * 10 * 4
     _report(

@@ -13,7 +13,7 @@ _CQ_METHODS = ("box", "cylinder", "cone", "sphere", "torus", "extrude", "cut",
                "union", "intersect", "translate", "rotate", "mirror", "circle",
                "rect", "polygon", "workplane", "solid", "val", "polarArray",
                "rarray", "hole", "cboreHole", "shell", "fillet", "chamfer",
-               "revolve", "moveTo", "lineTo", "close")
+               "revolve", "moveTo", "lineTo", "threePointArc", "close")
 _PART_MAKES = ("makeBox", "makeCylinder", "makeCone", "makeSphere", "makeTorus")
 
 # Matches a standalone 'import cadquery' / 'import cadquery as alias' line
@@ -41,6 +41,11 @@ def unsupported_cq_call(code: str) -> str | None:
         (
             "cutThruAll",
             "Use .hole(diameter) or .cut(other).",
+        ),
+        (
+            "sweep",
+            "There is no .sweep(). Approximate with .extrude() or .revolve(), "
+            "or build the pipe with the Part API (Part.makePipeShell).",
         ),
     )
     for name, hint in missing:
@@ -273,8 +278,12 @@ def error_hint(error: Exception, code: str) -> tuple[str, str | None]:
                 )
             else:
                 # translate() assignment: shape = shape.translate(...)
+                # Only for FreeCAD-native shapes — the CQ Workplane translate
+                # returns a NEW object, and removing the assignment there
+                # corrupts correct code (S11-R4).
+                is_cq_code = bool(re.search(r'\bcq\.|Workplane\(|cq_show', code))
                 pat_trans = re.compile(r'^(\s*)(\w+)\s*=\s*\2\.translate\s*\(', re.MULTILINE)
-                if pat_trans.search(code):
+                if pat_trans.search(code) and not is_cq_code:
                     fixed_code = pat_trans.sub(r'\1\2.translate(', code)
                     hints.append(
                         "Hint: translate() modifies in-place and returns None. "

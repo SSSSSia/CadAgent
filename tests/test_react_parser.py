@@ -118,6 +118,26 @@ def test_unclosed_tag_with_args():
     assert args["code"] == "x=1"
 
 
+def test_unclosed_tag_mid_prose_is_not_a_call():
+    """S11-R4: an unclosed tag followed by more text is the model quoting
+    the format — executing it fired spurious undo_last calls."""
+    text = (
+        'To undo, send <tool name="undo_last">{} like this.\n'
+        "Anything else I can help with?"
+    )
+    result = parse_react_tool_calls(text)
+    assert result == []
+
+
+def test_truncated_tag_at_text_end_is_a_call():
+    """S11-R4: a tag that runs to the very end of the text is a genuinely
+    truncated generation and must still execute."""
+    text = 'Some prose\n<tool name="undo_last">{}'
+    result = parse_react_tool_calls(text)
+    assert len(result) == 1
+    assert result[0]["function"]["name"] == "undo_last"
+
+
 def test_json_fixup_missing_brace():
     text = '<tool name="execute_code">{"code": "print(1)"</tool>'
     result = parse_react_tool_calls(text)

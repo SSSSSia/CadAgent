@@ -95,6 +95,7 @@ class Config:
             "MAX_CONTEXT_TOKENS": self.MAX_CONTEXT_TOKENS,
             "LLM_TIMEOUT": self.LLM_TIMEOUT,
         })
+        self._cfg = result  # reload() returns _cfg — keep it complete (S11-R4)
         return result
 
 
@@ -105,27 +106,40 @@ def _strip_matching_quotes(value: str) -> str:
     return value
 
 
+def _read_env_file(env_path: str) -> None:
+    """Load one .env file into os.environ (never overriding existing values)."""
+    if not os.path.isfile(env_path):
+        return
+    with open(env_path, encoding="utf-8-sig") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" in line:
+                key, _, value = line.partition("=")
+                key, value = key.strip(), _strip_matching_quotes(value.strip())
+                if key and key not in os.environ:
+                    os.environ[key] = value
+
+
 def _load_env(env_path: str | None = None) -> dict:
     """从 .env 文件加载配置到环境变量（不覆盖已有值），然后返回配置字典。
 
-    env_path 为 None 时使用仓库根 .env（默认行为）；传入路径供测试使用。
-    以 utf-8-sig 读取以兼容 Windows 记事本写入的 BOM（S1-B3）。
+    env_path 为 None 时依次读取数据根目录的 .env 与安装目录的 .env——
+    先读数据根：安装目录里的旧副本只为迁移保留，数据根的同名键优先生效
+    （S11-R4）。传入路径供测试使用。以 utf-8-sig 读取以兼容 Windows
+    记事本写入的 BOM（S1-B3）。
     """
     if env_path is None:
+        try:
+            from core.paths import data_root
+            _read_env_file(os.path.join(data_root(), ".env"))
+        except Exception:
+            pass
         env_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "..", ".env"
         )
-    if os.path.isfile(env_path):
-        with open(env_path, encoding="utf-8-sig") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if "=" in line:
-                    key, _, value = line.partition("=")
-                    key, value = key.strip(), _strip_matching_quotes(value.strip())
-                    if key and key not in os.environ:
-                        os.environ[key] = value
+    _read_env_file(env_path)
     return {k: os.environ.get(k, v) for k, v in _CFG_DEFAULTS.items()}
 
 

@@ -68,6 +68,23 @@ _PARAM_PATTERN = re.compile(
 )
 
 
+def _parse_args(args_json: str) -> dict:
+    """Parse tool-call arguments with the parser's own leniency (S11-R4).
+
+    react_parser accepts raw newlines inside JSON strings (strict=False);
+    re-parsing with default strict settings rejected exactly the calls the
+    parser had accepted. Malformed JSON that survives still gets an
+    actionable message instead of a bare traceback.
+    """
+    try:
+        return json.loads(args_json, strict=False)
+    except json.JSONDecodeError as e:
+        raise ValueError(
+            f"Malformed JSON arguments: {e}. Re-send the tool call; "
+            "escape newlines inside string values as \\n."
+        ) from e
+
+
 def _save_user_vars(namespace: dict) -> None:
     """Copy all user-defined variables from exec namespace into _EXEC_NAMESPACE.
 
@@ -121,7 +138,10 @@ def _clean_stale_namespace_vars() -> list[str]:
     """
     import FreeCAD
 
-    active_doc = FreeCAD.ActiveDocument
+    try:
+        open_doc_names = set(FreeCAD.listDocuments().keys())
+    except Exception:
+        open_doc_names = set()
     stale_keys = []
     for key, val in list(_EXEC_NAMESPACE.items()):
         if isinstance(val, _PERSISTABLE_TYPES):
@@ -136,7 +156,12 @@ def _clean_stale_namespace_vars() -> list[str]:
             continue
         try:
             doc_attr = getattr(val, "Document", None)
-            if doc_attr is not None and doc_attr is not active_doc:
+            # Stale = the owning document no longer exists. Comparing
+            # against the ACTIVE document used to nuke legitimate references
+            # held for a document=-targeted exec (S11-R4).
+            if doc_attr is not None and (
+                getattr(doc_attr, "Name", None) not in open_doc_names
+            ):
                 stale_keys.append(key)
         except (ReferenceError, RuntimeError, AttributeError):
             stale_keys.append(key)
@@ -472,7 +497,7 @@ _ASSEMBLY_NOTE = (
 
 def _tool_execute_code(args_json: str) -> str:
     """Execute FreeCAD Python code and return stdout + error."""
-    args = json.loads(args_json)
+    args = _parse_args(args_json)
     if "code" not in args:
         # Malformed tool-call arguments (e.g. the ReAct parser's last-resort
         # wrapper) — tell the model exactly how to resend (S2-A12)
@@ -521,6 +546,14 @@ def _tool_execute_code(args_json: str) -> str:
         auto_created_doc = True
 
     stdout_capture = io.StringIO()
+
+    # Drop references into closed documents before merging them into the
+    # namespace — a stale shape used to crash the exec with an opaque
+    # RuntimeError long after its document was undone (S11-R4).
+    try:
+        _clean_stale_namespace_vars()
+    except Exception:
+        pass
 
     namespace = _build_exec_namespace(
         target_doc if target_doc else FreeCAD.ActiveDocument
@@ -641,7 +674,9 @@ def _tool_execute_code(args_json: str) -> str:
         # one undo will restore, and it has no history row (S8-R2).
         auto_result = None
         if fixed_code is not None:
-            auto_result = _attempt_auto_fix(e, code, fixed_code, hint, auto_created_doc)
+            auto_result = _attempt_auto_fix(
+                e, code, fixed_code, hint, auto_created_doc, target_doc,
+            )
             if auto_result is not None:
                 return auto_result
         if snap_ok and auto_result is None:
@@ -678,6 +713,7 @@ def _attempt_auto_fix(
     fixed_code: str,
     hint_text: str,
     auto_created_doc: bool,
+    target_doc=None,
 ) -> str | None:
     """Retry execution with auto-fixed code after restoring pre-execution snapshot.
 
@@ -781,7 +817,13 @@ def _attempt_auto_fix(
         header = "FAIL: Auto-fix applied but CAD quality check crashed."
 
     if header.startswith("OK:"):
-        _record_code_history(restored_doc, execution_code)
+        # Record under the ORIGINAL target document: the restored doc's
+        # internal Name is the snapshot basename, and history rows keyed by
+        # it would never route on rebuild (S11-R4).
+        _record_code_history(
+            target_doc if target_doc is not None else restored_doc,
+            execution_code,
+        )
     if snap_ok:
         _note_undo_frame(header.startswith("OK:"))
 
@@ -984,6 +1026,13 @@ def rebuild_with_params(params: dict) -> str:
     try:
         with contextlib.redirect_stdout(stdout_capture):
             for step, (doc, code) in enumerate(resolved, 1):
+                try:
+                    # cq_show without a doc argument lands in the ACTIVE
+                    # document — activate the segment's target so replay
+                    # matches the original execution (S11-R4).
+                    FreeCAD.setActiveDocument(doc.Name)
+                except Exception:
+                    pass
                 namespace = _build_exec_namespace(doc)
                 exec(apply_param_values(code, params), namespace)
                 _save_user_vars(namespace)
@@ -1060,7 +1109,7 @@ def _tool_export_step(args_json: str) -> str:
     before export and warns if quality has not passed. Also extends format
     support to STL/OBJ via FreeCAD's Mesh module.
     """
-    args = json.loads(args_json)
+    args = _parse_args(args_json)
     filename = args["filename"]
     fmt = args.get("format", "step")
     doc_name = args.get("document", "")
@@ -1232,7 +1281,7 @@ def _call_vision_offthread(fn):
 
 def _tool_capture_view(args_json: str) -> str:
     """Capture the FreeCAD 3D viewport and analyze with vision model."""
-    args = json.loads(args_json)
+    args = _parse_args(args_json)
     prompt = args.get(
         "prompt",
         "Describe the 3D model in this FreeCAD viewport. Identify shapes, "
@@ -1329,7 +1378,7 @@ def _tool_capture_view(args_json: str) -> str:
 
 def _tool_analyze_image(args_json: str) -> str:
     """Analyze a user-uploaded image file with the vision model."""
-    args = json.loads(args_json)
+    args = _parse_args(args_json)
     image_path = args.get("image_path", "")
     prompt = args.get(
         "prompt",

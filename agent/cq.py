@@ -312,6 +312,11 @@ class Workplane:
             raise ValueError(
                 f"rarray counts must be >= 1, got xCount={xCount}, yCount={yCount}"
             )
+        if xSpacing <= 0 or ySpacing <= 0:
+            raise ValueError(
+                f"rarray spacings must be positive, got "
+                f"xSpacing={xSpacing}, ySpacing={ySpacing}"
+            )
         cloned = self._copy()
         pts = []
         for i in range(xCount):
@@ -387,8 +392,9 @@ class Workplane:
                              "Add circle(), rect(), or polygon() first.")
 
         pending = list(self._pending)
-        self._pending = []  # consumed
-
+        # Only the CLONE consumes the sketch: clearing the original used to
+        # break fork chains like `t1 = base.extrude(10)` followed by
+        # `t2 = base.circle(60).extrude(5)` — CadQuery semantics (S11-R4).
         shape = _resolve_extrude(pending, height, both)
         result = self._copy(shapes=[self._place(shape)], keep_primitive=False)
         result._pending = []
@@ -507,7 +513,10 @@ class Workplane:
         """
         new_shape = self.solid().copy()
         new_shape.translate(_fc_vec(vec[0], vec[1], vec[2]))
-        return self._copy(shapes=[new_shape], keep_primitive=False)
+        # A pure translation preserves the local frame, so the plain-box /
+        # cylinder tag survives — `.box(...).translate(...).shell(2)` is a
+        # legitimate chain (S11-R4).
+        return self._copy(shapes=[new_shape], keep_primitive=True)
 
     def rotate(
         self,
@@ -634,7 +643,8 @@ class Workplane:
         if self._primitive not in ("box", "cylinder"):
             raise ValueError(
                 "shell() only supports a plain box or cylinder. "
-                "Holes, booleans, and other solids are not shelled."
+                "Holes, booleans, and other solids are not shelled. "
+                "Shell first, then translate/rotate/boolean the result."
             )
         solid = self.solid()
         local_bb = _local_bbox(solid, self._plane, self._origin)
@@ -703,14 +713,21 @@ class Workplane:
             raise ValueError("revolve angle must be non-zero")
         if self._pending and not _profile_has_edges(self._profile):
             return self._revolve_circle(angleDegrees, axisStart, axisEnd, axis)
+        if self._pending and _profile_has_edges(self._profile):
+            raise ValueError(
+                "revolve() cannot mix circle() and a line profile. "
+                "Use one or the other."
+            )
         if not self._profile:
             raise ValueError(
                 "revolve() needs a profile. Call moveTo(), lineTo(), and close(), "
                 "or circle() then revolve()."
             )
-        if not any(op[0] == "close" for op in self._profile):
-            raise ValueError("Profile is not closed. Call close() before revolve().")
         wire = _profile_wire(self._profile, (0.0, 0.0, 0.0))
+        if not wire.isClosed():
+            # Geometrically closed profiles (final lineTo back to the start)
+            # are accepted even without an explicit close() (S11-R4).
+            raise ValueError("Profile is not closed. Call close() before revolve().")
         return self._revolve_wire(wire, angleDegrees, axisStart, axisEnd, axis)
 
     def _revolve_circle(self, angleDegrees, axisStart, axisEnd, axis) -> Workplane:
@@ -1179,7 +1196,13 @@ def _revolve_axis(axis_start, axis_end, axis, origin, plane="XY"):
         ex, ey, ez = axis_end
         if abs(ex - sx) + abs(ey - sy) + abs(ez - sz) < 1e-12:
             raise ValueError("revolve axis has zero length")
-        return _fc_vec(sx, sy, sz), _fc_vec(ex - sx, ey - sy, ez - sz)
+        # CadQuery interprets axis points in the workplane-local frame —
+        # map them like profile points so XZ/YZ planes and origins behave
+        # (S11-R4). On XY with origin (0,0,0) this is the identity.
+        ox, oy, oz = origin
+        gx, gy, gz = _rotate_vec(sx, sy, sz, plane)
+        dx, dy, dz = _rotate_vec(ex - sx, ey - sy, ez - sz, plane)
+        return _fc_vec(ox + gx, oy + gy, oz + gz), _fc_vec(dx, dy, dz)
     name = (axis or "Y").upper()
     dirs = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
     if name not in dirs:

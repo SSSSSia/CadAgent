@@ -113,7 +113,7 @@ cq API Quick Reference:
 - .cboreHole(diameter, cboreDiameter, cboreDepth, depth=None) — counterbored hole; the counterbore sits at the solid's top face
 - .shell(thickness, open=None) — hollow a plain box or cylinder; open is "top", "bottom", or None
 - .fillet(radius, edges="vertical") / .chamfer(length, edges="all") — one edge at a time. "vertical" means parallel to the plane normal
-- .moveTo(x, y).lineTo(x, y).close().revolve(angleDegrees=360, axis="Y") — revolve a closed profile. .circle(R).revolve(angle) also works; the circle must sit off the axis.
+- .moveTo(x, y).lineTo(x, y).close().revolve(angleDegrees=360, axis="Y") — revolve a closed profile. .circle(R).revolve(angle) also works; the circle must sit off the axis. axisStart/axisEnd (given together) are workplane-local points.
 
 2D sketch → extrude (rises from the workplane along its normal, NOT centered):
 - .circle(R).extrude(H) — solid cylinder. On XY the span is z=0 → +H; on XZ, y=0 → -H; on YZ, x=0 → +H

@@ -59,7 +59,11 @@ VISION_PROVIDER_PRESETS = [
 
 
 def _env_path() -> str:
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env")
+    """Where Apply writes settings: the user data root, so read-only
+    installs work. An install-directory copy still takes effect until the
+    first save migrates it (config reads both, data root wins)."""
+    from core.paths import data_root
+    return os.path.join(data_root(), ".env")
 
 
 def _save_to_env(values: dict):
@@ -760,6 +764,15 @@ class SettingsDialog(QtWidgets.QDialog):
             values["VISION_MAX_TOKENS"] = "2048"
             values["VISION_TEMPERATURE"] = "0.3"
 
-        _save_to_env(values)
+        try:
+            _save_to_env(values)
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(
+                self, t("validation"),
+                f"Failed to write .env: {type(e).__name__}: {e}\n"
+                "Settings are applied for this session but not saved.",
+            )
+            _config.reload(values)
+            return
         _config.reload(values)
         self.accept()

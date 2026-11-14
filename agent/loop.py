@@ -16,6 +16,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -96,6 +97,21 @@ class ToolExecution:
     description: str
     result: str
     is_error: bool
+
+
+def _error_signature(result: str) -> str:
+    """Normalized head of an error result, for repeat detection.
+
+    Strips the result prefix, keeps the first line, and blanks the digits —
+    FreeCAD tracebacks differ in line numbers every time (S11-R4).
+    """
+    text = result or ""
+    for prefix in ("ERROR: ", "FAIL: ", "ERROR:", "FAIL:"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    first_line = text.strip().splitlines()[0] if text.strip() else ""
+    return re.sub(r"\d+", "#", first_line)[:120]
 
 
 class AgentLoop:
@@ -390,12 +406,14 @@ class AgentLoop:
         for ex in executions:
             result_text = ex.result
 
-            # Error dedup: warn if same error keeps recurring
+            # Error dedup: warn if same error keeps recurring. The signature
+            # is normalized — raw heads carry line numbers and OCC chatter
+            # that differ on every occurrence, so the REPEATED ERROR
+            # guidance and REF_REPAIR_LOOP injection almost never fired
+            # (S11-R4).
             if ex.is_error:
-                err_sig = ex.result[:120]
-                is_repeated = any(
-                    err_sig[:80] == prev[:80] for prev in self._recent_errors
-                )
+                err_sig = _error_signature(ex.result)
+                is_repeated = err_sig in self._recent_errors
                 if is_repeated:
                     # Inject targeted repair hint from error_hint() if available
                     repair_hint = self._get_error_repair_hint(ex)
