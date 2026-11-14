@@ -588,7 +588,6 @@ def part_e(workdir):
     import Part
     print("\nPart E — assembly links (Phase 12.1)")
 
-    os.environ["CADAGENT_DATA_DIR"] = workdir
     _close_all_documents()
     part_a = FreeCAD.newDocument("AsmPartA")
     block = part_a.addObject("Part::Feature", "Block")
@@ -644,6 +643,11 @@ def _f(v):
 def main():
     _import_freecad()
     workdir = tempfile.mkdtemp(prefix="cadagent_verify_")
+    # Isolate every part from the real user data root BEFORE any part runs:
+    # Part B/D exercise SnapshotManager, whose cleanup_all_snapshots() would
+    # otherwise wipe the user's actual undo snapshots. paths.data_root()
+    # re-reads this env var on every call, so setting it here is enough.
+    os.environ["CADAGENT_DATA_DIR"] = workdir
     try:
         part_a(workdir)
         part_b(workdir)
