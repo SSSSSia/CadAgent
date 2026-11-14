@@ -1,6 +1,6 @@
 # CadAgent — FreeCAD CAD Agent 工作台
 
-**v1.4.0**
+**v1.4.1**
 
 [English](README_EN.md)
 
@@ -168,7 +168,7 @@ CadAgent/
 - **线程安全**：LLM API 调用在后台 QThread 中执行，FreeCAD API 操作（工具执行）通过 Signal/Slot 回到主线程
 - **纯标准库**：HTTP 请求使用 `urllib`，无外部 Python 包依赖（不安装 CadQuery）
 - **兼容性**：自动检测模型是否支持 Tool Calling，不支持时回退到 ReAct XML 标签模式；代码错误提示同时支持 CQ 风格和 FreeCAD 原生 API
-- **792 个自动化测试**：覆盖核心模块（react_parser、token_budget、chat_renderer、config、session、session_store、code_fixes、agent_loop、tool_dispatch、tool_quality_integration、quality、parametric、cq_workplane、snapshot、llm_client、strings、paths 等），另含真实 FreeCAD 运行时行为回归脚本（`scripts/verify_freecad_behavior.py`）
+- **838 个自动化测试**：覆盖核心模块（react_parser、token_budget、chat_renderer、config、session、session_store、code_fixes、agent_loop、tool_dispatch、tool_quality_integration、quality、parametric、cq_workplane、snapshot、llm_client、strings、paths 等），另含真实 FreeCAD 运行时行为回归脚本（`scripts/verify_freecad_behavior.py`）
 
 ## 数据存储位置
 

@@ -1,5 +1,50 @@
 # Changelog
 
+## v1.4.1 (2026-11-15)
+
+A full review cycle (S11): three parallel deep reviews produced 79 findings;
+this release fixes the 2 P0s, all 13 P1s, and the high-value P2s. Geometry
+that used to be silently wrong is now correct or fails loudly.
+
+- **Geometry (P0)**: `mirror()` dropped the FreeCAD result — mirroring was a
+  silent no-op. `hole(d, depth=…)` and the `cboreHole` counterbore anchored
+  their cutters below the workplane, so blind holes cut nothing and
+  counterbores vanished on upward-extruded solids; they now anchor at the
+  solid's top face and verify material was actually removed (off-footprint
+  locations raise). `revolve(<360°)` yielded an open Shell; it now revolves
+  a face and returns a Solid.
+- **Session & stop**: an interrupted stream no longer writes truncated
+  `tool_calls` into history (they poisoned every later request with 400s).
+  Queued steering input survives every finish path (plain-text finish, stop,
+  API error, iteration cap) instead of vanishing. ReAct rounds no longer
+  wipe the chat history each turn; streaming bubbles use a bounded replace
+  range so mid-run messages stay. Late events from an abandoned LLM call are
+  dropped by a per-call sequence guard. Stop lands in ~1s during the
+  connect/TTFB phase too, not only during the body.
+- **Undo ↔ parametric rebuild**: restore opens the snapshot before closing
+  the replaced document (a failed open can no longer destroy unsaved work).
+  Undo renames the document to the snapshot basename; history rows and the
+  ƒ(x) rebuild now resolve by the restored Label. A failed rebuild restores
+  the session variables. Parameters accept trailing comments and scientific
+  notation, and unreplaced parameters are reported instead of silently
+  keeping old values.
+- **Modeling polish**: `extrude()` consumes the sketch on the clone only
+  (fork chains work like CadQuery); `translate()` keeps the primitive tag so
+  `.box().translate().shell()` works; `revolve` axis points are
+  workplane-local (CadQuery semantics) and a geometrically closed profile
+  works without `close()`; `rarray` validates spacings; the parser no longer
+  executes a merely-quoted `<tool>` tag; repeated-error detection actually
+  fires (normalized signatures).
+- **Robustness**: the vision tools run off the main thread behind a nested
+  event loop — pressing Stop abandons the call instead of freezing FreeCAD
+  for minutes. The regression gate isolates `CADAGENT_DATA_DIR` and no
+  longer wipes the user's real undo snapshots. `.env` moves to the user
+  data root (read-only installs can save settings). Fillet/chamfer
+  applied/skipped statistics reach the model result.
+- Tests: 838 (mock suite). The FreeCAD behavior gate grew to 50 checks
+  (mirror flip, blind hole, counterbore placement, 90° revolve) and passed
+  on FreeCAD 1.1.1.
+
 ## v1.4.0 (2026-11-03)
 
 The remaining roadmap items: assemblies, split loop actions, the workbench

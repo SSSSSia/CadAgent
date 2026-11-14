@@ -1,6 +1,6 @@
 # CadAgent — FreeCAD CAD Agent Workbench
 
-**v1.4.0**
+**v1.4.1**
 
 [中文](README.md)
 
@@ -159,7 +159,7 @@ CadAgent/
 - **Thread Safety** — LLM API calls run in a background QThread; FreeCAD API operations (tool execution) return to the main thread via Signal/Slot
 - **Standard Library Only** — HTTP requests use `urllib` — no external Python package dependencies (CadQuery not installed)
 - **Compatibility** — Automatically detects whether the model supports Tool Calling, falls back to ReAct XML tag mode; error hints support both CQ-style and native FreeCAD API patterns
-- **792 Automated Tests** — Covering core modules (react_parser, token_budget, chat_renderer, config, session, session_store, code_fixes, agent_loop, tool_dispatch, tool_quality_integration, quality, parametric, cq_workplane, snapshot, llm_client, strings, paths, etc.), plus the real-FreeCAD behavior script (`scripts/verify_freecad_behavior.py`)
+- **838 Automated Tests** — Covering core modules (react_parser, token_budget, chat_renderer, config, session, session_store, code_fixes, agent_loop, tool_dispatch, tool_quality_integration, quality, parametric, cq_workplane, snapshot, llm_client, strings, paths, etc.), plus the real-FreeCAD behavior script (`scripts/verify_freecad_behavior.py`)
 
 ## Security Notes
 
