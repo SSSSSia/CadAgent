@@ -558,6 +558,34 @@ def _install_fc(fake):
 
 class TestPerDocumentStacks:
 
+    def test_only_snapshots_matching_both_uid_and_name_follow_restoration(self):
+        from types import SimpleNamespace
+        manager = SnapshotManager()
+        first = dict(doc_name="Original", doc_uid="same", time=1)
+        other = dict(doc_name="Other", doc_uid="same", time=2)
+        reused = dict(doc_name="Original", doc_uid="other", time=3)
+        for entry in (first, other, reused):
+            manager.push_back(entry)
+        consumed = dict(doc_name="Original", doc_uid="same")
+        manager._follow_restore(consumed, SimpleNamespace(Name="Restored", Uid="same"))
+        assert consumed["doc_name"] == "Original"
+        assert manager._stacks == {"Restored": [first], "Other": [other], "Original": [reused]}
+        assert [manager.pop()["doc_name"] for _ in range(3)] == ["Original", "Other", "Restored"]
+
+    def test_restoring_an_already_open_snapshot_never_closes_or_replaces_it(self, tmp_path):
+        fake = _FakeFreeCAD()
+        manager = SnapshotManager()
+        manager.get_snapshot_dir = lambda: str(tmp_path)
+        saved = _install_fc(fake)
+        try:
+            path = manager.take(_fake_doc("Model"))
+            opened = fake.openDocument(path)
+            assert manager.restore_latest().startswith("ERROR:")
+            assert manager.count() == 1 and os.path.isfile(path)
+            assert fake.opened_paths == [path] and fake.docs == {opened.Name: opened}
+        finally:
+            restore_sys_modules(saved)
+
     def test_multi_doc_restore_order(self):
         fake = _FakeFreeCAD()
         m = SnapshotManager()
@@ -616,6 +644,52 @@ class TestPerDocumentStacks:
 
 
 class TestLifecycleInvariants:
+
+    def test_discard_tentative_snapshot_preserves_last_undo(self, monkeypatch, tmp_path):
+        m = SnapshotManager(max_snapshots=1)
+        monkeypatch.setattr(_mod, "_default_manager", m)
+        monkeypatch.setattr(m, "get_snapshot_dir", lambda: str(tmp_path))
+        saved = _install_fc(_FakeFreeCAD())
+        try:
+            previous = m.take(_fake_doc("Previous"))
+            with _mod.defer_snapshot_cleanup():
+                failed = m.take(_fake_doc("Other"))
+                assert _mod.discard_snapshot(failed)
+            assert m.count() == 1 and m.latest_entry()["path"] == previous
+            assert os.path.isfile(previous) and not os.path.exists(failed)
+        finally:
+            restore_sys_modules(saved)
+
+    def test_nested_retry_evicts_only_after_outermost_exit(self, monkeypatch, tmp_path):
+        m = SnapshotManager(max_snapshots=1)
+        monkeypatch.setattr(m, "get_snapshot_dir", lambda: str(tmp_path))
+        saved = _install_fc(_FakeFreeCAD())
+        try:
+            previous = m.take(_fake_doc("Previous"))
+            with m.defer_cleanup():
+                with m.defer_cleanup():
+                    retry = m.take(_fake_doc("Retry"))
+                assert m.count() == 2 and os.path.isfile(previous)
+            assert m.count() == 1 and m.latest_entry()["path"] == retry
+            assert os.path.isfile(retry) and not os.path.exists(previous)
+        finally:
+            restore_sys_modules(saved)
+
+    def test_exception_does_not_disable_the_cap(self, monkeypatch, tmp_path):
+        m = SnapshotManager(max_snapshots=1)
+        monkeypatch.setattr(m, "get_snapshot_dir", lambda: str(tmp_path))
+        saved = _install_fc(_FakeFreeCAD())
+        try:
+            try:
+                with m.defer_cleanup():
+                    m.take(_fake_doc("Previous"))
+                    raise RuntimeError("interrupted edit")
+            except RuntimeError:
+                pass
+            current = m.take(_fake_doc("Current"))
+            assert m.count() == 1 and m.latest_entry()["path"] == current
+        finally:
+            restore_sys_modules(saved)
 
     def test_fifty_take_restore_cycles_leave_no_files(self):
         """S4 exit criteria: files on disk == entries in stacks."""

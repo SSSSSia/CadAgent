@@ -1,0 +1,412 @@
+"""Per-panel activity, host evidence, and local-only review actions."""
+from __future__ import annotations
+
+from html import escape
+import time
+
+import FreeCAD
+from PySide6 import QtCore, QtWidgets
+
+from ui.design_report import render_design_report
+from ui.evidence_watch import EvidenceWatch, marked_request
+from ui.local_reading import Reading, reading_summary
+from ui.report_state import report_rows, summarize_report
+from ui.run_journal import Journal
+from ui.strings import t
+from ui.tool_feedback import tool_feedback
+
+
+def _status(report):
+    if not isinstance(report, dict) or not isinstance(report.get("_reading"), Reading):
+        return summarize_report(report)
+    entry = report["_reading"]
+    kind, title = entry.state, entry.title
+    detail = t("read_obs" if kind == "observed" else "read_only_report")
+    if report.get("historical"):
+        kind, title = "historical", t("design_historical")
+    elif report.get("stale"):
+        kind, title, detail = "stale", t("read_update"), t("gap_stale")
+    return dict(state=kind, title=title, detail=detail, total=0 if entry.state == "observed" else 1)
+
+
+def _short(text, n):
+    return escape(text[:n] + ("…" if len(text) > n else ""))
+
+
+def _detach(watch):
+    try:
+        FreeCAD.removeDocumentObserver(watch)
+    except (RuntimeError, ReferenceError, AttributeError):
+        pass
+
+
+class _PanelInspectionMixin:
+    def _setup_inspection(self):
+        self._watch = EvidenceWatch()
+        FreeCAD.addDocumentObserver(self._watch)
+        self.destroyed.connect(lambda *_args, watch=self._watch: _detach(watch))
+        self._inspection_timer = QtCore.QTimer(self)
+        self._inspection_timer.setInterval(350)
+        self._inspection_timer.timeout.connect(self._poll_inspection)
+        self._reset_inspection()
+        self.pages.currentChanged.connect(self._on_page)
+        self._inspection_timer.start()
+
+    def _reset_inspection(self, historical=False):
+        self._watch.reset()
+        self._watch_index = None
+        self._active_doc_id = None
+        self._reports = []
+        self._reply_notes = []
+        self._draft_index = None
+        self._request_text = ""
+        self._restoring = historical
+        self._journal = Journal("history" if historical else "empty")
+        self._tool_start = None
+        self._turn_note = ""
+        self.report_combo.clear()
+        self.pages.setCurrentIndex(0)
+        self.params_label.clear()
+        self._finish_history_display()
+
+    def _finish_history_display(self):
+        self._update_params_label()
+        self._refresh_banner()
+        self._select_report(self.report_combo.currentIndex())
+        self._render_activity()
+
+    def _finish_history(self):
+        self._restoring = False
+        self._finish_history_display()
+
+    def _begin_activity(self, mode="agent", limit=0):
+        self._poll_inspection()
+        self._journal = Journal(mode, limit)
+        self._draft_index = None
+        self.btn_suggest.hide()
+        self._tool_start = None
+        self._request_text = ""
+        self._turn_note = ""
+        self.pages.setCurrentIndex(0)
+        if mode == "local":
+            self.token_label.setText(t("local_usage"))
+            self.token_label.setToolTip(t("panel_local"))
+            self._tool_start = time.monotonic()
+        self._render_activity()
+        self._refresh_banner()
+
+    def _record_tool(self, name, result, is_error, desc=""):
+        feedback = tool_feedback(name, result, is_error, desc)
+        elapsed = time.monotonic() - self._tool_start if self._tool_start is not None else None
+        self._tool_start = None
+        self._journal.tool(feedback, elapsed)
+        if not self._restoring:
+            self._render_activity()
+            if self._turn_active:
+                self._refresh_banner()
+        return feedback
+
+    def _open_usage(self):
+        self._journal.show_usage = True
+        self.pages.setCurrentIndex(2)
+        self._render_activity(top=True)
+
+    def _on_page(self, index):
+        self._poll_inspection()
+        if index == 2:
+            self._render_activity()
+
+    def _on_activity_link(self, url):
+        if url.toString() == "usage:toggle":
+            self._journal.show_usage = not self._journal.show_usage
+        elif url.scheme() == "step" and url.path().isascii() and url.path().isdecimal() and len(url.path()) <= 8:
+            self._journal.toggle(int(url.path()))
+        else:
+            return
+        self._render_activity(keep=True)
+
+    def _render_activity(self, *, top=False, keep=False):
+        journal = self._journal
+        count = len(journal.entries)
+        self.pages.setTabText(2, t("panel_steps") + (f" {count}" if count else ""))
+        if self._restoring or (self.pages.currentIndex() != 2 and count):
+            return
+        bar = self.steps_display.verticalScrollBar()
+        pos, follow = bar.value(), bar.maximum() - bar.value() <= 24
+        self.steps_display.setHtml(journal.html(self._get_colors()))
+        bar.setValue(0 if top else bar.maximum() if follow and not keep else pos)
+
+    def _poll_inspection(self):
+        if self._restoring:
+            return
+        doc = FreeCAD.ActiveDocument
+        doc_id = (doc.Name, doc.Uid) if doc else None
+        changed = doc_id != self._active_doc_id
+        if changed:
+            self._active_doc_id = doc_id
+            if not (self._turn_active or getattr(self, "_local_running", False)):
+                self._update_undo_button_state()
+                self._update_params_label()
+        if self._watch_index is not None and self._watch.stale(FreeCAD):
+            self._invalidate_evidence()
+        elif changed:
+            self._refresh_banner()
+
+    def _invalidate_evidence(self):
+        if self._watch_index is not None:
+            at = self._watch_index
+            self._reports[at]["stale"] = True
+            if not (self._turn_active or getattr(self, "_local_running", False)):
+                self._status_finish(None, t("gap_stale"))
+                self._update_params_label()
+            self._watch_index = None
+            self._watch.reset()
+            self.report_combo.setItemText(at, self._report_title(at))
+            if self.report_combo.currentIndex() == at:
+                self._select_report(at)
+        self._refresh_banner()
+
+    def _banner(self, title, detail, color, label=""):
+        self.model_status.setText(title)
+        self.model_detail.setText(detail)
+        self.model_detail.setVisible(bool(detail))
+        self.model_label.setText(label)
+        self.model_label.setToolTip(escape(label))
+        self.banner.setStyleSheet(
+            f"QFrame#ModelState {{ background:{self._get_colors().preview_bg};border-left:3px solid {color}; }}"
+            f"QLabel#StatusTitle {{color:{color};font-size:14px;font-weight:600;}}"
+        )
+
+    def _refresh_banner(self):
+        c = self._get_colors()
+        current = FreeCAD.ActiveDocument
+        label = current.Label if current else ""
+        state = _status(self._reports[-1] if self._reports else {})
+        kind = state["state"]
+        self.pages.setTabText(1, t("panel_checks") + (f' {state["total"]}' if state["total"] else ""))
+        if self._turn_active:
+            self._banner(t("panel_working"), self._journal.heading(), c.button_primary, label)
+            return
+        if self._turn_note and kind != "restore_failed":
+            detail = t("panel_view_steps")
+            color = c.status_error if self._turn_note == t("panel_failure") else c.token_warn
+            self._banner(self._turn_note, detail, color, label)
+            return
+        if kind == "empty":
+            detail = t("panel_no_evidence" if current else "panel_no_doc")
+            self._banner(t("panel_none"), detail, c.status_idle, label)
+            return
+        color = {"verified": c.status_success, "partial": c.token_warn, "failed": c.status_error,
+                 "observed": c.button_primary, "compared": c.button_primary,
+                 "restored": c.status_error, "restore_failed": c.status_error}.get(kind, c.status_idle)
+        detail = t("panel_history") if kind == "historical" else state["detail"]
+        if self._watch_index is not None and self._watch.pin and current:
+            obj = current.getObject(self._watch.pin.name)
+            if obj:
+                label = obj.Label
+                rev = self._reports[-1].get("revision")
+                if type(rev) is int and rev > 0 and kind not in ("restored", "restore_failed"):
+                    label = t("panel_rev", n=rev) + " · " + label
+        self._banner(state["title"], detail, color, label)
+
+    def _report_title(self, index):
+        report = self._reports[index]
+        state = _status(report)
+        revision = report.get("revision")
+        title = f'{index + 1}　' + state["title"]
+        if type(revision) is int and revision > 0:
+            title += " · " + t("design_revision", revision=revision)
+        return title
+
+    def _publish_report(self, report):
+        # Maintain display-only copies. Neither history nor the status widgets are
+        # allowed to write into the agent's session or promote a previously rejected edit.
+        item = dict(report)
+        if self._reports and not self._reports[-1].get("historical"):
+            self._reports[-1]["historical"] = True
+            self.report_combo.setItemText(len(self._reports) - 1, self._report_title(len(self._reports) - 1))
+        index = len(self._reports)
+        self._reports.append(item)
+        self._watch.reset()
+        self._watch_index = None
+        self._turn_note = ""
+        if item.get("historical"):
+            item.pop("_request", None)
+        else:
+            review = self._loop.review if self._loop and self._turn_active else None
+            live = review.live if review else None
+            target = item.get("target")
+            identity = ""
+            if live and not item.get("restored"):
+                identity = live.get("identity")
+            if item.get("restored") and live:
+                target, identity = live.get("target"), live.get("identity")
+            if target and not item.get("restore_failed"):
+                self._watch.bind(FreeCAD, target, identity)
+                if self._watch.dirty:
+                    item["stale"] = True
+                else:
+                    self._watch_index = index
+            elif not target and _status(item)["state"] == "verified":
+                item["stale"] = True
+            if review and not item.get("stale") and review.text == self._request_text:
+                item["_request"] = self._request_text
+                self._draft_index = index
+        with QtCore.QSignalBlocker(self.report_combo):
+            self.report_combo.addItem(self._report_title(index))
+            self.report_combo.setCurrentIndex(index)
+        if not self._restoring:
+            self._select_report(index)
+            self._refresh_banner()
+
+        if isinstance(item.get("_reading"), Reading):
+            return
+        state = _status(item)
+        title = state["title"]
+        if item.get("historical"):
+            title = t("design_rollback_unknown") if item.get("restore_failed") else (
+                t("design_rejected") if item.get("restored") else "")
+        c = self._get_colors()
+        # Keep a neutral, dated link in the transcript. Green is reserved for current evidence.
+        link = escape(t("design_historical") if item.get("historical") else t("design_title"))
+        snippets = []
+        if state["state"] not in ("stale", "historical", "restore_failed"):
+            priority = {"fail": 0, "unknown": 1, "pass": 2}
+            rows = sorted(report_rows(item), key=lambda pair: (
+                priority[pair[1]], pair[0].get("kind") == "preserve", bool(pair[0].get("inherited"))))
+
+            for row, _ in rows[:2]:
+                source, measured = str(row.get("source") or ""), str(row.get("measured") or "")
+                if not source or not measured:
+                    continue
+                label = t("design_candidate" if item.get("restored") else "design_measured")
+                snippets.append(f'<tr><td width="38%" style="color:{c.status_idle}">{_short(source, 36)}</td>'
+                                f'<td>{escape(label)}　{_short(measured, 46)}</td></tr>')
+        self._insert_html(
+            f'<table width="100%" cellspacing="0" cellpadding="5" style="font-size:13px;">'
+            f'<tr><td colspan="2" style="color:{c.status_idle}">'
+            f'<a style="color:{c.button_primary}" href="checks:{index}">{link} #{index + 1}</a>　{escape(title)}　{escape(state["detail"])}</td></tr>'
+            + "".join(snippets) + '</table>')
+
+    def _defer_reply(self, text):
+        # Partial completion is a host decision. Keep the model's prose accessible
+        # without displaying an unverified claim as the outcome of the request.
+        if text:
+            self._reply_notes.append(text)
+            c = self._get_colors()
+            self._insert_html(f'<p>{escape(t("read_partial"))}　'
+                              f'<a style="color:{c.button_primary}" href="reply:{len(self._reply_notes) - 1}">'
+                              f'{escape(t("read_agent"))}</a></p>')
+
+    def _open_note(self, text):
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle(t("read_agent_title"))
+        layout = QtWidgets.QVBoxLayout(dialog)
+        display = QtWidgets.QTextBrowser()
+        display.setPlainText(text)
+        layout.addWidget(display)
+        dialog.resize(440, 320)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _select_report(self, index):
+        valid = 0 <= index < len(self._reports)
+        self.report_combo.setVisible(valid)
+        report = self._reports[index] if valid else {}
+        state = _status(report)["state"]
+        self.btn_request.setVisible(bool(report.get("_request")))
+        self.btn_suggest.setVisible(index == self._draft_index and state in ("partial", "restored", "failed")
+                                    and bool(report.get("_request")))
+        self.btn_suggest.setText(t("panel_action" if state == "partial" else "panel_correction"))
+        self.btn_suggest.setEnabled(not self._turn_active)
+        entry = report.get("_reading")
+        if isinstance(entry, Reading):
+            html = f'<b>{escape(_status(report)["title"])}</b><p>{escape(entry.summary)}</p>'
+            html += "<p>" + escape(_status(report)["detail"]) + "</p>"
+            html += "<p>" + escape(entry.detail).replace("\n", "<br>") + "</p>"
+        else:
+            html = render_design_report(report, self._get_colors(), compact=True)
+        self.check_display.setHtml(html or escape(t("panel_no_evidence")))
+        self.check_display.verticalScrollBar().setValue(0)
+
+    def _show_original(self):
+        i = self.report_combo.currentIndex()
+        if not 0 <= i < len(self._reports):
+            return
+        report = self._reports[i]
+        if not report.get("_request"):
+            return
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle(t("panel_show_request"))
+        body = QtWidgets.QVBoxLayout(dialog)
+        text = QtWidgets.QTextBrowser()
+        text.setOpenLinks(False)
+        content, marked = marked_request(report["_request"], report, self._get_colors().token_warn)
+        if marked:
+            content += "<br><br>" + escape(t("panel_request_tip"))
+        text.setHtml(content)
+        body.addWidget(text)
+        dialog.resize(440, 255)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _draft_response(self):
+        self._poll_inspection()
+        at = self.report_combo.currentIndex()
+        if self._turn_active or at != self._draft_index or not 0 <= at < len(self._reports):
+            return
+        report = self._reports[at]
+        state = _status(report)["state"]
+        if state not in ("partial", "restored", "failed") or not report.get("_request"):
+            return
+        self.pages.setCurrentIndex(0)
+        if self.text_input.toPlainText().strip():
+            self._append_system_msg(t("panel_draft_busy"))
+        else:
+            self.text_input.setPlainText(t("panel_draft_body" if state == "partial" else "panel_retry_body"))
+        self.text_input.setFocus()
+
+    def _after_local(self, tool, *, error=None, cancelled=False):
+        if not self._journal.tools and not cancelled:
+            if tool in ("native", "assembly") and error is None:
+                self._record_tool(tool, "OK", False)
+            else:
+                self._record_tool(tool, error or "ERROR", True)
+        if (self._journal.entries and self._journal.entries[-1]["status"] == "failed"
+                and not self._journal.entries[-1].get("reading")):
+            self._turn_note = t("panel_failure")
+        self._tool_start = None
+        self._poll_inspection()
+        self._refresh_banner()
+        self._render_activity()
+
+    def _show_reading(self, fields, result, mismatch=False):
+        # Caller checked target, type and comparison metadata on the GUI thread.
+        # Read values directly, never parse the tool's English prose or stdout.
+        from agent.design_state import current_shape
+
+        target = result.mismatch[0] if mismatch else result.target
+        try:
+            doc, name, shape = current_shape(target)
+            if name != target or doc is not FreeCAD.ActiveDocument:
+                raise ValueError()
+            shown = reading_summary(shape, fields, mismatch)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, ReferenceError):
+            self._turn_note = t("verification_incomplete")
+            self._append_system_msg(self._turn_note)
+            return
+        title = t("read_mismatch" if mismatch else "read_matches" if fields else "panel_preview_only")
+        # Preserve all precision and detailed hole/topology readings off the main chat page.
+        detail = str(result).replace(target, target.partition(".")[2], 1)
+        reading = Reading("failed" if mismatch else "compared" if fields else "observed", title, shown, detail)
+        self._publish_report(dict(target=target, _reading=reading))
+        self._journal.entries[-1]["reading"] = detail
+        self._journal.expanded.add(self._journal.entries[-1]["id"])
+        c = self._get_colors()
+        color = c.status_error if mismatch else c.agent_bubble_text
+        self._insert_html(f'<div><b style="color:{color}">{escape(shown)}</b></div>')
+        if mismatch:
+            self.status_label.setToolTip(shown)
+
+    def _measure_now(self):
+        self._local_command(t("panel_meas_cmd"), keep_input=True)

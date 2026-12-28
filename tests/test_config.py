@@ -46,10 +46,11 @@ class TestLoadEnv:
         monkeypatch.delenv("API_KEY")
 
     def test_env_skips_comments(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("API_KEY", raising=False)
-        monkeypatch.setattr("os.path.isfile", lambda p: str(p).endswith(".env"))
-        config = _reload_config()
-        assert "comment" not in config.API_KEY
+        import core.config as config
+        monkeypatch.delenv("MODEL_NAME", raising=False)
+        path = tmp_path / ".env"
+        path.write_text("# MODEL_NAME=comment\nMODEL_NAME=fixture\n", encoding="utf-8")
+        assert config._load_env(str(path))["MODEL_NAME"] == "fixture"
 
 
 class TestConstants:

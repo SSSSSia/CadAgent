@@ -17,7 +17,8 @@ Each snippet is kept under ~300 tokens to avoid blowing the 24K context budget.
 #: pitfalls that cause first-execution failures.
 REF_FIRST_ITERATION = """
 FIRST EXECUTION CHECKLIST:
-- Use cq.Workplane("XY") to start — do NOT import cadquery.
+- cq.Workplane, cq_show and check_geometry are pre-injected. No imports needed.
+- verify_geometry reads the current document. Printed parameters cannot verify geometry.
 - cylinder(H, R) — HEIGHT first, RADIUS second.
 - translate((x, y, z)) takes a TUPLE, not separate arguments.
 - For fuse/union: shapes MUST physically overlap by ≥0.5mm.
@@ -48,22 +49,22 @@ REPAIR STRATEGY — you have repeated errors, change your approach:
 2. Change ONE thing at a time (overlap distance, boolean order, geometry type).
 3. If boolean fails: try increasing overlap, or use a different construction
    method (e.g., make_box_handle instead of manual torus+box positioning).
-4. If 3+ failures on same shape: use undo_last and try a completely different
-   construction approach.
-5. Consider building a simpler version first, then adding complexity.
+4. A rolled-back step left the last successful geometry in place. Retry
+   from that state. Undo would discard an earlier successful edit.
+5. Preserve the requested features and dimensions when changing approach.
 """
 
 #: Injected when approaching iteration limit — urgency nudge.
 REF_ITERATION_URGENCY = """
 WARNING: You are approaching the iteration limit ({max_iter} max, currently
-{current}). Focus on producing a valid solid — simplify if needed. Prioritize
-correct geometry over feature completeness.
+{current}). Verify the result against the request. Report any missing or
+unverified features explicitly.
 """
 
 #: Injected when quality passed with warnings — reinforce success path.
 REF_QUALITY_PASSED_WARN = """
 Quality check PASSED with warnings. The model is valid but may have issues.
-Review warnings above. You may continue adding features or fix warnings.
+Review warnings above. Complete only the features requested by the user.
 If done, respond with a summary.
 """
 

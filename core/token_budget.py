@@ -1,13 +1,11 @@
-"""Token budget management — prevents conversation history from exceeding API limits.
-
-GLM-5.1 context window ~32K tokens. We reserve ~8K for system prompt + output,
-leaving ~24K for conversation history.
-"""
+"""Input estimates, bounded history and per-turn text service accounting."""
 from __future__ import annotations
 
 import json
+import math
 
 import core.config as _config
+from core.context_history import archive_end
 
 
 def _is_cjk(cp: int) -> bool:
@@ -85,7 +83,20 @@ def _calibrated_total(messages: list[dict]) -> int:
     return est
 
 
-def trim_messages(messages: list[dict], max_tokens: int = None) -> list[dict]:
+def _active_start(messages, protect_from):
+    """A boundary in the middle of a tool batch includes the entire batch."""
+    projected = archive_end(messages)
+    if projected is not None:
+        return projected
+    if protect_from is None:
+        return 0
+    start = protect_from
+    while 0 < start < len(messages) and messages[start].get("role") == "tool":
+        start -= 1
+    return start
+
+
+def trim_messages(messages: list[dict], max_tokens: int = None, *, protect_from=None) -> list[dict]:
     """Trim message list to fit within token budget.
 
     Strategy:
@@ -105,15 +116,41 @@ def trim_messages(messages: list[dict], max_tokens: int = None) -> list[dict]:
         max_tokens = _config.MAX_CONTEXT_TOKENS
     if not messages:
         return []
+    if protect_from is None:
+        protect_from = archive_end(messages)
 
-    total = _calibrated_total(messages)
+    # An active turn uses its own provider calibration. Never use a previous
+    # conversation's factor to decide which part of this request to discard.
+    def cost(items):
+        if protect_from is None:
+            return _calibrated_total(items)
+        return sum(_estimate_message_tokens(m) for m in items)
+
+    total = cost(messages)
     if total <= max_tokens:
         return list(messages)
 
     result = [dict(m) for m in messages]
 
+    protected = set()
+    if protect_from is not None:
+        start = _active_start(result, protect_from)
+        protected = {id(m) for m in result[start:] if m.get("role") == "user"}
+        # The archive is one quoted record. Remove it as a whole before
+        # shortening any current evidence, never truncate or re-summarize it.
+        system = int(result[0].get("role") == "system")
+        if start > system:
+            del result[system:start]
+            total = cost(result)
+            if total <= max_tokens:
+                return result
+
     def _tail_size():
-        return min(6, max(1, len(result) - 2))
+        start = len(result) - min(6, max(1, len(result) - 2))
+        # Never split an assistant call from ANY of its tool results.
+        while start > 0 and result[start].get("role") == "tool":
+            start -= 1
+        return len(result) - start
 
     # Phase 1: truncate middle tool_result and assistant content
     tail = _tail_size()
@@ -130,7 +167,7 @@ def trim_messages(messages: list[dict], max_tokens: int = None) -> list[dict]:
             if content and len(content) > 500:
                 result[i] = {**msg, "content": content[:500] + "\n...[truncated]"}
 
-    total = sum(_estimate_message_tokens(m) for m in result)
+    total = cost(result)
     if total <= max_tokens:
         return result
 
@@ -147,10 +184,8 @@ def trim_messages(messages: list[dict], max_tokens: int = None) -> list[dict]:
                 pair_end += 1
             # Only remove if entire group is in the trim zone
             if pair_end <= len(result) - tail:
-                removed = sum(_estimate_message_tokens(result[j])
-                              for j in range(i, pair_end))
+                total -= sum(_estimate_message_tokens(m) for m in result[i:pair_end])
                 del result[i:pair_end]
-                total -= removed
                 continue
         i += 1
 
@@ -160,21 +195,22 @@ def trim_messages(messages: list[dict], max_tokens: int = None) -> list[dict]:
     # Phase 3: replace middle history with a structured checkpoint
     tail = _tail_size()
     mid_end = len(result) - tail
+    mid_end = next((i for i, m in enumerate(result[:mid_end]) if id(m) in protected), mid_end)
     if mid_end > 1:
         middle = result[1:mid_end]
-        summary_msg = {"role": "user", "content": summarize_old_messages(middle)}
+        summary_msg = {"role": "assistant", "content": summarize_old_messages(middle)}
         if _estimate_message_tokens(summary_msg) < sum(
                 _estimate_message_tokens(m) for m in middle):
             result = [result[0], summary_msg] + result[mid_end:]
 
     # Phase 4 (S2-B4): short lists bypass phases 1-3 entirely — force-fit by
     # truncating the longest message body (head+tail) until within budget.
-    total = _calibrated_total(result)
+    total = cost(result)
     while total > max_tokens:
         idx, best = None, -1
         for i, m in enumerate(result):
-            if i == 0 and m.get("role") == "system":
-                continue  # never truncate the system prompt
+            if m.get("role") == "system" or id(m) in protected:
+                continue
             content = m.get("content")
             if isinstance(content, str) and len(content) > best:
                 idx, best = i, len(content)
@@ -188,9 +224,83 @@ def trim_messages(messages: list[dict], max_tokens: int = None) -> list[dict]:
             + m["content"][-half:]
         )
         result[idx] = {**m, "content": new_content}
-        total = _calibrated_total(result)
+        total = cost(result)
+
+    # A large native arguments field cannot be shortened like plain text.
+    # Drop complete OLD groups, keeping the latest evidence and all current
+    # user messages. If those alone are too large the caller refuses to send.
+    while protect_from is not None and total > max_tokens and len(result) > 2:
+        start = next((i for i in range(1, len(result) - 1) if id(result[i]) not in protected), None)
+        if start is None:
+            break
+        end = start + 1
+        while end < len(result) and result[end].get("role") == "tool":
+            end += 1
+        if end == len(result):
+            break
+        total -= sum(_estimate_message_tokens(m) for m in result[start:end])
+        del result[start:end]
 
     return result
+
+
+class TurnBudget:
+    """Track logical text requests only. Retries and vision have separate transports."""
+
+    def __init__(self):
+        self.calls = self.extractions = self.reported = self.total = 0
+        self._pending = None
+        self._ratio = 1.0
+        self._last_layers = dict(tools=0, system=0, history=0, current=0)
+
+    @property
+    def last_layers(self) -> dict[str, int]:
+        """Estimated input tokens of the last prepared request. No message data."""
+        return self._last_layers.copy()
+
+    def prepare(self, messages, tools, *, protect_from, extracting=False):
+        schema = estimate_tokens(json.dumps(tools, ensure_ascii=False)) if tools else 0
+        limit = _config.MAX_CONTEXT_TOKENS
+        ratio = 1.0 if extracting else self._ratio
+        room = math.floor(limit / ratio) - schema
+        sent = trim_messages(messages, room, protect_from=protect_from)
+        trimmed = sent != messages
+        # An over-budget active request has already lost its entire archive.
+        boundary = 0 if trimmed else _active_start(sent, protect_from)
+        layers = dict(tools=schema, system=0, history=0, current=0)
+        for i, message in enumerate(sent):
+            layer = "system" if message.get("role") == "system" else "history" if i < boundary else "current"
+            layers[layer] += _estimate_message_tokens(message)
+        # Round cumulative totals so all four integers add up to the same
+        # calibrated estimate used to admit or reject the request.
+        raw = used = 0
+        for key, amount in layers.items():
+            raw += amount
+            calibrated = math.ceil(raw * ratio)
+            layers[key] = calibrated - used
+            used = calibrated
+        if used > limit:
+            return None
+        self.calls += 1
+        self.extractions += int(extracting)
+        self._pending = raw, extracting
+        self._last_layers = layers
+        return sent, used, limit, trimmed
+
+    def received(self, usage):
+        pending, self._pending = self._pending, None
+        if not pending or not isinstance(usage, dict):
+            return
+        raw, extraction = pending
+        prompt, output, total = (usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens"))
+        if not extraction and raw and type(prompt) is int and 0 < prompt < 10**9:
+            # Do not lower the input safety margin or fit against generated output.
+            self._ratio = min(3.0, max(1.0, prompt / raw))
+        if total is None and all(type(n) is int and n >= 0 for n in (prompt, output)):
+            total = prompt + output
+        if type(total) is int and 0 < total < 10**9:
+            self.total += total
+            self.reported += 1
 
 
 def token_summary(messages: list[dict]) -> tuple[int, int]:
@@ -236,9 +346,7 @@ def summarize_old_messages(messages: list[dict]) -> str:
             if first.startswith(("OK:", "FAIL:", "ERROR:")):
                 last_quality_line = first[:120]
         elif role == "assistant":
-            if msg.get("tool_calls"):
-                tool_count += len(msg["tool_calls"])
-            elif content:
+            if not msg.get("tool_calls") and content:
                 line = content.strip().split("\n", 1)[0]
                 if line and len(decisions) < 3:
                     decisions.append(line[:120])
@@ -247,7 +355,7 @@ def summarize_old_messages(messages: list[dict]) -> str:
         "DESIGN HISTORY CHECKPOINT (older messages compressed)",
         f"GOAL (last user request): {user_requests[-1] if user_requests else '—'}",
         f"CONSTRAINTS: {', '.join(constraints) if constraints else '—'}",
-        f"PROGRESS: executed {tool_count} tool calls"
+        f"PROGRESS: recorded {tool_count} tool result{'s' if tool_count != 1 else ''}"
         + (f"; last quality check: {last_quality_line}" if last_quality_line else ""),
         f"DECISIONS: {' | '.join(decisions) if decisions else '—'}",
         f"NEXT STEPS: {last_pending if last_pending else 'continue the current task'}",

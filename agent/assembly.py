@@ -5,10 +5,13 @@ execution layer injected into ``execute_code``.
 """
 from __future__ import annotations
 
-import os
+from contextlib import contextmanager
+import math
+from pathlib import Path
 import re
+import tempfile
 
-from core.logger import log_info
+from agent.document_edit import DocumentEdit, current_edit
 
 _NUMBER_KEYS = ("x", "y", "z", "yaw", "pitch", "roll")
 
@@ -17,6 +20,8 @@ def normalize_link(spec: dict) -> dict:
     """Return a canonical link spec. Angles are degrees."""
     if not isinstance(spec, dict):
         raise ValueError("each link must be a dict with document and object")
+    if set(spec) - {"document", "object", "label", *_NUMBER_KEYS}:
+        raise ValueError("Unknown link field. Use named links with ids for a constrained assembly.")
     document = str(spec.get("document") or "").strip()
     obj = str(spec.get("object") or spec.get("label") or "").strip()
     if not document or not obj:
@@ -26,7 +31,9 @@ def normalize_link(spec: dict) -> dict:
         raw = spec.get(key, 0)
         try:
             out[key] = float(raw)
-        except (TypeError, ValueError) as exc:
+            if isinstance(raw, bool) or not math.isfinite(out[key]):
+                raise ValueError
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"link {key} must be a number, got {raw!r}") from exc
     return out
 
@@ -53,15 +60,18 @@ def assemble_with(name, specs, lookup_object, open_assembly, add_link):
     """
     links = normalize_links(specs)
     asm_name = str(name or "").strip() or "Assembly"
-    document = open_assembly(asm_name)
-    created = []
-    for index, link in enumerate(links, start=1):
+    sources = []
+    for link in links:
         source = lookup_object(link["document"], link["object"])
         if source is None:
             raise ValueError(
                 f"object {link['object']!r} was not found in document "
                 f"{link['document']!r}"
             )
+        sources.append(source)
+    document = open_assembly(asm_name)
+    created = []
+    for index, (link, source) in enumerate(zip(links, sources), start=1):
         link_name = link_object_name(link["object"], index)
         pose = (
             link["x"], link["y"], link["z"],
@@ -85,71 +95,127 @@ def require_saved_source(source) -> None:
     )
 
 
-def assemble_links(name, specs):
-    """Create or reuse an assembly document and return it.
+@contextmanager
+def assembly_target(app, name, existing=None):
+    """An isolated target, committed only after the complete tool has succeeded.
 
-    Each item of *specs* is ``{"document", "object", "x", "y", "z",
-    "yaw", "pitch", "roll"}``. The source object stays in its own document.
+    For external links FreeCAD requires a FileName on both documents. Assign a
+    fresh path to the owner in memory. Save the completed assembly only once.
+    Never assign a path to a source or save an existing user document.
     """
-    import FreeCAD
+    pending = current_edit()
+    edit = pending or DocumentEdit(app, existing)
+    if edit.assembly is not None:
+        raise ValueError("Use a separate edit for each assembly.")
+    if pending is None:
+        edit.begin()
+    try:
+        doc = existing
+        if doc is None:
+            from core.paths import data_root
 
-    def lookup(document_name, object_name):
-        try:
-            document = FreeCAD.getDocument(document_name)
-        except Exception:
-            return None
-        found = document.getObject(object_name)
-        if found is not None:
-            return found
-        for candidate in getattr(document, "Objects", []) or []:
-            if getattr(candidate, "Label", "") == object_name:
-                return candidate
+            parent = Path(data_root()) / "assemblies"
+            parent.mkdir(exist_ok=True, parents=True)
+            safe = re.sub(r"\W+", "_", name).strip("_")[:64] or "Assembly"
+            if re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM\d|LPT\d)", safe):
+                safe = "Assembly_" + safe
+            doc = app.newDocument(name)
+            edit.assembly = doc
+            folder = Path(tempfile.mkdtemp(prefix="cad_", dir=parent))
+            edit.assembly_path = folder / f"{safe}.FCStd"
+            doc.FileName = str(edit.assembly_path)
+        elif not doc.FileName:
+            raise ValueError("Save the existing assembly before changing links.")
+        edit.assembly = doc
+        yield doc
+        edit.check_scope()
+        if pending is None:
+            edit.commit()
+    except BaseException:
+        if pending is None:
+            edit.rollback()
+        else:
+            # Catching this exception in a generated code block must not
+            # accidentally publish a partial assembly.
+            edit.assembly_failed = True
+        raise
+
+
+def _document(app, name):
+    try:
+        return app.getDocument(name)
+    except (RuntimeError, NameError):
         return None
 
-    def open_assembly(asm_name):
-        try:
-            document = FreeCAD.getDocument(asm_name)
-        except Exception:
-            document = FreeCAD.newDocument(asm_name)
-        # Reuse only link-only documents: a name colliding with a user model
-        # used to silently drop App::Link objects into that model document
-        # and saveAs over the user's file identity (S11-R4).
-        objects = list(getattr(document, "Objects", []) or [])
-        foreign = [o for o in objects if getattr(o, "TypeId", "") != "App::Link"]
-        if foreign:
-            raise ValueError(
-                f"document {asm_name!r} already holds {len(foreign)} non-link "
-                "object(s) — pick a different assembly name instead of "
-                "mixing links into a model document."
-            )
-        if not document.FileName:
-            from core.paths import data_root
-            folder = os.path.join(data_root(), "assemblies")
-            os.makedirs(folder, exist_ok=True)
-            label = document.Label
-            safe = re.sub(r"\W+", "_", asm_name).strip("_") or "Assembly"
-            save_path = os.path.join(folder, f"{safe}.FCStd")
-            document.saveAs(save_path)
-            document.Label = label
-            log_info(f"Assembly document saved to {save_path}")
-        return document
 
-    def add_link(document, link_name, source, pose):
-        require_saved_source(source)
-        link = document.getObject(link_name)
-        if link is None:
-            link = document.addObject("App::Link", link_name)
-        link.LinkedObject = source
-        x, y, z, yaw, pitch, roll = pose
-        link.Placement = FreeCAD.Placement(
-            FreeCAD.Vector(x, y, z),
-            FreeCAD.Rotation(yaw, pitch, roll),
-        )
-        link.Label = link_name
+def _legacy_source(app, link):
+    doc = _document(app, link["document"])
+    key = link["object"]
+    source = doc.getObject(key) if doc else None
+    if doc and source is None:
+        matches = [o for o in doc.Objects if o.Label == key]
+        if len(matches) > 1:
+            raise ValueError("Ambiguous source label. Specify the internal object name.")
+        source = matches[0] if matches else None
+    if source is None:
+        raise ValueError(f"Object {key!r} was not found in {link['document']!r}.")
+    require_saved_source(source)
+    return source
 
-    asm_name, _created = assemble_with(
-        name, specs, lookup, open_assembly, add_link,
-    )
-    document = FreeCAD.getDocument(asm_name)
-    document.recompute()
-    return document
+
+def assemble_links(name, specs):
+    """Create or reuse legacy absolute links. Named ids opt into rigid constraints."""
+    import FreeCAD as app
+
+    name = str(name or "").strip() or "Assembly"
+    if isinstance(specs, (list, tuple)) and any(
+        isinstance(spec, dict) and ("mate" in spec or "id" in spec) for spec in specs
+    ):
+        from agent.assembly_constraints import create_assembly
+        return create_assembly({"name": name, "links": list(specs)})
+
+    existing = _document(app, name)
+    objects = {obj.Name: obj for obj in existing.Objects} if existing else {}
+    if any(obj.TypeId != "App::Link" for obj in objects.values()):
+        raise ValueError(f"Document {name!r} already holds non-link objects. Pick a new assembly name.")
+    items = []
+    for index, spec in enumerate(normalize_links(specs), 1):
+        source = _legacy_source(app, spec)
+        if source.Document is existing:
+            raise ValueError("An assembly cannot link itself.")
+        key = link_object_name(spec["object"], index)
+        if key in objects:
+            old = objects[key]
+            if (old.LinkedObject is not source or old.ExpressionEngine
+                    or "CadAgentPose" not in old.PropertiesList
+                    or not old.CadAgentPose.isSame(old.Placement, 1e-8)):
+                raise ValueError(f"Link {key} was changed or is user-owned. Use a new assembly.")
+        x, y, z, yaw, pitch, roll = (spec[k] for k in _NUMBER_KEYS)
+        pose = app.Placement(app.Vector(x, y, z), app.Rotation(yaw, pitch, roll))
+        items.append((key, source, pose))
+
+    with assembly_target(app, name, existing) as doc:
+        placed = []
+        for key, source, pose in items:
+            link = objects.get(key)
+            if link is None:
+                link = doc.addObject("App::Link", key)
+                link.LinkedObject = source
+                link.Label = key
+                link.addProperty("App::PropertyPlacement", "CadAgentPose", "CadAgent")
+                link.setEditorMode("CadAgentPose", 1)
+            link.Placement = pose
+            link.CadAgentPose = pose
+            placed.append((link, source, pose))
+        doc.recompute()
+
+        def verify():
+            for link, source, pose in placed:
+                if (link.LinkedObject is not source or "Invalid" in link.State or "Touched" in link.State
+                        or not link.Placement.isSame(pose, 1e-8) or not link.CadAgentPose.isSame(pose, 1e-8)):
+                    raise ValueError(f"Invalid assembly link {link.Name}.")
+
+        verify()
+        if edit := current_edit():
+            edit.validate_assembly = verify
+    return doc

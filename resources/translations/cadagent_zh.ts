@@ -4,6 +4,356 @@
 <context>
 <name>CadAgent</name>
 <message>
+<source>Est. {used}/{budget}{tag}</source>
+<translation>估算 {used}/{budget}{tag}</translation>
+<!-- key:panel_est -->
+</message>
+<message>
+<source>Solids {n}</source>
+<translation>{n} 个实体</translation>
+<!-- key:read_n -->
+</message>
+<message>
+<source>Overall dimensions</source>
+<translation>整体尺寸</translation>
+<!-- key:read_size -->
+</message>
+<message>
+<source>Solid volume</source>
+<translation>实体体积</translation>
+<!-- key:read_volume -->
+</message>
+<message>
+<source>Bounding box center</source>
+<translation>包围盒中心</translation>
+<!-- key:read_center -->
+</message>
+<message>
+<source>Number of solids</source>
+<translation>实体数量</translation>
+<!-- key:read_solids -->
+</message>
+<message>
+<source>This comparison passed</source>
+<translation>本项已核对</translation>
+<!-- key:read_matches -->
+</message>
+<message>
+<source>Local comparison failed</source>
+<translation>本次比对有偏差</translation>
+<!-- key:read_mismatch -->
+</message>
+<message>
+<source>{field} · Expected {target} · Measured {actual}</source>
+<translation>{field}　要求 {target}　实测 {actual}</translation>
+<!-- key:read_deviation -->
+</message>
+<message>
+<source>Show model reply (not verification)</source>
+<translation>展开模型回复（仅供参考）</translation>
+<!-- key:read_agent -->
+</message>
+<message>
+<source>Model reply</source>
+<translation>模型回复</translation>
+<!-- key:read_agent_title -->
+</message>
+<message>
+<source>Some requirements remain unverified. See Checks for details.</source>
+<translation>仍有要求未能核对。请在「核对」页查看原因。</translation>
+<!-- key:read_partial -->
+</message>
+<message>
+<source>Measurements only · no targets compared</source>
+<translation>仅测量，未与目标值比对</translation>
+<!-- key:read_obs -->
+</message>
+<message>
+<source>Changes since last check</source>
+<translation>上次核对后模型已变化</translation>
+<!-- key:read_update -->
+</message>
+<message>
+<source>Check your connection or settings before retrying. No reply was confirmed.</source>
+<translation>未确认收到完整回复，请检查连接或服务设置后再试。</translation>
+<!-- key:request_help -->
+</message>
+<message>
+<source>Compared only the specified values. Other requirements were not checked again.</source>
+<translation>本次只比对指定项目，未重新核对其他要求。</translation>
+<!-- key:read_only_report -->
+</message>
+<message>
+<source>Could not save the current session. It remains open.</source>
+<translation>当前会话未能保存，已保留在面板中。</translation>
+<!-- key:session_save_failed -->
+</message>
+<message>
+<source>Session menu</source>
+<translation>会话管理</translation>
+<!-- key:panel_sessions -->
+</message>
+<message>
+<source>You</source>
+<translation>你</translation>
+<!-- key:panel_user -->
+</message>
+<message>
+<source>Chat</source>
+<translation>对话</translation>
+<!-- key:panel_chat -->
+</message>
+<message>
+<source>Checks</source>
+<translation>核对</translation>
+<!-- key:panel_checks -->
+</message>
+<message>
+<source>Activity</source>
+<translation>执行记录</translation>
+<!-- key:panel_steps -->
+</message>
+<message>
+<source>Measure</source>
+<translation>测量</translation>
+<!-- key:panel_meas -->
+</message>
+<message>
+<source>Read the active solid locally. No changes or model request.</source>
+<translation>在本机测量当前实体。不会修改模型或调用 AI。</translation>
+<!-- key:panel_meas_tip -->
+</message>
+<message>
+<source>Measure dimensions and volume</source>
+<translation>测量当前模型的尺寸和体积</translation>
+<!-- key:panel_meas_cmd -->
+</message>
+<message>
+<source>Usage</source>
+<translation>用量详情</translation>
+<!-- key:panel_usage -->
+</message>
+<message>
+<source>No measurements yet</source>
+<translation>暂无核对结果</translation>
+<!-- key:panel_none -->
+</message>
+<message>
+<source>Open a model or describe a part to start.</source>
+<translation>打开文档或输入设计要求即可开始。</translation>
+<!-- key:panel_no_doc -->
+</message>
+<message>
+<source>Use Measure for a local reading or send design requirements.</source>
+<translation>可在本机测量，或发送设计要求。</translation>
+<!-- key:panel_no_evidence -->
+</message>
+<message>
+<source>Previous session · remeasure the current object</source>
+<translation>历史记录 · 当前对象需重新测量</translation>
+<!-- key:panel_history -->
+</message>
+<message>
+<source>Rev. {n}</source>
+<translation>版本 {n}</translation>
+<!-- key:panel_rev -->
+</message>
+<message>
+<source>View actions</source>
+<translation>查看执行记录</translation>
+<!-- key:panel_view_steps -->
+</message>
+<message>
+<source>Show request</source>
+<translation>查看原始要求</translation>
+<!-- key:panel_original -->
+</message>
+<message>
+<source>Original request for these checks</source>
+<translation>本次核对对应的要求</translation>
+<!-- key:panel_show_request -->
+</message>
+<message>
+<source>Highlighted text lacks coverage. Other gaps may remain.</source>
+<translation>标记的文字缺少核对依据，仍可能有其他未确认项。</translation>
+<!-- key:panel_request_tip -->
+</message>
+<message>
+<source>Draft clarification</source>
+<translation>起草补充说明</translation>
+<!-- key:panel_action -->
+</message>
+<message>
+<source>Draft correction</source>
+<translation>起草修正要求</translation>
+<!-- key:panel_correction -->
+</message>
+<message>
+<source>Adds an editable draft without sending. Your existing text is kept.</source>
+<translation>只填入草稿，不会自动发送或覆盖原有输入。</translation>
+<!-- key:panel_draft_tip -->
+</message>
+<message>
+<source>Keep the existing model. Before making further changes, clarify which requested checks are still missing.</source>
+<translation>保留现有模型，先说明还有哪些要求未能核对，不要改动几何。</translation>
+<!-- key:panel_draft_body -->
+</message>
+<message>
+<source>Use the current model as the baseline. Correct only the discrepancies from my previous request and verify the protected dimensions.</source>
+<translation>以当前模型为基准，只修正上一轮未通过的项目，并重新核对需要保持不变的尺寸。</translation>
+<!-- key:panel_retry_body -->
+</message>
+<message>
+<source>Keep or clear the current draft before inserting a suggestion.</source>
+<translation>输入框已有草稿。请先处理草稿，再填入建议。</translation>
+<!-- key:panel_draft_busy -->
+</message>
+<message>
+<source>Describe a part or a change…</source>
+<translation>描述要创建的零件或需要修改的内容…</translation>
+<!-- key:panel_input -->
+</message>
+<message>
+<source>Working on this request</source>
+<translation>正在处理本轮要求</translation>
+<!-- key:panel_working -->
+</message>
+<message>
+<source>No result</source>
+<translation>结果未知</translation>
+<!-- key:panel_unknown -->
+</message>
+<message>
+<source>Executed</source>
+<translation>已执行</translation>
+<!-- key:panel_done -->
+</message>
+<message>
+<source>Compared</source>
+<translation>已比对</translation>
+<!-- key:panel_checked -->
+</message>
+<message>
+<source>Read only</source>
+<translation>已测量</translation>
+<!-- key:panel_observed -->
+</message>
+<message>
+<source>Failed</source>
+<translation>失败</translation>
+<!-- key:panel_bad -->
+</message>
+<message>
+<source>Interrupted</source>
+<translation>已中断</translation>
+<!-- key:panel_cancel -->
+</message>
+<message>
+<source>Running</source>
+<translation>进行中</translation>
+<!-- key:panel_busy -->
+</message>
+<message>
+<source>No actions recorded yet.</source>
+<translation>还没有执行记录。</translation>
+<!-- key:panel_ready -->
+</message>
+<message>
+<source>Text request {n}</source>
+<translation>文本请求 {n}</translation>
+<!-- key:panel_ask -->
+</message>
+<message>
+<source>Extract requirements</source>
+<translation>提取设计要求</translation>
+<!-- key:panel_extract -->
+</message>
+<message>
+<source>Last {count} actions in this session. Usage was not recorded.</source>
+<translation>本会话最近 {count} 条工具记录，未保存用量。</translation>
+<!-- key:panel_events -->
+</message>
+<message>
+<source>{n:.1f} s</source>
+<translation>{n:.1f} 秒</translation>
+<!-- key:panel_sec -->
+</message>
+<message>
+<source>Text {model} · Tools {tools}</source>
+<translation>文本请求 {model} · 工具 {tools}</translation>
+<!-- key:panel_timing -->
+</message>
+<message>
+<source>Text requests {calls}/{limit} · extractions {extra} · tools {tools}</source>
+<translation>文本请求 {calls}/{limit} · 提取 {extra} · 工具调用 {tools}</translation>
+<!-- key:panel_calls -->
+</message>
+<message>
+<source>Reported tokens (calls with data / requests)</source>
+<translation>服务实报 Token（有记录的请求数 / 总请求数）</translation>
+<!-- key:panel_totals -->
+</message>
+<message>
+<source>Input</source>
+<translation>输入</translation>
+<!-- key:panel_in -->
+</message>
+<message>
+<source>Output</source>
+<translation>输出</translation>
+<!-- key:panel_out -->
+</message>
+<message>
+<source>Total</source>
+<translation>总计</translation>
+<!-- key:panel_sum -->
+</message>
+<message>
+<source>Text calls count logical requests. Excludes vision and HTTP retries. Missing usage is not zero. Timings include dispatch and waiting.</source>
+<translation>按逻辑文本请求统计，不含视觉请求和 HTTP 重试。缺报不计为零。耗时含调度和等待。</translation>
+<!-- key:panel_transport -->
+</message>
+<message>
+<source>Local action · zero model requests</source>
+<translation>本地操作 · 0 次模型请求</translation>
+<!-- key:panel_local -->
+</message>
+<message>
+<source>+ Image</source>
+<translation>图片</translation>
+<!-- key:panel_attach -->
+</message>
+<message>
+<source>No complete verification for this turn.</source>
+<translation>本轮未取得完整核对结果。</translation>
+<!-- key:panel_no_pass -->
+</message>
+<message>
+<source>Action failed · see Activity</source>
+<translation>操作失败 · 查看执行记录</translation>
+<!-- key:panel_failure -->
+</message>
+<message>
+<source>Complete the current action before switching sessions.</source>
+<translation>请先结束当前操作，再切换会话。</translation>
+<!-- key:panel_busy_doc -->
+</message>
+<message>
+<source>Local readings only</source>
+<translation>仅测量当前实体</translation>
+<!-- key:panel_preview_only -->
+</message>
+<message>
+<source>Tool calls {n}</source>
+<translation>工具调用 {n} 次</translation>
+<!-- key:panel_tools -->
+</message>
+<message>
+<source>Stop this turn. You can still send a correction with Update.</source>
+<translation>停止本轮处理。运行时也可点「追加要求」补充说明。</translation>
+<!-- key:panel_stop_hint -->
+</message>
+<message>
 <source>Ready</source>
 <translation>就绪</translation>
 <!-- key:ready -->
@@ -12,6 +362,11 @@
 <source>Send</source>
 <translation>发送</translation>
 <!-- key:send -->
+</message>
+<message>
+<source>Update</source>
+<translation>追加要求</translation>
+<!-- key:send_update -->
 </message>
 <message>
 <source>Stop</source>
@@ -218,18 +573,635 @@
 <!-- key:stopped_by_user -->
 </message>
 <message>
-<source>Done  {elapsed}  {iters} iters  Turn {turns}</source>
-<translation>完成  {elapsed}  {iters} 轮  第 {turns} 回合</translation>
+<source>Compared {fields}</source>
+<translation>已核对 {fields}</translation>
+<!-- key:tool_checked -->
+</message>
+<message>
+<source>Reading design requirements before modeling…</source>
+<translation>正在从原文提取建模要求…</translation>
+<!-- key:design_extracting -->
+</message>
+<message>
+<source>Model retained · verification incomplete · {elapsed}</source>
+<translation>模型已保留 · 部分要求未确认 · {elapsed}</translation>
+<!-- key:status_unverified -->
+</message>
+<message>
+<source>Historical measurements</source>
+<translation>历史测量记录</translation>
+<!-- key:design_historical -->
+</message>
+<message>
+<source>The candidate was rolled back. The table shows the rejected result.</source>
+<translation>本次候选修改已回滚，表中为被拒结果。</translation>
+<!-- key:design_restored -->
+</message>
+<message>
+<source>The current document differs from the previous revision. No changes were made. Specify the target object or start over.</source>
+<translation>当前文档与上一版本不一致，未进行修改。请说明目标对象或重新开始。</translation>
+<!-- key:design_conflict -->
+</message>
+<message>
+<source>Could not confirm the rollback. Check the model before continuing.</source>
+<translation>未能确认模型已恢复，请检查模型后再继续。</translation>
+<!-- key:design_restore_failed -->
+</message>
+<message>
+<source>A new request is pending. The earlier conclusion no longer applies.</source>
+<translation>有新要求待处理，之前的核对结论已失效。</translation>
+<!-- key:design_superseded -->
+</message>
+<message>
+<source>Some requirements could not be verified. See the measurements below.</source>
+<translation>部分要求未能确认，请查看下方核对结果。</translation>
+<!-- key:design_unresolved -->
+</message>
+<message>
+<source>Checked all {count} extracted geometric constraints against the current solid.</source>
+<translation>已依据当前实体复核全部 {count} 项已提取的几何约束。</translation>
+<!-- key:design_measured_complete -->
+</message>
+<message>
+<source>Repeated checks found no new geometric evidence, so retries stopped. See the verification results for unconfirmed items.</source>
+<translation>多次检查未获得新的几何证据，已停止重试。未确认的项目见校验结果。</translation>
+<!-- key:design_stalled -->
+</message>
+<message>
+<source>Local edit unconfirmed. Check the tool result and the current model before continuing.</source>
+<translation>本次本地修改未通过完整校验。请核对工具结果和当前模型。</translation>
+<!-- key:design_local_unconfirmed -->
+</message>
+<message>
+<source>Some requirements could not be translated into measurable constraints.</source>
+<translation>部分要求无法转为可测量的约束。</translation>
+<!-- key:gap_unrecognized -->
+</message>
+<message>
+<source>The current measurements cannot establish a unique result.</source>
+<translation>现有测量无法确定唯一结果。</translation>
+<!-- key:gap_unsupported -->
+</message>
+<message>
+<source>Could not read all required measurements.</source>
+<translation>未能读取全部所需测量值。</translation>
+<!-- key:gap_unavailable -->
+</message>
+<message>
+<source>The document, request or evidence has changed. Check again.</source>
+<translation>文档、请求或测量依据已变化，需重新核对。</translation>
+<!-- key:gap_stale -->
+</message>
+<message>
+<source>Measured values differ from the requested values.</source>
+<translation>实测结果与要求有偏差。</translation>
+<!-- key:gap_mismatch -->
+</message>
+<message>
+<source>Some instructions have no matching check.</source>
+<translation>部分指令缺少对应的校验。</translation>
+<!-- key:gap_uncovered -->
+</message>
+<message>
+<source>Preservation of the other features is unconfirmed.</source>
+<translation>未确认其余特征保持不变。</translation>
+<!-- key:gap_unprotected -->
+</message>
+<message>
+<source>The requested change or output is still pending.</source>
+<translation>请求的修改或输出尚未完成。</translation>
+<!-- key:gap_pending -->
+</message>
+<message>
+<source>A requested comparison is still unresolved.</source>
+<translation>仍有未完成的几何比对。</translation>
+<!-- key:gap_comparison -->
+</message>
+<message>
+<source>Local parameter edit · no model request</source>
+<translation>本地参数修改 · 无需模型请求</translation>
+<!-- key:local_command -->
+</message>
+<message>
+<source>Local camera control · no model request</source>
+<translation>本地切换视图 · 无需模型请求</translation>
+<!-- key:local_view -->
+</message>
+<message>
+<source>View adjusted. Geometry unchanged.</source>
+<translation>已调整视图，几何未改变。</translation>
+<!-- key:local_view_done -->
+</message>
+<message>
+<source>Local geometry measurement · no model request</source>
+<translation>本地几何实测 · 无需模型请求</translation>
+<!-- key:local_measure -->
+</message>
+<message>
+<source>CAD tools</source>
+<translation>CAD 工具</translation>
+<!-- key:model_menu -->
+</message>
+<message>
+<source>Local feature conversion and assembly tools</source>
+<translation>在本机转换原生特征、创建与校验装配</translation>
+<!-- key:model_menu_tip -->
+</message>
+<message>
+<source>Create native feature copy</source>
+<translation>转为原生特征副本</translation>
+<!-- key:make_native -->
+</message>
+<message>
+<source>Verify native features</source>
+<translation>校验原生特征</translation>
+<!-- key:check_native -->
+</message>
+<message>
+<source>Create editable graph copy</source>
+<translation>转为可编辑特征图副本</translation>
+<!-- key:make_graph -->
+</message>
+<message>
+<source>New linked assembly…</source>
+<translation>新建链接装配…</translation>
+<!-- key:make_assembly -->
+</message>
+<message>
+<source>Verify assembly</source>
+<translation>校验装配</translation>
+<!-- key:check_assembly -->
+</message>
+<message>
+<source>Update assembly constraints</source>
+<translation>更新装配约束</translation>
+<!-- key:refresh_assembly -->
+</message>
+<message>
+<source>Save linked assembly copy…</source>
+<translation>另存链接装配副本…</translation>
+<!-- key:assembly_copy -->
+</message>
+<message>
+<source>Select a folder for a new assembly subfolder. Source files stay in place.</source>
+<translation>选择新建装配子目录的位置，源零件文件保留在原处</translation>
+<!-- key:assembly_directory -->
+</message>
+<message>
+<source>Activate a CadAgent linked assembly first.</source>
+<translation>请先激活 CadAgent 创建的链接装配。</translation>
+<!-- key:assembly_select -->
+</message>
+<message>
+<source>Saved {path} with rebased links. When moving the assembly, preserve relative paths to all source files.</source>
+<translation>已另存至 {path}，重新计算了链接路径。迁移装配时，请一同迁移源零件文件并保留相对目录结构。</translation>
+<!-- key:assembly_copied -->
+</message>
+<message>
+<source>Native feature tools · no model request</source>
+<translation>本地原生特征 · 无需模型请求</translation>
+<!-- key:local_native -->
+</message>
+<message>
+<source>Assembly tools · no model request</source>
+<translation>本地装配 · 无需模型请求</translation>
+<!-- key:local_assembly -->
+</message>
+<message>
+<source>Use /native, /native verify, /graph, /assembly, /assembly verify or /assembly update.</source>
+<translation>可用命令为 /native、/native verify、/graph、/assembly、/assembly verify 或 /assembly update。</translation>
+<!-- key:model_syntax -->
+</message>
+<message>
+<source>Finish the current FreeCAD edit first.</source>
+<translation>请先结束 FreeCAD 中尚未完成的编辑。</translation>
+<!-- key:model_edit_active -->
+</message>
+<message>
+<source>The model was created. Use Fit all in the new view.</source>
+<translation>模型已生成，请在新视图中点「适合视图」。</translation>
+<!-- key:model_fit_failed -->
+</message>
+<message>
+<source>Rebuilt {count} graph nodes. Native and computed solids agree. Volume {volume} mm³.</source>
+<translation>已重建 {count} 个图节点，原生实体与重建实体一致。实测体积为 {volume} mm³。</translation>
+<!-- key:native_check_ok -->
+</message>
+<message>
+<source>Created and verified {name} in a new document. Edit the variable set or sketch and feature dimensions. Run /native verify after recomputing.</source>
+<translation>已新建并核验 {name}，保留原图。可在变量集、草图或特征中编辑尺寸。重新计算后，用 /native verify 核对。</translation>
+<!-- key:native_ok -->
+</message>
+<message>
+<source>Created and verified {name}. Use Parameters to edit its graph. The native model is unchanged.</source>
+<translation>已新建并核验 {name}，可用「参数」编辑特征图。原生文档保持不变。</translation>
+<!-- key:graph_ok -->
+</message>
+<message>
+<source>Verified {count} links and {mates} rigid mates. Maximum position error {error} mm.</source>
+<translation>已核验 {count} 个链接及 {mates} 个刚性约束，最大位置误差为 {error} mm。</translation>
+<!-- key:assembly_check_ok -->
+</message>
+<message>
+<source>Checked {checked} pairs for interference above 0.000001 mm³. Found {overlaps} overlaps. Unchecked pairs remaining {pending}.</source>
+<translation>已检查 {checked} 对零件。{overlaps} 对的重叠体积超过 0.000001 mm³，另有 {pending} 对未确认。</translation>
+<!-- key:assembly_interference -->
+</message>
+<message>
+<source>Updated the open assembly. Save to keep changes. Use /assembly verify for interference.</source>
+<translation>已更新当前装配。请保存以保留更改。可用 /assembly verify 检查干涉。</translation>
+<!-- key:assembly_save -->
+</message>
+<message>
+<source>Cancelled. No assembly was created.</source>
+<translation>已取消，未创建装配。</translation>
+<!-- key:assembly_cancelled -->
+</message>
+<message>
+<source>Created {name} with {count} verified links. Saved to {path}. Interference was not checked.</source>
+<translation>已新建 {name}，核验了 {count} 个链接并保存至 {path}。未检查干涉。</translation>
+<!-- key:assembly_ok -->
+</message>
+<message>
+<source>Select saved solids. XYZ is in the world or parent frame. Mates use the centroid of a unique planar face. The new file keeps links to the sources.</source>
+<translation>选择已保存的实体。XYZ 使用世界或上级坐标系，配合点取唯一匹配平面的面积重心。新文件会保留对源文件的链接。</translation>
+<!-- key:assembly_hint -->
+</message>
+<message>
+<source>Open and save a solid part before assembling it.</source>
+<translation>请先打开并保存含实体的零件文档。</translation>
+<!-- key:assembly_missing -->
+</message>
+<message>
+<source>Assembly name</source>
+<translation>装配名称</translation>
+<!-- key:assembly_name -->
+</message>
+<message>
+<source>Add</source>
+<translation>添加</translation>
+<!-- key:assembly_add -->
+</message>
+<message>
+<source>Remove</source>
+<translation>移除</translation>
+<!-- key:assembly_remove -->
+</message>
+<message>
+<source>Source solid</source>
+<translation>源实体</translation>
+<!-- key:assembly_source -->
+</message>
+<message>
+<source>Relative to</source>
+<translation>相对基准</translation>
+<!-- key:assembly_parent -->
+</message>
+<message>
+<source>Member anchor</source>
+<translation>本件配合点</translation>
+<!-- key:assembly_from -->
+</message>
+<message>
+<source>Parent anchor</source>
+<translation>上级配合点</translation>
+<!-- key:assembly_at -->
+</message>
+<message>
+<source>Source document origin</source>
+<translation>源文档原点</translation>
+<!-- key:assembly_origin -->
+</message>
+<message>
+<source>Planar face with normal {axis}</source>
+<translation>法向为 {axis} 的平面</translation>
+<!-- key:assembly_face -->
+</message>
+<message>
+<source>Euler angles</source>
+<translation>指定欧拉角</translation>
+<!-- key:assembly_manual -->
+</message>
+<message>
+<source>Opposite normals</source>
+<translation>法向相对</translation>
+<!-- key:assembly_opposed -->
+</message>
+<message>
+<source>Same normal</source>
+<translation>法向同向</translation>
+<!-- key:assembly_parallel -->
+</message>
+<message>
+<source>World coordinates</source>
+<translation>世界坐标</translation>
+<!-- key:assembly_world -->
+</message>
+<message>
+<source>Orientation</source>
+<translation>方向</translation>
+<!-- key:assembly_rotation -->
+</message>
+<message>
+<source>Offset (mm)</source>
+<translation>偏移 (mm)</translation>
+<!-- key:assembly_position -->
+</message>
+<message>
+<source>Yaw, pitch, roll (°)</source>
+<translation>依次绕轴旋转 (°)</translation>
+<!-- key:assembly_angles -->
+</message>
+<message>
+<source>Twist about parent normal (°)</source>
+<translation>绕上级法向旋转 (°)</translation>
+<!-- key:assembly_twist -->
+</message>
+<message>
+<source>Create and save a copy</source>
+<translation>新建并保存装配</translation>
+<!-- key:assembly_create -->
+</message>
+<message>
+<source>Detach child members before removing this parent.</source>
+<translation>请先解除下级零件的引用，再移除此零件。</translation>
+<!-- key:assembly_in_use -->
+</message>
+<message>
+<source>Select both planar faces to align their normals.</source>
+<translation>对齐法向时需同时选择两个平面。</translation>
+<!-- key:assembly_need_faces -->
+</message>
+<message>
+<source>Edit the variable set, driving sketch dimensions or feature lengths. Use /graph for a new editable graph.</source>
+<translation>请在变量集、草图驱动尺寸或特征属性中修改参数。可用 /graph 生成新的可编辑特征图。</translation>
+<!-- key:native_inputs -->
+</message>
+<message>
+<source>Use the CAD tools menu to verify or refresh the constraints in this assembly.</source>
+<translation>请通过「CAD 工具」菜单校验或更新当前装配约束。</translation>
+<!-- key:assembly_inputs -->
+</message>
+<message>
+<source>Local · 0 model requests</source>
+<translation>本地执行 · 0 次模型请求</translation>
+<!-- key:local_usage -->
+</message>
+<message>
+<source>Set one field with a number in the plan's units, e.g. /feature drill.radius=4 or /feature base.size[0]=80. Use /edit for named parameters.</source>
+<translation>按特征图的单位为单个字段填写数值，例如 /feature drill.radius=4 或 /feature base.size[0]=80。按参数名修改请用 /edit。</translation>
+<!-- key:local_feature_syntax -->
+</message>
+<message>
+<source>This parameter also controls other fields. To change them together, use /edit with the parameter name in Parameters.</source>
+<translation>这个参数还控制其他字段。如需一起修改，请用 /edit 指定 「参数」中的参数名。</translation>
+<!-- key:local_feature_shared -->
+</message>
+<message>
+<source>This field is constant or depends on several parameters. Check the plan and use /edit to change a named parameter.</source>
+<translation>该字段为常量或受多个参数控制。请核对特征图，再用 /edit 指定要修改的参数。</translation>
+<!-- key:local_feature_unbound -->
+</message>
+<message>
+<source>The plan cannot use this field value. Check the dimension and its dependencies, or use /edit for named parameters.</source>
+<translation>特征图无法使用这个字段值。请核对尺寸和依赖关系，或用 /edit 按参数名修改。</translation>
+<!-- key:local_feature_invalid -->
+</message>
+<message>
+<source>Another task is running. This local instruction was not sent. Submit it again when ready.</source>
+<translation>已有任务正在运行。这条本地指令未发送，请在任务结束后重新提交。</translation>
+<!-- key:local_busy -->
+</message>
+<message>
+<source>Local action failed. {detail}</source>
+<translation>本地执行失败。{detail}</translation>
+<!-- key:local_failed -->
+</message>
+<message>
+<source>Open a document and activate its 3D view first.</source>
+<translation>请先打开文档并激活三维视图。</translation>
+<!-- key:local_no_document -->
+</message>
+<message>
+<source>The active document and the target no longer match. Check the active tab.</source>
+<translation>活动文档与目标不一致，请核对当前标签页。</translation>
+<!-- key:local_target_changed -->
+</message>
+<message>
+<source>Unknown parameter names on the active model: {names}. Check spelling and case in Parameters.</source>
+<translation>活动模型中没有参数 {names}。请在「参数」中核对拼写与大小写。</translation>
+<!-- key:local_unknown -->
+</message>
+<message>
+<source>Use raw numeric values without units for named parameters. You can add optional world bounds, e.g. /edit d=8; edit bounds (-5,-5,0) to (5,5,12) mm.</source>
+<translation>请用「参数」中的参数名和不带单位的数值赋值。可在末尾指定世界坐标范围，例如 /edit d=8；修改范围 (-5,-5,0) 到 (5,5,12) mm。</translation>
+<!-- key:local_syntax -->
+</message>
+<message>
+<source>A bounded edit requires an active parameterized feature plan and an explicit edit request.</source>
+<translation>局部修改需要活动的参数化特征图和明确的修改要求。请先核对活动对象与参数。</translation>
+<!-- key:local_requires_plan -->
+</message>
+<message>
+<source>The edit boundary changed during the turn. Check the current model and resubmit the complete request and bounds.</source>
+<translation>局部修改过程中收到补充输入，已停止继续修改。请核对当前模型，并重新提交完整要求与修改范围。</translation>
+<!-- key:local_restate -->
+</message>
+<message>
+<source>Text requests this turn {calls} (including {extra} extractions). Reported total {total} tokens across {reported} requests. Excludes vision and HTTP retries.</source>
+<translation>本轮文本请求 {calls} 次，含约束提取 {extra} 次。服务返回了 {reported} 次用量，合计 {total} token。未计视觉请求和 HTTP 重试。</translation>
+<!-- key:turn_usage -->
+</message>
+<message>
+<source>Last input estimate {estimate:,} tokens
+Tools {tools:,} · System {system:,} · History {history:,} · Current turn {current:,}</source>
+<translation>最近一次输入估算 {estimate:,} token
+工具定义 {tools:,} · 系统提示 {system:,} · 历史消息 {history:,} · 当前轮次 {current:,}</translation>
+<!-- key:turn_layers -->
+</message>
+<message>
+<source>The current request and required context exceed the input budget. No further request was sent. Shorten the input or start a new session.</source>
+<translation>当前要求及必要上下文超出输入预算，已停止发送。请缩短输入或新建会话。</translation>
+<!-- key:context_limit -->
+</message>
+<message>
+<source>The text request limit for this turn was reached. Check the current geometry and any unverified items.</source>
+<translation>本轮已达文本请求上限。请核对当前几何及尚未确认的项目。</translation>
+<!-- key:request_limit -->
+</message>
+<message>
+<source>The model still differs from the request. See the measurements below.</source>
+<translation>模型与要求仍有偏差，请查看下方实测结果。</translation>
+<!-- key:design_discrepancy -->
+</message>
+<message>
+<source>Read only, no comparison to target values</source>
+<translation>只读结果，未核对目标值</translation>
+<!-- key:tool_observed -->
+</message>
+<message>
+<source>The model comparison failed or remains incomplete.</source>
+<translation>当前模型校验未通过或未完成。</translation>
+<!-- key:verification_incomplete -->
+</message>
+<message>
+<source>Checked only the supplied constraints on {target} ({fields}).</source>
+<translation>仅核对了 {target} 的指定约束（{fields}）。</translation>
+<!-- key:verification_checked -->
+</message>
+<message>
+<source>No target values checked on the current model. Execution and printed values cannot certify dimensions.</source>
+<translation>本轮未对当前模型核对目标值。执行成功和打印输出不能证明尺寸符合要求。</translation>
+<!-- key:verification_unchecked -->
+</message>
+<message>
+<source>Requirement checks</source>
+<translation>逐项核对</translation>
+<!-- key:design_title -->
+</message>
+<message>
+<source>Partial results. Some requirements remain uncovered or unconfirmed. The full request is unverified.</source>
+<translation>仅为局部结果。仍有要求未覆盖或未确认，整项请求尚未核实。</translation>
+<!-- key:design_partial -->
+</message>
+<message>
+<source>All identified requirements have measurement evidence. Other requirements may have been missed.</source>
+<translation>已识别的要求均有实测证据，仍可能存在未识别的要求。</translation>
+<!-- key:design_covered -->
+</message>
+<message>
+<source>Requested</source>
+<translation>要求原文</translation>
+<!-- key:design_source -->
+</message>
+<message>
+<source>Measured</source>
+<translation>实测结果</translation>
+<!-- key:design_measured -->
+</message>
+<message>
+<source>Status</source>
+<translation>状态</translation>
+<!-- key:design_status -->
+</message>
+<message>
+<source>Checked</source>
+<translation>已核对</translation>
+<!-- key:design_pass -->
+</message>
+<message>
+<source>Mismatch</source>
+<translation>偏差</translation>
+<!-- key:design_fail -->
+</message>
+<message>
+<source>Unverified</source>
+<translation>未确认</translation>
+<!-- key:design_unknown -->
+</message>
+<message>
+<source>The reading alone does not confirm the full requirement.</source>
+<translation>已有读数，仍缺少确认这项要求的完整依据。</translation>
+<!-- key:design_reading_gap -->
+</message>
+<message>
+<source>Revision {revision}</source>
+<translation>版本 {revision}</translation>
+<!-- key:design_revision -->
+</message>
+<message>
+<source>Candidate rejected · Previous revision restored</source>
+<translation>候选修改已拒绝 · 已恢复上次有效版本</translation>
+<!-- key:design_rejected -->
+</message>
+<message>
+<source>Rollback unconfirmed · Check the model</source>
+<translation>恢复情况未确认 · 请检查模型</translation>
+<!-- key:design_rollback_unknown -->
+</message>
+<message>
+<source>Candidate values</source>
+<translation>候选实测</translation>
+<!-- key:design_candidate -->
+</message>
+<message>
+<source>Inherited</source>
+<translation>沿用上版</translation>
+<!-- key:design_inherited -->
+</message>
+<message>
+<source>Protected</source>
+<translation>保护项</translation>
+<!-- key:design_preserve -->
+</message>
+<message>
+<source>Span</source>
+<translation>尺寸</translation>
+<!-- key:design_extent -->
+</message>
+<message>
+<source>Minimum</source>
+<translation>最小坐标</translation>
+<!-- key:design_min -->
+</message>
+<message>
+<source>Maximum</source>
+<translation>最大坐标</translation>
+<!-- key:design_max -->
+</message>
+<message>
+<source>Center</source>
+<translation>中心坐标</translation>
+<!-- key:design_center -->
+</message>
+<message>
+<source>Volume</source>
+<translation>体积</translation>
+<!-- key:design_volume -->
+</message>
+<message>
+<source>Solid count</source>
+<translation>实体数</translation>
+<!-- key:design_solid_count -->
+</message>
+<message>
+<source>Outer diameter</source>
+<translation>外径</translation>
+<!-- key:design_outer_diameter -->
+</message>
+<message>
+<source>Bores</source>
+<translation>孔组</translation>
+<!-- key:design_bore_group -->
+</message>
+<message>
+<source>Start face and span</source>
+<translation>起始端面和长度</translation>
+<!-- key:design_face_span -->
+</message>
+<message>
+<source>Material distribution</source>
+<translation>材料分布</translation>
+<!-- key:design_material -->
+</message>
+<message>
+<source>End faces</source>
+<translation>两端面中心</translation>
+<!-- key:design_end_centers -->
+</message>
+<message>
+<source>Done  {elapsed}  {iters} requests  Turn {turns}</source>
+<translation>完成  {elapsed}  {iters} 次请求  第 {turns} 回合</translation>
 <!-- key:status_done -->
 </message>
 <message>
-<source>Failed  {elapsed}  {iters} iters  Turn {turns}</source>
-<translation>失败  {elapsed}  {iters} 轮  第 {turns} 回合</translation>
+<source>Failed  {elapsed}  {iters} requests  Turn {turns}</source>
+<translation>失败  {elapsed}  {iters} 次请求  第 {turns} 回合</translation>
 <!-- key:status_failed -->
 </message>
 <message>
-<source>Interrupted  {elapsed}  {iters} iters  Turn {turns}</source>
-<translation>已中断  {elapsed}  {iters} 轮  第 {turns} 回合</translation>
+<source>Interrupted  {elapsed}  {iters} requests  Turn {turns}</source>
+<translation>已中断  {elapsed}  {iters} 次请求  第 {turns} 回合</translation>
 <!-- key:status_interrupted -->
 </message>
 <message>
@@ -256,6 +1228,11 @@
 <source>Tokens: {used} / {budget}{tag}</source>
 <translation>Tokens: {used} / {budget}{tag}</translation>
 <!-- key:tokens -->
+</message>
+<message>
+<source>Applying features</source>
+<translation>应用建模特征</translation>
+<!-- key:tool_apply_features -->
 </message>
 <message>
 <source>Running code</source>
@@ -306,6 +1283,231 @@
 <source>Value</source>
 <translation>数值</translation>
 <!-- key:value_col -->
+</message>
+<message>
+<source>Feature</source>
+<translation>特征</translation>
+<!-- key:feature_col -->
+</message>
+<message>
+<source>Operation</source>
+<translation>操作</translation>
+<!-- key:operation_col -->
+</message>
+<message>
+<source>Depends on</source>
+<translation>直接依赖</translation>
+<!-- key:dependencies_col -->
+</message>
+<message>
+<source>Impact</source>
+<translation>重建影响</translation>
+<!-- key:impact_col -->
+</message>
+<message>
+<source>Box</source>
+<translation>长方体</translation>
+<!-- key:feature_op_box -->
+</message>
+<message>
+<source>Cylinder</source>
+<translation>圆柱</translation>
+<!-- key:feature_op_cylinder -->
+</message>
+<message>
+<source>Extrude</source>
+<translation>拉伸</translation>
+<!-- key:feature_op_extrude -->
+</message>
+<message>
+<source>Revolve</source>
+<translation>旋转成形</translation>
+<!-- key:feature_op_revolve -->
+</message>
+<message>
+<source>Linear pattern</source>
+<translation>线性阵列</translation>
+<!-- key:feature_op_linear_pattern -->
+</message>
+<message>
+<source>Polar pattern</source>
+<translation>圆周阵列</translation>
+<!-- key:feature_op_polar_pattern -->
+</message>
+<message>
+<source>Attach by geometry</source>
+<translation>参照定位</translation>
+<!-- key:feature_op_attach -->
+</message>
+<message>
+<source>Position the input relative to a unique geometric reference on another feature.</source>
+<translation>根据另一特征上唯一匹配的几何参照定位输入实体。</translation>
+<!-- key:feature_hint_attach -->
+</message>
+<message>
+<source>No geometry matches {path}. {detail}</source>
+<translation>未找到符合 {path} 的几何参照。{detail}</translation>
+<!-- key:feature_missing_reference -->
+</message>
+<message>
+<source>Several geometric references match {path}. {detail}</source>
+<translation>存在多个符合 {path} 的几何参照。{detail}</translation>
+<!-- key:feature_ambiguous_reference -->
+</message>
+<message>
+<source>Count includes the original solid. Step is the XYZ offset between adjacent members.</source>
+<translation>数量包含原始实体。步进向量是相邻实体之间的 XYZ 位移。</translation>
+<!-- key:feature_hint_linear_pattern -->
+</message>
+<message>
+<source>Count includes the original solid. A partial turn includes both endpoints. A full turn omits the duplicate endpoint.</source>
+<translation>数量包含原始实体。部分圆弧包含首尾两端，整圈不会重复起点。</translation>
+<!-- key:feature_hint_polar_pattern -->
+</message>
+<message>
+<source>Use an integer from 2 to 64 for {path}, including the original solid. All patterns together can have up to {limit} members.</source>
+<translation>{path} 必须是 2 到 64 的整数，数量包含原始实体。所有阵列合计不能超过 {limit} 个实体。</translation>
+<!-- key:feature_invalid_count -->
+</message>
+<message>
+<source>Use a nonzero XYZ step for {path} and keep the total span finite.</source>
+<translation>{path} 至少有一个方向的位移必须非零，且阵列总跨度须为有限值。</translation>
+<!-- key:feature_invalid_step -->
+</message>
+<message>
+<source>Enter a nonzero angle between -360° and 360° for {path}.</source>
+<translation>请为 {path} 输入 −360° 到 360° 之间的非零角度。</translation>
+<!-- key:feature_invalid_angle -->
+</message>
+<message>
+<source>Invalid sketch at {path}. Use a simple polygon on one side of the axis. {detail}</source>
+<translation>草图 {path} 无效。请在旋转轴一侧绘制不自交的多边形。{detail}</translation>
+<!-- key:feature_revolve_profile -->
+</message>
+<message>
+<source>Invalid sketch at {path}. Use a single polygon with nonzero area and no crossings. {detail}</source>
+<translation>草图 {path} 无效。请使用单个面积大于零且不自交的多边形。{detail}</translation>
+<!-- key:feature_invalid_profile -->
+</message>
+<message>
+<source>Enter a finite nonzero length for {path}. A negative value reverses the extrusion.</source>
+<translation>{path} 的拉伸距离必须是非零的有限数值。负值表示反向拉伸。</translation>
+<!-- key:feature_invalid_distance -->
+</message>
+<message>
+<source>Translate</source>
+<translation>平移</translation>
+<!-- key:feature_op_translate -->
+</message>
+<message>
+<source>Union</source>
+<translation>并集</translation>
+<!-- key:feature_op_union -->
+</message>
+<message>
+<source>Cut</source>
+<translation>切除</translation>
+<!-- key:feature_op_cut -->
+</message>
+<message>
+<source>Intersection</source>
+<translation>交集</translation>
+<!-- key:feature_op_intersect -->
+</message>
+<message>
+<source>Open Parameters to inspect and edit the parameters of {target}.</source>
+<translation>点击「参数」查看和编辑 {target} 的参数。</translation>
+<!-- key:feature_label_tip -->
+</message>
+<message>
+<source>Double-click a value to preview the affected features. A $ marks a parameter.</source>
+<translation>双击数值即可预览受影响的特征。$ 表示参数。</translation>
+<!-- key:feature_hint -->
+</message>
+<message>
+<source>This model has no named parameters. Its feature dependencies are shown above.</source>
+<translation>此模型没有命名参数。上表列出了特征依赖关系。</translation>
+<!-- key:feature_none -->
+</message>
+<message>
+<source>This change affects {count} of {total} features. Only changed parameters will be submitted.</source>
+<translation>本次修改影响 {count} 个特征，共 {total} 个。只提交已修改的参数。</translation>
+<!-- key:feature_impact -->
+</message>
+<message>
+<source>Preview 3D changes</source>
+<translation>预览三维差异</translation>
+<!-- key:feature_preview -->
+</message>
+<message>
+<source>Added {volume} mm³</source>
+<translation>增材 {volume} mm³</translation>
+<!-- key:feature_added -->
+</message>
+<message>
+<source>Removed {volume} mm³</source>
+<translation>减材 {volume} mm³</translation>
+<!-- key:feature_removed -->
+</message>
+<message>
+<source>Preview against previous requirements · No changes applied</source>
+<translation>按上次验收要求复核预览结果 · 尚未应用修改</translation>
+<!-- key:feature_preview_report -->
+</message>
+<message>
+<source>After rebuild · Measured against the previous requirements only</source>
+<translation>改参后实测 · 仅与上次验收要求对照</translation>
+<!-- key:feature_recheck_report -->
+</message>
+<message>
+<source>The model was rebuilt. Its previous requirements could not be rechecked.</source>
+<translation>模型已重建，未能复核上次验收要求。</translation>
+<!-- key:feature_recheck_failed -->
+</message>
+<message>
+<source>3D preview unavailable. {detail}</source>
+<translation>无法预览三维差异。{detail}</translation>
+<!-- key:feature_preview_failed -->
+</message>
+<message>
+<source>The difference mesh is empty or too complex to display.</source>
+<translation>差异网格为空或过于复杂，无法显示。</translation>
+<!-- key:feature_preview_mesh -->
+</message>
+<message>
+<source>The document, model or view changed. Preview cleared. Check the active model.</source>
+<translation>文档、模型或视图已切换，预览已清除。请核对当前模型。</translation>
+<!-- key:feature_preview_stale -->
+</message>
+<message>
+<source>Open the model in a 3D view.</source>
+<translation>请在三维视图中打开模型。</translation>
+<!-- key:feature_preview_no_view -->
+</message>
+<message>
+<source>Unchanged</source>
+<translation>保持不变</translation>
+<!-- key:feature_unchanged -->
+</message>
+<message>
+<source>The edited parameters are not used by any feature.</source>
+<translation>没有特征使用改动的参数。</translation>
+<!-- key:feature_unused -->
+</message>
+<message>
+<source>Cannot open the feature parameters. {detail}</source>
+<translation>无法打开特征参数。{detail}</translation>
+<!-- key:feature_unavailable -->
+</message>
+<message>
+<source>Rebuild failed. {detail}</source>
+<translation>重建失败。{detail}</translation>
+<!-- key:feature_rebuild_failed -->
+</message>
+<message>
+<source>The model was updated, but the session history could not be saved.</source>
+<translation>模型已更新，会话历史保存失败。</translation>
+<!-- key:feature_save_failed -->
 </message>
 <message>
 <source>Rebuild replays this session's modeling code with the new values (no LLM call). The previous state stays undoable.</source>
@@ -388,13 +1590,13 @@
 <!-- key:max_tokens_tip -->
 </message>
 <message>
-<source>Max Iterations:</source>
-<translation>最大迭代：</translation>
+<source>Text request limit</source>
+<translation>文本请求上限</translation>
 <!-- key:max_iters -->
 </message>
 <message>
-<source>Maximum agent loop iterations</source>
-<translation>Agent 循环的最大轮数</translation>
+<source>Maximum text requests per turn, including constraint extraction</source>
+<translation>每回合文本请求上限，含约束提取</translation>
 <!-- key:max_iters_tip -->
 </message>
 <message>

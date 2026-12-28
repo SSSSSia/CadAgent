@@ -8,6 +8,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 
 import core.config as _config
 
@@ -16,8 +17,8 @@ _RETRY_BACKOFF = 2.0
 _RETRY_MAX_SLEEP = 30.0
 # urllib cannot abort a blocked read. A one-second socket timeout poisons
 # the response: the next read raises "cannot read from timed out object".
-# The body is read on a side thread; Stop closes the socket, which unblocks
-# that read within about a second (S9-B).
+# The body is read on a side thread. Stop abandons the wait at the next
+# slice even when the OS cannot immediately interrupt the read.
 _READ_SLICE_S = 1.0
 
 # Shared by every in-flight chat call. The panel sets it from the Stop button.
@@ -224,21 +225,33 @@ def _response_socket(resp):
     return None
 
 
-def _close_quietly(resp) -> None:
+def _close_quietly(resp, *, reading: bool = False) -> None:
+    """Close once without waiting for a buffered read to release its lock."""
+    def close():
+        try:
+            resp.close()
+        except Exception:
+            pass
+
+    if not reading:
+        close()
+        return
     sock = _response_socket(resp)
     if sock is not None:
         try:
             sock.shutdown(socket.SHUT_RDWR)
         except Exception:
             pass
-    try:
-        resp.close()
-    except Exception:
-        pass
+    # On Windows shutdown can succeed while a pending recv still holds
+    # BufferedReader's lock. Give ordinary closes a brief grace period and
+    # let the daemon finish when the read returns or the socket times out.
+    closer = threading.Thread(target=close, name="cadagent-llm-close", daemon=True)
+    closer.start()
+    closer.join(timeout=0.05)
 
 
 def _iter_lines(resp, deadline: float, cancel_event):
-    """Yield response lines. Stop closes the socket instead of timing it out.
+    """Own the response and yield lines until EOF, cancellation or timeout.
 
     SocketIO remembers the first timeout and then raises
     ``OSError: cannot read from timed out object`` on every later read.
@@ -246,45 +259,56 @@ def _iter_lines(resp, deadline: float, cancel_event):
     timeout stays at the deadline; a side thread blocks in readline, and
     Stop or the deadline closes the response to wake it.
     """
-    lines: queue.Queue = queue.Queue()
+    # Do not launch a reader for an already expired request. A response
+    # that keeps producing data even after close() would leave a daemon
+    # growing the queue indefinitely.
+    if deadline <= time.monotonic():
+        _close_quietly(resp)
+        raise TimeoutError("LLM request timed out")
+    lines: queue.Queue = queue.Queue(maxsize=64)
+    stopped = threading.Event()
 
     def _reader():
-        try:
-            while True:
+        while not stopped.is_set() and time.monotonic() < deadline:
+            try:
                 line = resp.readline()
-                lines.put(line)
-                if not line:
-                    return
-        except Exception as exc:
-            lines.put(exc)
+            except Exception as exc:
+                line = exc
+            while not stopped.is_set() and time.monotonic() < deadline:
+                try:
+                    lines.put(line, timeout=_READ_SLICE_S)
+                    break
+                except queue.Full:
+                    continue
+            if not line or isinstance(line, BaseException):
+                return
 
-    threading.Thread(target=_reader, name="cadagent-llm-read", daemon=True).start()
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            _close_quietly(resp)
-            raise TimeoutError("LLM request timed out")
-        try:
-            item = lines.get(timeout=min(_READ_SLICE_S, remaining))
-        except queue.Empty:
+    reader = threading.Thread(target=_reader, name="cadagent-llm-read", daemon=True)
+    try:
+        reader.start()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("LLM request timed out")
+            try:
+                item = lines.get(timeout=min(_READ_SLICE_S, remaining))
+            except queue.Empty:
+                if _cancel_is_set(cancel_event):
+                    raise LlmCancelled()
+                continue
+            if isinstance(item, BaseException):
+                if _cancel_is_set(cancel_event):
+                    raise LlmCancelled()
+                raise item
+            if not item:
+                # Natural EOF wins over a concurrent Stop (S11-R2).
+                return
+            yield item
             if _cancel_is_set(cancel_event):
-                _close_quietly(resp)
                 raise LlmCancelled()
-            continue
-        if isinstance(item, BaseException):
-            if _cancel_is_set(cancel_event):
-                raise LlmCancelled()
-            raise item
-        if not item:
-            # Natural end of stream: the response is complete even if Stop
-            # was pressed in the same instant. Reclassifying a finished
-            # response as cancelled would only mislabel the turn (S11-R2);
-            # the loop's own stop flag still ends the turn as stopped.
-            return
-        yield item
-        if _cancel_is_set(cancel_event):
-            _close_quietly(resp)
-            raise LlmCancelled()
+    finally:
+        stopped.set()
+        _close_quietly(resp, reading=reader.is_alive())
 
 
 def _make_request(payload: dict) -> urllib.request.Request:
@@ -306,7 +330,8 @@ def call_llm_streaming(messages: list[dict],
     """Yield SSE data chunks from the streaming API.
 
     Each yielded value is a parsed JSON dict from one SSE ``data:`` line.
-    The generator ends when ``data: [DONE]`` is received or the connection closes.
+    A normal end requires a finish reason or a [DONE] event. A dropped
+    connection must not be mistaken for a completed answer or tool batch.
     ``cancel_event`` defaults to the process-wide stop flag. A set flag raises
     ``LlmCancelled`` at the next read slice; chunks already yielded are kept.
     """
@@ -342,8 +367,11 @@ def call_llm_streaming(messages: list[dict],
             pass
         payload.pop("stream_options", None)
         resp = _open_cancellable(_make_request(payload), deadline, cancel_event)
-    try:
-        for raw_line in _iter_lines(resp, deadline, cancel_event):
+    # Closing the iterator also covers [DONE] and a caller ending iteration
+    # early. A second synchronous resp.close() could block behind readline.
+    finished = False
+    with closing(_iter_lines(resp, deadline, cancel_event)) as lines:
+        for raw_line in lines:
             line = raw_line.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
@@ -354,11 +382,12 @@ def call_llm_streaming(messages: list[dict],
             if data_str == "[DONE]":
                 return
             try:
-                yield json.loads(data_str)
-            except json.JSONDecodeError:
-                continue
-    finally:
-        try:
-            resp.close()
-        except Exception:
-            pass
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError as exc:
+                raise ConnectionError("Invalid data in model response stream.") from exc
+            choices = chunk.get("choices") or []
+            if choices and choices[0].get("finish_reason"):
+                finished = True
+            yield chunk
+    if not finished:
+        raise ConnectionError("Response stream ended before completion.")

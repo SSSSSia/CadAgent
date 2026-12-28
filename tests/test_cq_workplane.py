@@ -71,6 +71,11 @@ class _MockShape:
                                   max(a[3], b[3]), max(a[4], b[4]), max(a[5], b[5])))
 
     def cut(self, other):
+        # A cutter outside the host removes no material. This also catches
+        # arrays and primitives built in different coordinate frames.
+        a, b = self.bounds, other.bounds
+        if any(a[i + 3] <= b[i] or b[i + 3] <= a[i] for i in range(3)):
+            return self.copy()
         # Cut removes material — remaining bbox is a subset of self's
         return _MockShape(shape_type="Solid", solids=[self],
                           volume=max(0, self.volume - other.volume),
@@ -271,12 +276,13 @@ def _make_fc_mock():
 
     def _make_cylinder(r, h, p=None, a=None):
         return _MockShape(shape_type="Solid", volume=math.pi * r * r * h,
-                          bounds=(0, 0, 0, 2 * r, 2 * r, h))
+                          bounds=(-r, -r, 0, r, r, h))
 
     def _make_cone(r1, r2, h, p=None, a=None):
+        r = max(r1, r2)
         return _MockShape(shape_type="Solid",
                           volume=math.pi * h * (r1 * r1 + r2 * r2 + r1 * r2) / 3,
-                          bounds=(0, 0, 0, 2 * max(r1, r2), 2 * max(r1, r2), h))
+                          bounds=(-r, -r, 0, r, r, h))
 
     def _make_sphere(r, p=None):
         return _MockShape(shape_type="Solid", volume=4 / 3 * math.pi * r ** 3,
@@ -697,6 +703,51 @@ def test_extrude_rect_uncentered_corner_at_origin():
     assert (b[3], b[4]) == (10, 20)
 
 
+@pytest.mark.parametrize("center,x0,y0", [
+    (True, -5, -10), (False, 0, 0),
+    ((True, True), -5, -10), ((False, False), 0, 0),
+    ((True, False), -5, 0), ((False, True), 0, -10),
+])
+def test_rect_and_grid_center_each_local_axis(center, x0, y0):
+    wp = Workplane("XY")
+    result = wp.moveTo(7, -3).rect(10, 20, centered=center).extrude(5)
+    assert result.solid().bounds == (7 + x0, -3 + y0, 0, 17 + x0, 17 + y0, 5)
+    grid = wp.rarray(10, 20, 2, 2, center=center)
+    assert grid._locations == [
+        (x0, y0, 0), (x0, y0 + 20, 0), (x0 + 10, y0, 0), (x0 + 10, y0 + 20, 0)
+    ]
+    assert wp._locations == [] and wp._pending == []
+
+
+@pytest.mark.parametrize("plane,expected", [
+    ("XZ", (4, -2, 1, 14, 3, 21)),
+    ("YZ", (2, 5, 1, 7, 15, 21)),
+])
+def test_rect_alignment_precedes_world_placement(plane, expected):
+    wp = Workplane(plane, origin=(2, 3, 4)).moveTo(7, -3)
+    bounds = wp.rect(10, 20, centered=(True, False)).extrude(5).solid().bounds
+    assert bounds == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("bad", [None, 0, 1, "false", (), (True,), (True, False, True),
+                                  (False, 1), [True, False]])
+def test_rect_and_grid_reject_invalid_center_flags_before_stamping(bad):
+    wp = Workplane("XY")
+    with pytest.raises(ValueError, match="centered"):
+        wp.rect(10, 20, centered=bad)
+    with pytest.raises(ValueError, match="center"):
+        wp.rarray(10, 20, 2, 2, center=bad)
+    assert wp._locations == [] and wp._pending == []
+
+
+@pytest.mark.parametrize("count", [0, -1, 2.0, True])
+def test_rarray_requires_positive_integer_counts(count):
+    with pytest.raises(ValueError, match="counts"):
+        Workplane().rarray(10, 20, count, 2)
+    with pytest.raises(ValueError, match="counts"):
+        Workplane().rarray(10, 20, 2, count)
+
+
 def test_extrude_polygon_rises_from_zero():
     zmin, zmax = _zrange(Workplane("XY").polygon(6, 30).extrude(10))
     assert zmin == 0
@@ -784,18 +835,76 @@ def test_box_centered_matrix():
     assert (b[3], b[4], b[5]) == (10, 20, 30)
 
 
-def test_cylinder_centered_matrix():
-    b = Workplane("XY").cylinder(20, 5).solid().bounds
-    assert (b[2], b[5]) == (0, 20)  # default (True, True, False): base at z=0
-    b = Workplane("XY").cylinder(20, 5, centered=(True, True, True)).solid().bounds
-    assert (b[2], b[5]) == (-10, 10)
+@pytest.mark.parametrize("plane,expected", [
+    ("XY", (-4, -3, 3, 6, 7, 23)),
+    ("XZ", (-4, -18, -2, 6, 2, 8)),
+    ("YZ", (1, -3, -2, 21, 7, 8)),
+])
+def test_round_primitive_axis_is_the_workplane_origin(plane, expected):
+    wp = Workplane(plane, origin=(1, 2, 3))
+    for solid in (wp.cylinder(20, 5), wp.cone(5, 3, 20), wp.cone(0, 5, 20),
+                  wp.circle(5).extrude(20)):
+        assert solid.solid().bounds == pytest.approx(expected)
 
 
-def test_cone_centered_matrix():
-    b = Workplane("XY").cone(10, 5, 20).solid().bounds
-    assert (b[2], b[5]) == (0, 20)
-    b = Workplane("XY").cone(10, 5, 20, centered=(True, True, True)).solid().bounds
-    assert (b[2], b[5]) == (-10, 10)
+@pytest.mark.parametrize("centered,expected", [
+    ((False, True, False), (0, -5, 0, 10, 5, 20)),
+    ((True, False, True), (-5, 0, -10, 5, 10, 10)),
+    ((True, True, True), (-5, -5, -10, 5, 5, 10)),
+    (False, (0, 0, 0, 10, 10, 20)),
+    (True, (-5, -5, -10, 5, 5, 10)),
+])
+def test_radial_centering_matches_box_bounds(centered, expected):
+    wp = Workplane()
+    for solid in (wp.cylinder(20, 5, centered), wp.cone(2, 5, 20, centered),
+                  wp.box(10, 10, 20, centered)):
+        assert solid.solid().bounds == pytest.approx(expected)
+
+
+def test_round_primitive_centering_uses_local_axes():
+    wp = Workplane("XZ", origin=(1, 2, 3))
+    assert wp.cone(3, 5, 20, (False, True, True)).solid().bounds == pytest.approx(
+        (1, -8, -2, 11, 12, 8)
+    )
+    with pytest.raises(ValueError, match="centered"):
+        wp.cylinder(10, 5, (True, False))
+
+
+@pytest.mark.parametrize("method,args,expected", [
+    ("box", (10, 6, 4), (5, -8, -2, 15, -2, 2)),
+    ("cylinder", (4, 5), (5, -10, 0, 15, 0, 4)),
+    ("cone", (3, 5, 4), (5, -10, 0, 15, 0, 4)),
+    ("sphere", (5,), (5, -10, -5, 15, 0, 5)),
+    ("torus", (4, 1), (5, -10, -1, 15, 0, 1)),
+])
+def test_move_to_positions_each_primitive_once(method, args, expected):
+    base = Workplane().moveTo(10, -5)
+    result = getattr(base, method)(*args)
+    assert result.solid().bounds == pytest.approx(expected)
+    assert result._profile == []
+    assert base._profile == [("move", 10, -5)]
+
+
+def test_move_to_respects_plane_and_origin_for_sketch_and_solid():
+    pos = Workplane("YZ", origin=(1, 2, 3)).moveTo(10, -5)
+    for wp in (pos.cylinder(4, 5), pos.circle(5).extrude(4),
+               pos.rect(10, 10).extrude(4)):
+        assert wp.solid().bounds == pytest.approx((1, 7, -7, 5, 17, 3))
+
+
+def test_unsupported_primitive_chains_do_not_drop_geometry_or_positions():
+    with pytest.raises(ValueError, match="profile"):
+        Workplane().moveTo(1, 2).lineTo(3, 4).box(1, 2, 3)
+    with pytest.raises(ValueError, match="single point"):
+        Workplane().rarray(10, 10, 2, 2).cylinder(4, 2)
+    with pytest.raises(ValueError, match="single point"):
+        Workplane().circle(3).cylinder(4, 2)
+    with pytest.raises(ValueError, match="union"):
+        Workplane().box(1, 2, 3).moveTo(10, 20).sphere(4)
+    with pytest.raises(ValueError, match="origin"):
+        Workplane().moveTo(1, 2).polarArray(10, 0, 360, 4)
+    with pytest.raises(ValueError, match="array"):
+        Workplane().rarray(10, 10, 2, 2).moveTo(1, 2)
 
 
 # ---- Prompt examples must execute under the mock sandbox (S5 exit criteria) ----
@@ -1094,7 +1203,7 @@ def test_same_center_circles_stay_hollow():
                .polarArray(15, 0, 0, 1).circle(4)
                .extrude(5))
     assert math.isclose(shifted.solid().volume, expected, rel_tol=1e-6)
-    assert math.isclose(shifted.solid().bounds[0], 15, abs_tol=1e-6)
+    assert shifted.solid().bounds == pytest.approx((5, -10, 0, 25, 10, 5))
 
 
 def test_hole_through_and_finite_depth():
@@ -1104,6 +1213,56 @@ def test_hole_through_and_finite_depth():
     assert through._primitive is None
     finite = solid.hole(2, depth=4)
     assert math.isclose(finite.solid().volume, 1000 - math.pi * 4, rel_tol=1e-9)
+
+
+@pytest.mark.parametrize("plane", ["XY", "XZ", "YZ"])
+def test_cut_thru_all_honors_circle_radius_and_array(plane):
+    base = Workplane(plane, origin=(10, 20, 30)).cylinder(10, 50)
+    sketch = base.circle(20)
+    ring = sketch.cutThruAll()
+    assert ring.solid().volume == pytest.approx(base.hole(40).solid().volume)
+    assert ring._pending == [] and ring._primitive is None
+    assert sketch._pending == [("circle", 20)]
+    locations = ring.polarArray(35, 0, 360, 8)
+    drilled = locations.circle(3).cutThruAll()
+    assert drilled.solid().volume == pytest.approx(locations.hole(6).solid().volume)
+    assert drilled.solid().volume == pytest.approx(
+        math.pi * (50**2 * 10 - (20**2 + 8 * 3**2) * 10.1)
+    )
+
+
+def test_cut_thru_all_rejects_unsupported_profiles_and_missed_cutters():
+    plate = Workplane().box(20, 20, 4)
+    with pytest.raises(ValueError, match="existing solid"):
+        Workplane().circle(2).cutThruAll()
+    with pytest.raises(TypeError, match="no arguments"):
+        plate.circle(2).cutThruAll(5)
+    for sketch in (plate, plate.rect(2, 2), plate.circle(1).rect(3, 3),
+                   plate.circle(1).moveTo(2, 3), plate.moveTo(3, 4).lineTo(5, 6)):
+        with pytest.raises(ValueError, match="circle"):
+            sketch.cutThruAll()
+    with pytest.raises(ValueError, match="distinct"):
+        plate.circle(3).circle(1).cutThruAll()
+    with pytest.raises(ValueError, match="removed no material"):
+        plate.moveTo(15, 15).circle(1).cutThruAll()
+    with pytest.raises(ValueError, match="cutThruAll"):
+        plate.circle(1).hole(2)
+
+
+def test_move_to_point_consumed_once_by_drills(monkeypatch):
+    seen = []
+
+    def record_cut(host, cutter):
+        seen.append(cutter.bounds)
+        return host.cut(cutter)
+
+    monkeypatch.setattr(_cq_mod, "safe_cut", record_cut)
+    pos = Workplane("XZ", origin=(1, 2, 3)).box(40, 40, 10).moveTo(10, -5)
+    for drilled in (pos.hole(4), pos.circle(2).cutThruAll(), pos.cboreHole(4, 8, 3)):
+        assert drilled._profile == [] and drilled._locations == []
+    for bounds in seen[:3]:
+        assert bounds == pytest.approx((9, -3.05, -4, 13, 7.05, 0))
+    assert seen[3] == pytest.approx((7, -3, -6, 15, 0, 2))
 
 
 def test_cbore_hole_cuts_both_diameters():
@@ -1242,6 +1401,26 @@ def test_fillet_rejects_a_size_that_fits_no_edge():
         assert "0 edges" in str(exc)
 
 
+def test_coincident_edge_centers_use_span_only_as_a_local_tie_breaker():
+    outer = _MockEdge((-50, -50, 10, 50, 50, 10))
+    inner = _MockEdge((-20, -20, 10, 20, 20, 10))
+    near = _MockEdge((-20, -20, 10.001, 20, 20, 10.001))
+    shape = types.SimpleNamespace(Edges=[outer, near, inner])
+    assert _cq_mod._closest_edge(shape, (0, 0, 10), (40, 40, 0)) is inner
+    shape.Edges.remove(inner)
+    assert _cq_mod._closest_edge(shape, (0, 0, 10), (40, 40, 0)) is outer
+
+
+def test_vertical_seam_diagnostic_uses_topology(monkeypatch):
+    face = object()
+    monkeypatch.setattr(_MockShape, "ancestorsOfType", lambda *args: [face], raising=False)
+    monkeypatch.setattr(_MockEdge, "isSeam", lambda self, f: f is face, raising=False)
+    with pytest.raises(ValueError, match="surface seams") as error:
+        Workplane().cylinder(10, 50).circle(20).cutThruAll().fillet(1, edges="vertical")
+    assert "horizontal" in str(error.value)
+    assert "smaller" not in str(error.value)
+
+
 def test_revolve_closed_profile_and_arc():
     shaft = (Workplane("XY")
              .moveTo(5, 0).lineTo(10, 0).lineTo(10, 20).lineTo(5, 20).close()
@@ -1298,12 +1477,21 @@ def test_circle_revolve_does_not_need_close():
     assert spun._pending == []
 
 
-def test_move_to_then_circle_revolve_uses_the_circle():
+def test_move_to_then_circle_revolve_uses_the_circle(monkeypatch):
+    seen = []
+    make_circle = _part_mock.makeCircle
+
+    def record_circle(radius, center, normal):
+        seen.append((center.x, center.y, center.z))
+        return make_circle(radius, center, normal)
+
+    monkeypatch.setattr(_part_mock, "makeCircle", record_circle)
     spun = (Workplane("XZ")
             .workplane(origin=(0, 0, 40))
-            .moveTo(20, 0)
+            .moveTo(20, -5)
             .circle(3)
-            .revolve(180, axisStart=(0, 0, 40), axisEnd=(0, 1, 40)))
+            .revolve(180, axisStart=(0, 0, 0), axisEnd=(0, 1, 0)))
+    assert seen == [(20, -5, 0)]
     assert spun.solid().volume == 1800
     assert spun._origin == pytest.approx((0.0, 0.0, 40.0))
 

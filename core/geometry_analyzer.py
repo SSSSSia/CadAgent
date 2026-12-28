@@ -5,6 +5,7 @@ FreeCAD-specific extraction happens in core/doc_analyzer.py.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -13,7 +14,7 @@ from typing import NamedTuple
 # one place instead of buried in function signatures)
 # ---------------------------------------------------------------------------
 MIN_PLANAR_AREA_MM2 = 100.0        # planar face must exceed this area to report
-HOLE_POSITION_TOLERANCE_MM = 1.0   # hole-pattern position matching tolerance
+HOLE_POSITION_TOLERANCE_MM = 1e-3  # hole-pattern position matching tolerance
 SYMMETRY_TOLERANCE_MM = 1.0        # face-center mirror matching tolerance
 SYMMETRY_AREA_TOLERANCE_MM2 = 1.0  # mirrored face area difference tolerance
 WALL_MAX_THICKNESS_RATIO = 0.15    # wall thickness / largest bbox dimension
@@ -45,6 +46,21 @@ class FaceInfo:
     center: tuple | None = None
     axis: tuple | None = None
     cone_half_angle: float | None = None
+    cylinder_side: str | None = None  # inner/outer only for complete cylindrical walls
+    axial_range: tuple[float, float] | None = None
+    ends: tuple[str, str] = ("unknown", "unknown")  # low/high, in world coordinates
+
+
+@dataclass(frozen=True)
+class HoleInfo:
+    """A measured, axis-aligned bore. Steps run from low to high coordinate."""
+    center: tuple[float, float, float]
+    axis: tuple[float, float, float]
+    radius: float  # smallest radius across the bore
+    depth: float
+    through: bool | None
+    steps: tuple[tuple[float, float], ...]  # (radius, length) per step
+    ends: tuple[str, str] = ("unknown", "unknown")  # measured low/high opening evidence
 
 
 @dataclass
@@ -95,7 +111,7 @@ def infer_shape_type(info: ShapeInfo) -> str | None:
                 all_planar = False
         # Simple primitives win over the face-count shortcut: a tessellated
         # cylinder used to be mislabeled "Complex boolean result" (S2-B16).
-        if all_planar:
+        if all_planar and len(solids[0].faces) == 6:
             return "Likely box"
         if has_helix:
             return "Likely threaded part"
@@ -103,7 +119,9 @@ def infer_shape_type(info: ShapeInfo) -> str | None:
             return "Likely cone/frustum"
         if has_sphere and not has_cylinder and not has_cone:
             return "Likely sphere"
-        if has_cylinder and not has_cone and not has_sphere:
+        if has_cylinder and not has_cone and not has_sphere and not any(
+            f.cylinder_side == "inner" for f in solids[0].faces
+        ):
             return "Likely cylinder"
     total_faces = sum(len(s.faces) for s in solids)
     if total_faces > COMPLEX_FACE_COUNT:
@@ -244,52 +262,121 @@ def _check_linear_pattern(
     return None
 
 
+def _solid_holes(solid: SolidInfo) -> list[HoleInfo]:
+    # Group by axis line, never by radius alone. Two blind holes opposite
+    # each other stay distinct if material separates their axial intervals.
+    axes: dict[tuple, list[FaceInfo]] = {}
+    for f in solid.faces:
+        if (f.geom_type != "Cylinder" or f.cylinder_side != "inner"
+                or not f.axial_range or not f.radius or not f.center or not f.axis):
+            continue
+        i = max(range(3), key=lambda j: abs(f.axis[j]))
+        key = (i, *(round(f.center[j], 6) for j in range(3) if j != i))
+        axes.setdefault(key, []).append(f)
+
+    result = []
+    for (index, *_), walls in axes.items():
+        segments: list[list[FaceInfo]] = []
+        for wall in sorted(walls, key=lambda f: f.axial_range[0]):
+            if (not segments
+                    or abs(segments[-1][-1].axial_range[1] - wall.axial_range[0]) > 1e-6):
+                segments.append([])
+            segments[-1].append(wall)
+
+        for group in segments:
+            first, last = group[0], group[-1]
+            ends = (first.ends[0], last.ends[1])
+            if ends == ("closed", "closed"):
+                continue  # enclosed void
+            through = None
+            if ends == ("open", "open"):
+                through = True
+            elif "closed" in ends and "open" in ends:
+                through = False
+            lo, hi = first.axial_range[0], last.axial_range[1]
+            center = list(first.center)
+            center[index] = (lo + hi) / 2
+            steps = tuple((f.radius, f.axial_range[1] - f.axial_range[0]) for f in group)
+            result.append(HoleInfo(
+                center=tuple(center), axis=tuple(float(i == index) for i in range(3)),
+                radius=min(r for r, _ in steps), depth=hi - lo, through=through, steps=steps, ends=ends,
+            ))
+    return result
+
+
+def extract_holes(info: ShapeInfo) -> list[HoleInfo]:
+    """Return measured cylindrical bores, merging adjacent counterbore stages.
+
+    A missing or ambiguous measurement must never be treated as proof of
+    passage. Only through=True confirms the full stock span on that axis.
+    """
+    return [hole for solid in info.solids for hole in _solid_holes(solid)]
+
+
+def _coordinates(point: tuple) -> str:
+    parts = (f"{x:.3f}".rstrip("0").rstrip(".") for x in point)
+    return "(" + ",".join("0" if value == "-0" else value for value in parts) + ")"
+
+
 def detect_hole_patterns(
     info: ShapeInfo,
-    radius_tolerance: float = 0.1,
+    radius_tolerance: float = 1e-6,
     position_tolerance: float = HOLE_POSITION_TOLERANCE_MM,
 ) -> list[str]:
-    cylinders: list[tuple[float, tuple, tuple]] = []
-    for solid in info.solids:
-        for face in solid.faces:
-            if face.geom_type == "Cylinder" and face.center and face.radius:
-                cylinders.append((face.radius, face.center, face.axis or (0, 0, 1)))
-    if len(cylinders) < 2:
-        return []
-    groups: list[list[tuple[float, tuple, tuple]]] = []
-    for cyl in cylinders:
-        placed = False
-        for group in groups:
-            if abs(cyl[0] - group[0][0]) < radius_tolerance:
-                group.append(cyl)
-                placed = True
-                break
-        if not placed:
-            groups.append([cyl])
+    """Describe bores and layout per solid, including isolated central holes."""
     result = []
-    for group in groups:
-        if len(group) < 2:
-            continue
-        r = group[0][0]
-        centers = [c[1] for c in group]
-        circle_result = _check_circular_pattern(centers, position_tolerance)
-        if circle_result:
-            pattern_r, count = circle_result
-            result.append(
-                f"Circular hole pattern: {count} holes, R={r:.1f}mm, "
-                f"PCD={pattern_r * 2:.1f}mm"
+    for solid in info.solids:
+        groups: dict[tuple, list[HoleInfo]] = {}
+        for hole in _solid_holes(solid):
+            profile = tuple(
+                (round(r / radius_tolerance) if radius_tolerance > 0 else r, round(length, 6))
+                for r, length in hole.steps
             )
-            continue
-        linear_result = _check_linear_pattern(centers, position_tolerance)
-        if linear_result:
-            spacing, count = linear_result
-            result.append(
-                f"Linear hole pattern: {count} holes, R={r:.1f}mm, "
-                f"spacing={spacing:.1f}mm"
-            )
-            continue
-        result.append(f"{len(group)} cylinders of same radius R={r:.1f}mm (no pattern detected)")
+            plane = round(hole.center[hole.axis.index(1)], 6)
+            groups.setdefault((hole.axis, plane, hole.through, profile), []).append(hole)
+
+        for group in groups.values():
+            hole = group[0]
+            centers = [h.center for h in group]
+            count = len(group)
+            kind = {True: "through", False: "blind", None: "through status unknown"}[hole.through]
+            desc = (f"{count} hole{'s' if count != 1 else ''}, Ø{2 * hole.radius:.3f}mm, "
+                    f"{kind}, depth={hole.depth:.3f}mm, axis={'XYZ'[hole.axis.index(1)]}")
+            if len(hole.steps) > 1:
+                steps = ", ".join(f"Ø{2 * r:.3f}×{length:.3f}" for r, length in hole.steps[:8])
+                if len(hole.steps) > 8:
+                    steps += ", ..."
+                desc += f", steps (low to high, mm)=[{steps}]"
+            circle = _check_circular_pattern(centers, position_tolerance)
+            if circle:
+                center = tuple(sum(c[i] for c in centers) / count for i in range(3))
+                i, j = [k for k, a in enumerate(hole.axis) if not a]
+                angles = sorted(math.atan2(c[j] - center[j], c[i] - center[i]) for c in centers)
+                intervals = [b - a for a, b in zip(angles, angles[1:] + [angles[0] + math.tau])]
+                uniform = all(abs(a - math.tau / count) * circle[0] <= position_tolerance
+                              for a in intervals)
+                spacing = f"pitch={360 / count:.3f}deg" if uniform else "uneven angular spacing"
+                desc = (f"Circular hole pattern: {desc}, PCD={circle[0] * 2:.3f}mm, "
+                        f"pattern center={_coordinates(center)}, {spacing}")
+            elif linear := _check_linear_pattern(centers, position_tolerance):
+                desc = f"Linear hole pattern: {desc}, spacing={linear[0]:.3f}mm"
+            positions = ", ".join(_coordinates(c) for c in sorted(centers)[:8])
+            if count > 8:
+                positions += f", ... +{count - 8}"
+            result.append(f"{desc}, centers XYZ (mm)={positions}")
     return result
+
+
+def _bore_summary(info: ShapeInfo) -> list[str]:
+    holes = detect_hole_patterns(info)
+    lines = [f"  {desc}" for desc in holes[:8]]
+    if len(holes) > 8:
+        lines.append(f"  ... {len(holes) - 8} additional hole groups omitted")
+    cylinders = [f for s in info.solids for f in s.faces if f.geom_type == "Cylinder"]
+    if any(f.cylinder_side is None or (f.cylinder_side == "inner" and not f.axial_range)
+           for f in cylinders):
+        lines.append("  Other cylindrical faces: hole count and through status unknown.")
+    return lines
 
 
 def detect_symmetry(
@@ -530,7 +617,7 @@ def describe_shape(info: ShapeInfo) -> str:
     cylinders = []
     for solid in info.solids:
         for face in solid.faces:
-            if face.radius is not None:
+            if face.geom_type == "Cylinder" and face.radius is not None:
                 r = face.radius
                 info_str = f"R={r:.1f}mm"
                 if face.center:
@@ -569,11 +656,7 @@ def describe_shape(info: ShapeInfo) -> str:
         for desc in helices:
             lines.append(f"    - {desc}")
 
-    holes = detect_hole_patterns(info)
-    if holes:
-        lines.append("  Detected hole patterns:")
-        for desc in holes:
-            lines.append(f"    - {desc}")
+    lines.extend(_bore_summary(info))
 
     sym = detect_symmetry(info)
     if sym:
@@ -594,8 +677,8 @@ def describe_shape_concise(info: ShapeInfo) -> str:
     """Compact shape description for LLM context (~4 lines per object).
 
     Focuses on what the agent needs to verify: dimensions, volume,
-    solid count, and topology status.  Omits detected features,
-    symmetry, and wall-thickness analysis.
+    solid count, topology and bounded bore measurements. Omits symmetry
+    and wall-thickness analysis.
     """
     bb = info.bound_box
     x_len = bb.get("XMax", 0) - bb.get("XMin", 0)
@@ -611,6 +694,13 @@ def describe_shape_concise(info: ShapeInfo) -> str:
     if info.center_of_mass:
         com = info.center_of_mass
         lines.append(f"  CoM: ({com[0]:.1f}, {com[1]:.1f}, {com[2]:.1f})")
+
+    diameters = sorted({2 * f.radius for s in info.solids for f in s.faces
+                        if f.cylinder_side == "outer" and f.radius}, reverse=True)
+    if diameters:
+        sizes = ", ".join(f"Ø{d:.3f}mm" for d in diameters[:8])
+        lines.append(f"  Outer cylindrical surfaces: {sizes}{', ...' if len(diameters) > 8 else ''}")
+    lines.extend(_bore_summary(info))
 
     topo_issues = detect_topology_issues(info)
     if topo_issues:

@@ -151,6 +151,22 @@ class TestAnalyzeImageRequest:
 
 
 class TestAnalyzeImageErrors:
+    def test_disabled_model_classified_without_echoing_provider_body(self, monkeypatch):
+        import io
+        monkeypatch.setenv("VISION_API_BASE_URL", "https://offline.invalid")
+        monkeypatch.setenv("VISION_API_KEY", "fixture")
+        monkeypatch.setenv("VISION_MODEL_NAME", "fixture")
+        mod = _reload_vision_client()
+
+        def disabled(*args, **kwargs):
+            data = io.BytesIO(b'{"code":30003,"message":"Model disabled.","other":"omit this"}')
+            raise urllib.error.HTTPError("https://offline.invalid", 403, "", {}, data)
+
+        monkeypatch.setattr(mod, "_urlopen_with_retry", disabled)
+        report = mod.analyze_image("AAAA", "describe")
+        assert report.startswith("ERROR: Vision API HTTP 403: Model disabled")
+        assert "omit this" not in report
+
     def test_http_error(self, monkeypatch):
         monkeypatch.setenv("VISION_API_BASE_URL", "https://api.example.com/v1")
         monkeypatch.setenv("VISION_API_KEY", "sk-test")

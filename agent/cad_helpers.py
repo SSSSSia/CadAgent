@@ -233,6 +233,10 @@ def cq_show(result, label="Part", doc=None):
         target = doc.addObject("Part::Feature", _CQ_OBJ_PREFIX)
         target.Label = label
     target.Shape = shape
+    # An ordinary Python replacement retires the previous design record.
+    # Structured publication installs the new record in the same transaction.
+    if getattr(target, "CadAgentPlan", ""):
+        target.CadAgentPlan = ""
 
     # Remove stale objects from previous cq_show calls (different labels).
     for obj in own:

@@ -1,6 +1,10 @@
 """Tests for agent/code_fixes.py — pre-validation and error hints."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
+
 from tests.helpers import load_module
 
 _mod = load_module("code_fixes", "agent", "code_fixes.py")
@@ -346,6 +350,97 @@ def test_auto_retry_not_eligible_unknown_error():
     assert fixed is None
 
 
+# ---- CadQuery imports use only the injected CadAgent API ----
+
+@pytest.mark.parametrize("statement,expression", [
+    ("import cadquery", "cadquery.Workplane"),
+    ("import cadquery as cq", "cq.Workplane"),
+    ("import cadquery as model", "model.Workplane"),
+    ("from cadquery import Workplane", "Workplane"),
+    ("from cadquery import Workplane as WP", "WP"),
+])
+def test_cadquery_imports_bind_injected_workplane(statement, expression):
+    cq = SimpleNamespace(Workplane=object())
+    ns = {"__builtins__": {}, "cq": cq}  # no importer available
+    code, note = _mod.bind_cadquery_imports(f"{statement}  # CAD\nresult = {expression}")
+    exec(code, ns)
+    assert ns["result"] is cq.Workplane
+    assert "built-in cq subset" in note
+    assert _mod.bind_cadquery_imports(code) == (code, "")
+
+
+def test_cadquery_helper_imports_use_standalone_functions_and_aliases():
+    cq = SimpleNamespace(Vector=object())
+    ns = {"__builtins__": {}, "cq": cq, "check_geometry": object(), "cq_show": object()}
+    code, note = _mod.bind_cadquery_imports(
+        "from cadquery import check_geometry\n"
+        "from cadquery import (\n    cq_show as show, Vector as Vec,\n"
+        "    check_geometry as verify,\n)\nresult = check_geometry, show, Vec, verify"
+    )
+    exec(code, ns)
+    assert ns["result"] == (ns["check_geometry"], ns["cq_show"], cq.Vector, ns["check_geometry"])
+    assert "standalone CadAgent helpers" in note
+
+
+def test_cadquery_import_preserves_indentation_literals_and_unicode_byte_offsets():
+    code = (
+        '# import cadquery as other\nOD = 80  # size\n'
+        'label = "参数 import cadquery"; import cadquery as c; item = c.Workplane\n'
+        'def make():\n    import cadquery as cq\n    return cq.Workplane\n'
+        'if False:\n    from cadquery import cq_show\n'
+    )
+    fixed, _ = _mod.bind_cadquery_imports(code)
+    assert fixed.startswith(code.split(";")[0] + ";")
+    ns = {"__builtins__": {}, "cq": SimpleNamespace(Workplane=object())}
+    exec(fixed, ns)
+    assert ns["item"] is ns["make"]()
+    literal = 'label = """\nimport cadquery\n"""\n# from cadquery import Fake'
+    assert _mod.bind_cadquery_imports(literal) == (literal, "")
+
+
+@pytest.mark.parametrize("code", [
+    "from cadquery import Workplane, exporters",
+    "from cadquery import *",
+    "import cadquery.occ_impl as occ",
+    "from cadquery.selectors import Selector",
+    "from .cadquery import Workplane",
+])
+def test_unsupported_cadquery_import_fails_before_execution(code):
+    with pytest.raises(ValueError, match="built-in cq subset"):
+        _mod.bind_cadquery_imports(code)
+    _, fixed = error_hint(ImportError("cadquery"), code)
+    assert fixed is None
+
+
+def test_cadquery_guard_preserves_original_import_policy_for_other_modules():
+    fake_module = object()
+    calls = []
+
+    def restricted(name, *args, **kwargs):
+        calls.append(name)
+        if name == "math":
+            return fake_module
+        raise ImportError("restricted")
+
+    guarded = _mod.cadquery_import_guard(restricted)
+    ns = {"__builtins__": {"__import__": guarded}, "cq": object()}
+    fixed, _ = _mod.bind_cadquery_imports("import math as m, cadquery as c")
+    exec(fixed, ns)
+    assert ns["m"] is fake_module and ns["c"] is ns["cq"]
+    for name in ("cadquery", "cadquery.occ_impl"):
+        with pytest.raises(ImportError, match="built-in cq subset"):
+            guarded(name)
+    with pytest.raises(ImportError, match="restricted"):
+        guarded("other_module")
+    assert calls == ["math", "other_module"]
+
+
+def test_unknown_cq_module_api_names_the_supported_subset():
+    hint, fixed = error_hint(AttributeError("module 'cq' has no attribute 'Solid'"), "cq.Solid")
+    assert "Solid" in hint and "built-in cq subset" in hint
+    assert fixed is None
+
+
 # ---- S2-A9: ImportError branch (import cadquery) ----
 
 class TestImportErrorHints:
@@ -380,7 +475,7 @@ class TestImportErrorHints:
         code = "import cadquery\nx = 1"
         hint, fixed = error_hint(err, code)
         assert "cq" in hint
-        assert fixed == "\nx = 1" or fixed == "x = 1"
+        assert fixed == "cadquery = cq\nx = 1"
 
     def test_other_import_returns_hint_only(self):
         code = "import nonexistent_module\nx = 1"

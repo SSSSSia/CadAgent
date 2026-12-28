@@ -20,6 +20,11 @@ import types as _types
 import FreeCAD
 import Part
 
+from core.coordinates import (
+    PLANE_NORMAL as _PLANE_NORMAL, PLANE_ROTATE as _PLANE_ROTATE,
+    center_offset, rotate_vec as _rotate_vec, to_local as _to_local,
+)
+
 from agent.cad_helpers import (
     extract_solid, safe_fuse, safe_cut, make_hollow_cylinder,
 )
@@ -34,50 +39,6 @@ _cq_module = _types.ModuleType("cq")
 def _fc_vec(x: float, y: float, z: float) -> FreeCAD.Vector:
     """Shortcut: construct a FreeCAD.Vector."""
     return FreeCAD.Vector(x, y, z)
-
-
-# CadQuery named planes. Local +X/+Y lie in the plane; local +Z is the
-# extrude normal. The rotate entry must match _rotate_vec (right-handed).
-#   XY: (x, y, z) -> (x, y, z)     normal +Z
-#   XZ: (x, y, z) -> (x, -z, y)    normal -Y
-#   YZ: (x, y, z) -> (z, x, y)     normal +X
-_PLANE_NORMAL = {
-    "XY": (0.0, 0.0, 1.0),
-    "XZ": (0.0, -1.0, 0.0),
-    "YZ": (1.0, 0.0, 0.0),
-}
-_PLANE_ROTATE = {
-    "XY": None,
-    "XZ": ((1.0, 0.0, 0.0), 90.0),
-    "YZ": ((1.0, 1.0, 1.0), 120.0),
-}
-
-
-def _rotate_vec(x: float, y: float, z: float, plane: str) -> tuple[float, float, float]:
-    """Map a local-frame vector into global axes. No origin shift."""
-    if plane == "XY":
-        return (x, y, z)
-    if plane == "XZ":
-        return (x, -z, y)
-    if plane == "YZ":
-        return (z, x, y)
-    raise ValueError(f"Unknown workplane '{plane}'")
-
-
-def _to_local(
-    x: float, y: float, z: float, plane: str, origin: tuple[float, float, float],
-) -> tuple[float, float, float]:
-    """Inverse of rotate-then-translate by *origin*."""
-    x -= origin[0]
-    y -= origin[1]
-    z -= origin[2]
-    if plane == "XY":
-        return (x, y, z)
-    if plane == "XZ":
-        return (x, z, -y)
-    if plane == "YZ":
-        return (y, z, x)
-    raise ValueError(f"Unknown workplane '{plane}'")
 
 
 def _orient_shape(shape, plane: str, origin: tuple[float, float, float]):
@@ -120,19 +81,24 @@ def _local_bbox(shape, plane: str, origin: tuple[float, float, float]) -> _AxisB
     return _AxisBox(min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
 
 
-def _center_offset(dims: list[float], centered: tuple[bool, ...]) -> FreeCAD.Vector:
-    """Calculate FreeCAD.Vector offset so that a shape appears centered.
+def _center_axes(value: bool | tuple[bool, bool], parameter: str) -> tuple[bool, bool]:
+    """Normalize the local X and Y flags before any sketch or array is built."""
+    if isinstance(value, bool):
+        return value, value
+    if isinstance(value, tuple) and len(value) == 2 and all(isinstance(v, bool) for v in value):
+        return value
+    raise ValueError(f"{parameter} must be a bool or a pair of booleans (local X, local Y).")
 
-    ``dims`` is the raw (L, W, H) from ``Part.makeBox`` or the equivalent
-    dimensions that FreeCAD builds from the origin corner.
 
-    ``centered`` is a bool tuple per axis.  ``True`` means the shape should
-    appear centered on that axis, so we shift by *-dim/2*.
+def _center_offset(
+    dims: list[float], centered: bool | tuple[bool, bool, bool], *, radial: bool = False,
+) -> FreeCAD.Vector:
+    """Align each local axis by its midpoint (True) or minimum (False).
+
+    Part starts a box at the origin, but a cylinder or cone already has its
+    axis through (0, 0). All three start at local z=0.
     """
-    dx = -dims[0] / 2 if len(centered) > 0 and centered[0] else 0
-    dy = -dims[1] / 2 if len(centered) > 1 and centered[1] else 0
-    dz = -dims[2] / 2 if len(centered) > 2 and centered[2] else 0
-    return _fc_vec(dx, dy, dz)
+    return _fc_vec(*center_offset(dims, centered, radial=radial))
 
 
 # ---------------------------------------------------------------------------
@@ -203,6 +169,38 @@ class Workplane:
         """
         return _orient_shape(shape, self._plane, self._origin)
 
+    def _point_locations(self) -> list[tuple[float, float, float]]:
+        """Interpret a lone moveTo as a point until a profile edge is added."""
+        if self._profile:
+            if len(self._profile) != 1 or self._profile[0][0] != "move" or self._locations:
+                raise ValueError(
+                    "Expected one moveTo() point or one array. "
+                    "Finish a line profile with close().revolve()."
+                )
+            _, x, y = self._profile[0]
+            return [(x, y, 0.0)]
+        return self._locations or [(0.0, 0.0, 0.0)]
+
+    def _place_primitive(self, shape, primitive: str | None = None) -> Workplane:
+        """Place a single primitive in local coordinates before orienting it."""
+        if self._pending or self._locations:
+            raise ValueError(
+                "A direct primitive needs a single point. Use an array with a "
+                "sketch and extrude(), or use hole() on an existing solid."
+            )
+        if self._shapes:
+            raise ValueError(
+                "A primitive would replace the existing solid. Build it on a "
+                "new Workplane and combine with union() or cut()."
+            )
+        (x, y, _), = self._point_locations()
+        if x or y:
+            shape.translate(_fc_vec(x, y, 0))
+        out = self._copy(shapes=[self._place(shape)], keep_primitive=False)
+        out._profile = []
+        out._primitive = primitive
+        return out
+
     # -- Solid access -------------------------------------------------------
 
     def solid(self):
@@ -235,11 +233,12 @@ class Workplane:
         cloned._stamp(("circle", radius))
         return cloned
 
-    def rect(self, L: float, W: float, centered: bool = True) -> Workplane:
-        """Add a rectangle at each pending location (or the origin)."""
-        cloned = self._copy()
+    def rect(self, L: float, W: float, centered: bool | tuple[bool, bool] = True) -> Workplane:
+        """Align each local axis by its midpoint (True) or minimum (False)."""
+        _center_axes(centered, "centered")
         if L <= 0 or W <= 0:
             raise ValueError(f"rect dimensions must be positive: L={L}, W={W}")
+        cloned = self._copy()
         cloned._stamp(("rect", L, W, centered))
         return cloned
 
@@ -252,14 +251,14 @@ class Workplane:
         return cloned
 
     def _stamp(self, op: tuple) -> None:
-        """Append *op* once per location. Origin-only ops stay  unpositioned."""
-        locs = self._locations or [(0.0, 0.0, 0.0)]
-        for x, y, rot in locs:
+        """Append *op* once per location. Origin-only ops stay unpositioned."""
+        for x, y, rot in self._point_locations():
             if x or y or rot:
                 self._pending.append(op + (x, y, rot))
             else:
                 self._pending.append(op)
         self._locations = []
+        self._profile = []
 
     def polarArray(
         self,
@@ -281,6 +280,8 @@ class Workplane:
             raise ValueError(f"polarArray count must be positive, got {count}")
         if radius < 0:
             raise ValueError(f"polarArray radius must be >= 0, got {radius}")
+        if self._locations or self._profile:
+            raise ValueError("Use workplane(origin=(x, y)) before polarArray() to shift its center.")
         cloned = self._copy()
         span = math.radians(angle)
         start = math.radians(startAngle)
@@ -305,32 +306,34 @@ class Workplane:
         ySpacing: float,
         xCount: int,
         yCount: int,
-        center: bool = True,
+        center: bool | tuple[bool, bool] = True,
     ) -> Workplane:
-        """Record a rectangular grid of locations (CadQuery rarray)."""
-        if xCount < 1 or yCount < 1:
+        """Center the grid on each local axis, or start that axis at zero."""
+        center_x, center_y = _center_axes(center, "center")
+        if type(xCount) is not int or type(yCount) is not int or xCount < 1 or yCount < 1:
             raise ValueError(
-                f"rarray counts must be >= 1, got xCount={xCount}, yCount={yCount}"
+                f"rarray counts must be positive integers, got xCount={xCount}, yCount={yCount}"
             )
         if xSpacing <= 0 or ySpacing <= 0:
             raise ValueError(
                 f"rarray spacings must be positive, got "
                 f"xSpacing={xSpacing}, ySpacing={ySpacing}"
             )
+        if self._locations or self._profile:
+            raise ValueError("Use workplane(origin=(x, y)) before rarray() to shift its center.")
         cloned = self._copy()
-        pts = []
-        for i in range(xCount):
-            for j in range(yCount):
-                pts.append((i * xSpacing, j * ySpacing, 0.0))
-        if center:
-            ox = (xCount - 1) * xSpacing / 2.0
-            oy = (yCount - 1) * ySpacing / 2.0
-            pts = [(x - ox, y - oy, rot) for x, y, rot in pts]
-        cloned._locations = pts
+        ox = (xCount - 1) * xSpacing / 2.0 if center_x else 0.0
+        oy = (yCount - 1) * ySpacing / 2.0 if center_y else 0.0
+        cloned._locations = [
+            (i * xSpacing - ox, j * ySpacing - oy, 0.0)
+            for i in range(xCount) for j in range(yCount)
+        ]
         return cloned
 
     def moveTo(self, x: float, y: float) -> Workplane:
-        """Start a revolve profile at (x, y) on the XY plane."""
+        """Place the next feature at local (x, y), or start a revolve profile."""
+        if self._locations:
+            raise ValueError("Consume the array with a sketch or hole() before moveTo().")
         cloned = self._copy()
         cloned._profile.append(("move", float(x), float(y)))
         return cloned
@@ -408,7 +411,7 @@ class Workplane:
         L: float,
         W: float,
         H: float,
-        centered: tuple[bool, bool, bool] = (True, True, True),
+        centered: bool | tuple[bool, bool, bool] = (True, True, True),
     ) -> Workplane:
         """Create a box (parallelepiped)."""
         if L <= 0 or W <= 0 or H <= 0:
@@ -417,15 +420,13 @@ class Workplane:
         offset = _center_offset([L, W, H], centered)
         if offset.x != 0 or offset.y != 0 or offset.z != 0:
             shape.translate(offset)
-        result = self._copy(shapes=[self._place(shape)])
-        result._primitive = "box"
-        return result
+        return self._place_primitive(shape, "box")
 
     def cylinder(
         self,
         height: float,
         radius: float,
-        centered: tuple[bool, bool, bool] = (True, True, False),
+        centered: bool | tuple[bool, bool, bool] = (True, True, False),
     ) -> Workplane:
         """Create a cylinder.
 
@@ -438,20 +439,17 @@ class Workplane:
             )
         # FC API: Part.makeCylinder(radius, height)
         shape = Part.makeCylinder(radius, height)
-        # FC builds from Z=0 upward; CadQuery centers by default on XY, not Z
-        offset = _center_offset([2 * radius, 2 * radius, height], centered)
+        offset = _center_offset([2 * radius, 2 * radius, height], centered, radial=True)
         if offset.x != 0 or offset.y != 0 or offset.z != 0:
             shape.translate(offset)
-        result = self._copy(shapes=[self._place(shape)])
-        result._primitive = "cylinder"
-        return result
+        return self._place_primitive(shape, "cylinder")
 
     def cone(
         self,
         r1: float,
         r2: float,
         height: float,
-        centered: tuple[bool, bool, bool] = (True, True, False),
+        centered: bool | tuple[bool, bool, bool] = (True, True, False),
     ) -> Workplane:
         """Create a cone (frustum). r1=base radius, r2=top radius."""
         if height <= 0 or r1 < 0 or r2 < 0:
@@ -459,17 +457,18 @@ class Workplane:
                 f"cone dimensions invalid: r1={r1}, r2={r2}, height={height}"
             )
         shape = Part.makeCone(r1, r2, height)
-        offset = _center_offset([2 * max(r1, r2), 2 * max(r1, r2), height], centered)
+        diameter = 2 * max(r1, r2)
+        offset = _center_offset([diameter, diameter, height], centered, radial=True)
         if offset.x != 0 or offset.y != 0 or offset.z != 0:
             shape.translate(offset)
-        return self._copy(shapes=[self._place(shape)])
+        return self._place_primitive(shape)
 
     def sphere(self, radius: float) -> Workplane:
         """Create a sphere centered at the workplane origin."""
         if radius <= 0:
             raise ValueError(f"sphere radius must be positive: {radius}")
         shape = Part.makeSphere(radius)
-        return self._copy(shapes=[self._place(shape)])
+        return self._place_primitive(shape)
 
     def torus(self, major_r: float, minor_r: float) -> Workplane:
         """Create a torus (ring shape). major_r=ring radius, minor_r=tube radius."""
@@ -478,7 +477,7 @@ class Workplane:
                 f"torus radii must be positive: major_r={major_r}, minor_r={minor_r}"
             )
         shape = Part.makeTorus(major_r, minor_r)
-        return self._copy(shapes=[self._place(shape)])
+        return self._place_primitive(shape)
 
     # -- Boolean operations (chainable, return new Workplane) ----------------
 
@@ -570,6 +569,31 @@ class Workplane:
 
     # -- Holes, shell, edge dress, revolve (S8) -----------------------------
 
+    def cutThruAll(self, *args, **kwargs) -> Workplane:
+        """Cut the pending circular profiles through the current solid."""
+        if args or kwargs:
+            raise TypeError("cutThruAll() takes no arguments. For blind cuts use hole(diameter, depth).")
+        if not self._shapes:
+            raise ValueError("cutThruAll() requires an existing solid before circle().")
+        if (not self._pending or self._profile or self._locations
+                or any(op[0] != "circle" for op in self._pending)):
+            raise ValueError(
+                "cutThruAll() supports circle(radius) or an array of circles on "
+                "a solid. For other profiles build a cutter and use cut(other)."
+            )
+        holes = []
+        centers = set()
+        for op in self._pending:
+            x, y = _circle_xy(op)
+            if (x, y) in centers:
+                raise ValueError(
+                    "cutThruAll() needs distinct hole centers. For an annular "
+                    "cut build a tube with extrude() and use cut(other)."
+                )
+            centers.add((x, y))
+            holes.append((x, y, op[1]))
+        return self._cut_holes(holes, None, None, None)
+
     def hole(self, diameter: float, depth: float | None = None) -> Workplane:
         """Drill a round hole at each pending location (or the origin).
 
@@ -608,10 +632,18 @@ class Workplane:
         return self._drill(diameter / 2.0, depth, cboreDiameter / 2.0, cboreDepth)
 
     def _drill(self, radius, depth, cbore_radius, cbore_depth) -> Workplane:
+        if self._pending:
+            raise ValueError(
+                "hole() and cboreHole() take point locations. For a pending "
+                "circle(radius) use cutThruAll()."
+            )
+        holes = [(x, y, radius) for x, y, _ in self._point_locations()]
+        return self._cut_holes(holes, depth, cbore_radius, cbore_depth)
+
+    def _cut_holes(self, holes, depth, cbore_radius, cbore_depth) -> Workplane:
         host = self.solid()
-        locs = list(self._locations) or [(0.0, 0.0, 0.0)]
         result = host
-        for x, y, _rot in locs:
+        for x, y, radius in holes:
             before = result.Volume
             cutter = _make_drill(
                 host, radius, depth, x, y, self._plane, self._origin,
@@ -628,6 +660,8 @@ class Workplane:
                 _require_material_removed(result, before, x, y, "counterbore")
         out = self._copy(shapes=[result], keep_primitive=False)
         out._locations = []
+        out._profile = []
+        out._pending = []
         return out
 
     def shell(self, thickness: float, open: str | None = None) -> Workplane:
@@ -671,11 +705,17 @@ class Workplane:
         targets = _select_edges(shape, edges, _PLANE_NORMAL[self._plane])
         if not targets:
             raise ValueError(f"No edges matched selector {edges!r}.")
+        if edges == "vertical" and all(_is_seam_edge(shape, edge) for edge in targets):
+            raise ValueError(
+                f"{kind}: all vertical edges are surface seams, with no sharp "
+                "corner to dress. Select actual rim edges by index or use "
+                "edges='horizontal' for all rims. Changing the size cannot fix a seam."
+            )
         applied = 0
         skipped = 0
-        mids = [_edge_midpoint(edge) for edge in targets]
-        for mid in mids:
-            edge = _closest_edge(shape, mid)
+        positions = [(_edge_midpoint(edge), _edge_span(edge)) for edge in targets]
+        for mid, span in positions:
+            edge = _closest_edge(shape, mid, span)
             if edge is None:
                 skipped += 1
                 continue
@@ -711,9 +751,11 @@ class Workplane:
         """
         if not angleDegrees:
             raise ValueError("revolve angle must be non-zero")
-        if self._pending and not _profile_has_edges(self._profile):
+        if self._locations:
+            raise ValueError("revolve() needs a closed profile or a positioned circle().")
+        if self._pending and not self._profile:
             return self._revolve_circle(angleDegrees, axisStart, axisEnd, axis)
-        if self._pending and _profile_has_edges(self._profile):
+        if self._pending and self._profile:
             raise ValueError(
                 "revolve() cannot mix circle() and a line profile. "
                 "Use one or the other."
@@ -738,8 +780,7 @@ class Workplane:
             )
         op = self._pending[0]
         radius = float(op[1])
-        cx = float(op[3]) if len(op) > 3 else 0.0
-        cy = float(op[4]) if len(op) > 4 else 0.0
+        cx, cy = _circle_xy(op)
         edge = Part.makeCircle(radius, _fc_vec(cx, cy, 0.0), _fc_vec(0.0, 0.0, 1.0))
         wire = Part.Wire([edge])
         return self._revolve_wire(wire, angleDegrees, axisStart, axisEnd, axis)
@@ -835,7 +876,9 @@ def _extrude_pending_op(op: tuple, height: float, both: bool):
         if L <= 0 or W <= 0:
             raise ValueError(f"rect dimensions must be positive: L={L}, W={W}")
         shape = Part.makeBox(L, W, total_h)
-        dx, dy = (-L / 2, -W / 2) if centered else (0.0, 0.0)
+        center_x, center_y = _center_axes(centered, "centered")
+        dx = -L / 2 if center_x else 0.0
+        dy = -W / 2 if center_y else 0.0
         shape.translate(_fc_vec(dx, dy, 0))
         if rot:
             shape.rotate(_fc_vec(0, 0, 0), _fc_vec(0, 0, 1), rot)
@@ -1064,6 +1107,13 @@ def _edge_span(edge):
     )
 
 
+def _is_seam_edge(shape, edge) -> bool:
+    """Use the kernel's topology to distinguish a periodic seam from a corner."""
+    if not hasattr(edge, "isSeam") or not hasattr(shape, "ancestorsOfType"):
+        return False
+    return any(edge.isSeam(face) for face in shape.ancestorsOfType(edge, Part.Face))
+
+
 def _edge_class(edge, normal=(0.0, 0.0, 1.0)) -> str:
     """'vertical' is parallel to the plane normal; on XY that is global Z."""
     dx, dy, dz = _edge_span(edge)
@@ -1116,15 +1166,22 @@ def _select_edges(shape, selector, normal=(0.0, 0.0, 1.0)):
     )
 
 
-def _closest_edge(shape, mid):
+def _closest_edge(shape, mid, span):
+    """Break coincident-center ties by edge size, e.g. two concentric rims."""
     best = None
-    best_d = None
+    best_key = None
     for edge in getattr(shape, "Edges", []) or []:
         ex, ey, ez = _edge_midpoint(edge)
         dist = (ex - mid[0]) ** 2 + (ey - mid[1]) ** 2 + (ez - mid[2]) ** 2
-        if best_d is None or dist < best_d:
+        # Only compare spans within 1e-7 mm of the original center. A nearby
+        # edge of similar size must never outrank a closer, displaced edge.
+        if dist <= 1e-7 ** 2:
+            key = (0.0, sum((a - b) ** 2 for a, b in zip(_edge_span(edge), span)))
+        else:
+            key = (dist, 0.0)
+        if best_key is None or key < best_key:
             best = edge
-            best_d = dist
+            best_key = key
     return best
 
 
@@ -1141,11 +1198,6 @@ def _xyz(value):
     if len(coords) not in (2, 3):
         raise ValueError("workplane origin must be a 2-tuple or a 3-tuple")
     return coords
-
-
-def _profile_has_edges(profile) -> bool:
-    """True when the line profile has a segment, not only moveTo points."""
-    return any(op[0] in ("line", "arc") for op in profile)
 
 
 def _profile_wire(profile, origin):

@@ -4,6 +4,7 @@ This module has NO FreeCAD imports and is fully testable in isolation.
 """
 from __future__ import annotations
 
+import ast
 import re
 
 _BOOL_OPS = r'(?:cut|fuse|common)'
@@ -12,13 +13,84 @@ _BOOL_OPS = r'(?:cut|fuse|common)'
 _CQ_METHODS = ("box", "cylinder", "cone", "sphere", "torus", "extrude", "cut",
                "union", "intersect", "translate", "rotate", "mirror", "circle",
                "rect", "polygon", "workplane", "solid", "val", "polarArray",
-               "rarray", "hole", "cboreHole", "shell", "fillet", "chamfer",
+               "rarray", "hole", "cboreHole", "cutThruAll", "shell", "fillet", "chamfer",
                "revolve", "moveTo", "lineTo", "threePointArc", "close")
 _PART_MAKES = ("makeBox", "makeCylinder", "makeCone", "makeSphere", "makeTorus")
 
-# Matches a standalone 'import cadquery' / 'import cadquery as alias' line
-_CADQ_IMPORT_RE = re.compile(r"^[ \t]*import cadquery(\s+as\s+\w+)?[ \t]*$",
-                             re.MULTILINE)
+_CQ_BINDINGS = {
+    "Workplane": "cq.Workplane",
+    "Vector": "cq.Vector",
+    "check_geometry": "check_geometry",
+    "cq_show": "cq_show",
+}
+_CQ_IMPORT_NOTE = (
+    "CadAgent uses its built-in cq subset (Workplane and Vector). "
+    "check_geometry and cq_show are standalone CadAgent helpers."
+)
+
+
+def _cadquery_module(name: str) -> bool:
+    return name == "cadquery" or name.startswith("cadquery.")
+
+
+def cadquery_import_guard(importer):
+    """Block dynamic CadQuery imports without widening the supplied import policy."""
+    def guarded(name, *args, **kwargs):
+        if isinstance(name, str) and _cadquery_module(name):
+            raise ImportError(f"Dynamic import of {name!r} is unsupported. {_CQ_IMPORT_NOTE}")
+        return importer(name, *args, **kwargs)
+
+    return guarded
+
+
+def bind_cadquery_imports(code: str) -> tuple[str, str]:
+    """Bind supported imports in place to names already in the execution namespace.
+
+    Use the AST's UTF-8 byte offsets to preserve unrelated source, including
+    parameter definitions, comments, string literals and block indentation.
+    The caller validates Python syntax first.
+    """
+    if "import" not in code:
+        return code, ""
+    source = code.encode("utf-8")
+    offsets = [0]
+    for line in source.splitlines(keepends=True):
+        offsets.append(offsets[-1] + len(line))
+    edits = []
+    for node in ast.walk(ast.parse(code)):
+        statements = []
+        if isinstance(node, ast.Import) and any(_cadquery_module(a.name) for a in node.names):
+            for alias in node.names:
+                if alias.name == "cadquery":
+                    name = alias.asname or alias.name
+                    if name != "cq":
+                        statements.append(f"{name} = cq")
+                elif _cadquery_module(alias.name):
+                    raise ValueError(f"Unsupported submodule {alias.name!r}. {_CQ_IMPORT_NOTE}")
+                else:
+                    statements.append("import " + ast.unparse(alias))
+        elif isinstance(node, ast.ImportFrom) and _cadquery_module(node.module or ""):
+            if node.level or node.module != "cadquery":
+                raise ValueError(f"Unsupported import from {node.module!r}. {_CQ_IMPORT_NOTE}")
+            for alias in node.names:
+                if alias.name not in _CQ_BINDINGS:
+                    raise ValueError(f"Unsupported CadQuery import {alias.name!r}. {_CQ_IMPORT_NOTE}")
+                name = alias.asname or alias.name
+                binding = _CQ_BINDINGS[alias.name]
+                if name != binding:
+                    statements.append(f"{name} = {binding}")
+        else:
+            continue
+        # A redundant import can be the only statement in a function or try.
+        replacement = "; ".join(statements) or "pass"
+        edits.append((offsets[node.lineno - 1] + node.col_offset,
+                      offsets[node.end_lineno - 1] + node.end_col_offset,
+                      replacement.encode("utf-8")))
+    if not edits:
+        return code, ""
+    for start, end, replacement in sorted(edits, reverse=True):
+        source = source[:start] + replacement + source[end:]
+    return source.decode("utf-8"), _CQ_IMPORT_NOTE
 
 
 def unsupported_cq_call(code: str) -> str | None:
@@ -37,10 +109,6 @@ def unsupported_cq_call(code: str) -> str | None:
             "faces",
             "Hollow a plain cylinder with .shell(thickness, open='top'), "
             "or subtract a cutter with .cut(other).",
-        ),
-        (
-            "cutThruAll",
-            "Use .hole(diameter) or .cut(other).",
         ),
         (
             "sweep",
@@ -125,17 +193,12 @@ def pre_validate_code(code: str) -> tuple[bool, str]:
 
 
 def _fix_cadquery_import(code: str) -> str | None:
-    """Remove 'import cadquery' lines and rebind any alias to the injected cq.
-
-    Returns the fixed code, or None when there is no import line to remove.
-    """
-    filtered = _CADQ_IMPORT_RE.sub("", code)
-    alias = re.search(r"import cadquery\s+as\s+(\w+)", code)
-    if alias:
-        filtered = f"{alias.group(1)} = cq\n" + filtered
-    if filtered == code:
+    """Use the same bindings when recovering older, unnormalized code."""
+    try:
+        fixed, note = bind_cadquery_imports(code)
+    except (SyntaxError, ValueError):
         return None
-    return filtered
+    return _gated(fixed, code) if note else None
 
 
 def _gated(fixed_code: str | None, code: str) -> str | None:
@@ -166,8 +229,8 @@ def error_hint(error: Exception, code: str) -> tuple[str, str | None]:
         if "cadquery" in e_str.lower():
             fixed_code = _fix_cadquery_import(code)
             hints.append(
-                "Hint: Do NOT 'import cadquery' — CadQuery is not installed. "
-                "The 'cq' module is pre-injected: use cq.Workplane('XY') directly."
+                "Hint: Do NOT 'import cadquery' dynamically. Use cq.Workplane('XY') directly. "
+                + _CQ_IMPORT_NOTE
             )
         else:
             hints.append(
@@ -177,13 +240,11 @@ def error_hint(error: Exception, code: str) -> tuple[str, str | None]:
         return "\n".join(hints), fixed_code
 
     if e_type == "NameError":
-        # Code still contains an 'import cadquery' line (the failing line ran
-        # before it). Remove the line and rebind any alias (S5-A6).
-        if _CADQ_IMPORT_RE.search(code):
-            fixed_code = _fix_cadquery_import(code)
+        fixed_code = _fix_cadquery_import(code)
+        if fixed_code is not None:
             hints.append(
-                "Hint: Do NOT 'import cadquery' — CadQuery is not installed. "
-                "The 'cq' module is pre-injected: use cq.Workplane('XY') directly."
+                "Hint: Replace 'import cadquery' with the pre-injected cq. "
+                + _CQ_IMPORT_NOTE
             )
 
         # Bare Part constructor (makeBox(...) without the Part. prefix)
@@ -255,6 +316,8 @@ def error_hint(error: Exception, code: str) -> tuple[str, str | None]:
             )
 
     elif e_type == "AttributeError":
+        if "module 'cq' has no attribute" in e_str:
+            return f"Hint: {e_str}. {_CQ_IMPORT_NOTE}", None
         # CQ mode: cylinder() parameter order confusion
         if "cylinder" in e_str and ("positional" in e_str.lower() or "argument" in e_str.lower()):
             hints.append(
@@ -358,7 +421,7 @@ def error_hint(error: Exception, code: str) -> tuple[str, str | None]:
                         ".cone(r1, r2, H): r1 is the base radius, r2 the top "
                         "radius, H the height."
                     )
-                elif attr in ("faces", "cutThruAll"):
+                elif attr == "faces":
                     hints.append(
                         "Hint: There is no "
                         f".{attr}(). Use .shell(thickness, open='top'), "

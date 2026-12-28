@@ -5,7 +5,7 @@ from core.geometry_analyzer import (
     ShapeInfo, SolidInfo, FaceInfo,
     infer_shape_type, detect_planar_faces, describe_shape,
     detect_conical_faces, detect_spherical_faces,
-    detect_helical_faces, detect_hole_patterns,
+    detect_helical_faces, detect_hole_patterns, extract_holes, describe_shape_concise,
     detect_symmetry, detect_wall_thickness,
     detect_topology_issues,
 )
@@ -81,16 +81,14 @@ def _sphere_shape():
     )
 
 
+def _bore(x, y, radius, lo=0, hi=10, ends=("open", "open")):
+    return FaceInfo("Cylinder", radius=radius, center=(x, y, (lo + hi) / 2),
+                    axis=(0, 0, 1), cylinder_side="inner", axial_range=(lo, hi), ends=ends)
+
+
 def _bolt_hole_pattern_shape():
     faces = [
-        FaceInfo(geom_type="Cylinder", area=100.0, radius=3.0,
-                 center=(20, 0, 0), axis=(0, 0, 1)),
-        FaceInfo(geom_type="Cylinder", area=100.0, radius=3.0,
-                 center=(0, 20, 0), axis=(0, 0, 1)),
-        FaceInfo(geom_type="Cylinder", area=100.0, radius=3.0,
-                 center=(-20, 0, 0), axis=(0, 0, 1)),
-        FaceInfo(geom_type="Cylinder", area=100.0, radius=3.0,
-                 center=(0, -20, 0), axis=(0, 0, 1)),
+        _bore(20, 0, 3), _bore(0, 20, 3), _bore(-20, 0, 3), _bore(0, -20, 3),
         FaceInfo(geom_type="Plane", area=100.0, normal=(0, 0, 1),
                  center=(0, 0, 0)),
     ]
@@ -275,6 +273,15 @@ def test_hole_pattern_circular():
     assert len(result) == 1
     assert "Circular" in result[0]
     assert "4 holes" in result[0]
+    assert "pitch=90.000deg" in result[0]
+
+
+def test_equal_radius_is_not_proof_of_even_spacing():
+    info = ShapeInfo(solids=[SolidInfo(faces=[
+        _bore(x, y, 1) for x, y in [(10, 0), (6, 8), (-10, 0), (-6, -8)]
+    ])])
+    text = describe_shape_concise(info)
+    assert "PCD=20.000" in text and "uneven angular spacing" in text
 
 
 def test_hole_pattern_none():
@@ -288,14 +295,7 @@ def test_hole_pattern_single_cylinder():
 
 
 def test_hole_pattern_linear():
-    faces = [
-        FaceInfo(geom_type="Cylinder", area=50.0, radius=2.0,
-                 center=(0, 0, 0), axis=(0, 0, 1)),
-        FaceInfo(geom_type="Cylinder", area=50.0, radius=2.0,
-                 center=(10, 0, 0), axis=(0, 0, 1)),
-        FaceInfo(geom_type="Cylinder", area=50.0, radius=2.0,
-                 center=(20, 0, 0), axis=(0, 0, 1)),
-    ]
+    faces = [_bore(x, 0, 2) for x in (0, 10, 20)]
     info = ShapeInfo(
         center_of_mass=(10, 0, 0),
         solids=[SolidInfo(faces=faces)],
@@ -303,6 +303,57 @@ def test_hole_pattern_linear():
     result = detect_hole_patterns(info)
     assert len(result) == 1
     assert "Linear" in result[0]
+
+
+def test_bores_distinguish_outside_center_and_bolt_circle():
+    info = _bolt_hole_pattern_shape()
+    info.solids[0].faces.extend([
+        FaceInfo("Cylinder", radius=25, center=(0, 0, 5), axis=(0, 0, 1), cylinder_side="outer"),
+        _bore(0, 0, 8),
+    ])
+    holes = extract_holes(info)
+    assert sorted(h.radius for h in holes) == [3, 3, 3, 3, 8]
+    assert all(h.through is True and h.depth == 10 for h in holes)
+    for render in (describe_shape, describe_shape_concise):
+        text = render(info)
+        assert "4 holes, Ø6." in text and "PCD=40." in text and "(-20,0,5)" in text
+        assert "1 hole, Ø16." in text and "Likely cylinder" not in text
+    assert "Outer cylindrical surfaces: Ø50." in describe_shape_concise(info)
+
+
+def test_bores_merge_steps_but_not_opposing_blind_cuts():
+    info = ShapeInfo(solids=[SolidInfo(faces=[
+        _bore(0, 0, 5, 6, 10, ("unknown", "open")),
+        _bore(0, 0, 3, 0, 6, ("open", "unknown")),
+        _bore(12, 0, 2, 0, 3, ("open", "closed")),
+        _bore(12, 0, 2, 7, 10, ("closed", "open")),
+        _bore(-10, 0, 1, 2, 8, ("closed", "closed")),
+    ])])
+    stepped, *blind = extract_holes(info)
+    assert stepped.radius == 3 and stepped.through is True
+    assert stepped.steps == ((3, 6), (5, 4)) and stepped.center == (0, 0, 5)
+    assert len(blind) == 2 and all(h.through is False and h.depth == 3 for h in blind)
+    assert "steps (low to high" in describe_shape_concise(info)
+
+
+def test_bores_need_evidence_and_do_not_merge_across_solids():
+    info = ShapeInfo(solids=[
+        SolidInfo(faces=[_bore(0, 0, 3, 0, 5, ("open", "unknown"))]),
+        SolidInfo(faces=[_bore(0, 0, 3, 5, 10, ("unknown", "open"))]),
+    ])
+    assert [h.through for h in extract_holes(info)] == [None, None]
+    assert "through status unknown" in describe_shape_concise(info)
+    for f in info.solids[0].faces + info.solids[1].faces:
+        f.cylinder_side = None
+    assert not extract_holes(info)
+    assert not detect_hole_patterns(info)
+
+
+def test_many_holes_have_bounded_summary_but_complete_measurements():
+    info = ShapeInfo(solids=[SolidInfo(faces=[_bore(x * 10, 0, 2) for x in range(200)])])
+    text = describe_shape_concise(info)
+    assert len(extract_holes(info)) == 200
+    assert "200 holes" in text and "... +192" in text and len(text) < 500
 
 
 # ---- detect_symmetry ----

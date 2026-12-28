@@ -5,6 +5,8 @@ from PySide6 import QtCore
 from PySide6.QtGui import QTextCursor
 
 from ui.chat_renderer import esc, markdown_to_html
+from ui.report_state import summarize_report
+from ui.strings import t
 
 
 class _PanelStreamMixin:
@@ -18,7 +20,7 @@ class _PanelStreamMixin:
         self._insert_html(
             f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
             f'<td style="background-color:{c.user_bubble_bg}; padding:8px 12px;">'
-            f'<b style="color:{c.user_bubble_text};">You:</b> {esc(text)}'
+            f'<b style="color:{c.user_bubble_text};">{t("panel_user")}</b>&nbsp;&nbsp;{esc(text)}'
             f'</td></tr></table>'
         )
         self._scroll_bottom()
@@ -30,29 +32,29 @@ class _PanelStreamMixin:
             f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
             f'<td style="background-color:{c.agent_bubble_bg}; padding:8px 12px; '
             f'border-left:3px solid {c.agent_bubble_border};">'
-            f'<b style="color:{c.agent_bubble_text};">Agent:</b><br>'
+            f'<b style="color:{c.agent_bubble_text};">CadAgent</b><br>'
             f'{html}'
             f'</td></tr></table>'
         )
         self._scroll_bottom()
 
     def _append_tool_msg(self, iteration, name, desc, _full_result, is_error):
+        info = self._record_tool(name, _full_result, is_error, desc)
+        status = info["status"]
+        if not self._restoring and status not in ("failed", "unknown", "observed"):
+            return
         c = self._get_colors()
-        icon = (
-            f'<span style="color:{c.tool_icon_error};">&#10007;</span>'
-            if is_error
-            else f'<span style="color:{c.tool_icon_success};">&#10003;</span>'
-        )
-        label = f"[{iteration}] {name}"
-        if desc:
-            label += f" — {desc}"
+        color = c.status_error if status == "failed" else c.status_idle
+        status_key = {"failed": "panel_bad", "unknown": "panel_unknown", "observed": "panel_observed",
+                      "checked": "panel_checked"}.get(status, "panel_done")
+        text = " · ".join((info["label"], t(status_key)))
+        if status in ("failed", "unknown", "observed") and info["detail"]:
+            text += "　" + info["detail"]
+        self._insert_html(f'<div style="font-size:12px;color:{color};">{esc(text)}</div>')
 
-        self._insert_html(
-            f'<div style="margin:2px 0 2px 20px;font-size:12px;color:{c.tool_text};">'
-            f'{icon} {esc(label)}'
-            f'</div>'
-        )
-        self._scroll_bottom()
+    def _append_design_report(self, report: dict):
+        if summarize_report(report)["state"] != "empty":
+            self._publish_report(report)
 
     def _append_system_msg(self, text):
         c = self._get_colors()
@@ -64,12 +66,19 @@ class _PanelStreamMixin:
 
     def _insert_html(self, html):
         """Insert HTML at the end of the document with compact block margins."""
+        follow = self._near_bottom()
         doc = self.chat_display.document()
         cursor = QTextCursor(doc)
         cursor.movePosition(QTextCursor.MoveOperation.End)
         start = cursor.position()
+        # Qt merges adjacent standalone HTML fragments into the same last
+        # paragraph. A table already supplies its own block boundaries.
+        if not cursor.atBlockStart() and not html.lstrip().startswith("<table"):
+            from PySide6.QtGui import QTextBlockFormat, QTextCharFormat
+            cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
         cursor.insertHtml(f'<div style="margin:0; padding:0;">{html}</div>')
         self._compact_blocks_from(start)
+        self._scroll_bottom(follow)
 
     def _compact_blocks_from(self, start_pos):
         """Set block top/bottom margins to 0 from start_pos to document end."""
@@ -88,14 +97,18 @@ class _PanelStreamMixin:
                 break
         cur.endEditBlock()
 
-    def _scroll_bottom(self):
+    def _near_bottom(self):
         sb = self.chat_display.verticalScrollBar()
-        # Respect the user scrolling up while output streams (S3-D15):
-        # auto-scroll pauses when >50px from the bottom and resumes as
-        # soon as they scroll back down.
-        if sb.maximum() - sb.value() > 50:
-            return
-        sb.setValue(sb.maximum())
+        return sb.maximum() - sb.value() <= 50
+
+    def _scroll_bottom(self, follow=None):
+        # Sample before the edit. An incoming report may itself be far
+        # taller than the threshold for a deliberate upward scroll.
+        if follow is None:
+            follow = self._near_bottom()
+        if follow:
+            sb = self.chat_display.verticalScrollBar()
+            sb.setValue(sb.maximum())
 
     # ---- Streaming display helpers ----
 
@@ -135,6 +148,7 @@ class _PanelStreamMixin:
         """
         if not self._streaming_text:
             return
+        follow = self._near_bottom()
         doc = self.chat_display.document()
         max_pos = doc.characterCount() - 1
         start = min(self._stream_replace_start, max(0, max_pos))
@@ -150,7 +164,7 @@ class _PanelStreamMixin:
             f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
             f'<td style="background-color:{c.agent_bubble_bg}; padding:8px 12px; '
             f'border-left:3px solid {c.agent_bubble_border};">'
-            f'<b style="color:{c.agent_bubble_text};">Agent:</b><br>'
+            f'<b style="color:{c.agent_bubble_text};">CadAgent</b><br>'
             f'{html}'
             f'</td></tr></table>'
         )
@@ -161,7 +175,7 @@ class _PanelStreamMixin:
         cursor.insertHtml(bubble)
         self._stream_replace_end = cursor.position()
         self._compact_blocks_from(start)
-        self._scroll_bottom()
+        self._scroll_bottom(follow)
 
     def _finalize_streaming_bubble(self):
         """Final re-render of the streaming bubble after stream ends."""

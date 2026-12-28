@@ -106,7 +106,7 @@ def test_summarize_tool_calls():
         {"role": "tool", "content": "ok"},
     ]
     result = summarize_old_messages(msgs)
-    assert "tool calls" in result
+    assert "recorded 1 tool result" in result
 
 
 def test_summarize_truncates_long_content():
@@ -320,7 +320,7 @@ class TestStructuredCheckpoint:
         assert "GOAL (last user request)" in result
         assert "Create a flange" in result
         assert "CONSTRAINTS" in result and "200mm" in result
-        assert "PROGRESS" in result and "2 tool calls" in result
+        assert "PROGRESS" in result and "recorded 1 tool result" in result
         assert "PASSED" in result
         assert "DECISIONS" in result and "Flange body created" in result
         assert "NEXT STEPS" in result and "CAD QUALITY GATE" in result

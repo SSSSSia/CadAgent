@@ -22,13 +22,26 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from agent.react_parser import parse_react_tool_calls
-from agent.tool_defs import TOOL_DEFINITIONS
-from agent.prompts import AGENT_SYSTEM_PROMPT, REACT_SYSTEM_PROMPT
+from agent.completion import VerificationProgress, completion_coverage, review_gaps
+from agent.request_context import (
+    compact_tool_results, output_only, requested_capability, requested_outputs, update_outputs, wire_tools,
+)
+from agent.request_scope import inspection_request, read_only, requests_edit, unrequested_finish, view_only
+from agent.tool_defs import GEOMETRY_EDIT_TOOLS, TOOL_DEFINITIONS
+from agent.verification import GeometryResult, comparison_fields, measure_design
+from agent.design_review import DesignReview, needs_review
+from agent.feature_drafts import DraftStore
+from agent.design_state import capture_design, same_output
+from agent.semantic_edit import resolve_protected_edit
+from core.design_requirements import classify_revision
+from core.edit_scope import split_bounds
+from agent.prompts import system_prompt
 from agent.references import (
     REF_FIRST_ITERATION, REF_QUALITY_FAILURE, REF_REPAIR_LOOP,
     REF_ITERATION_URGENCY, REF_QUALITY_PASSED_WARN, QUALITY_FIX_MAP,
 )
-from core.token_budget import trim_messages, token_summary
+from core.context_history import compact_history
+from core.token_budget import TurnBudget
 import core.config as _config
 from core.logger import log_info
 
@@ -56,6 +69,8 @@ class CallLlmAction(LoopActionBase):
     token_used: int = 0
     token_budget: int = 0
     token_trimmed: bool = False
+    history_compacted: bool = False
+    extracting: bool = False
 
 
 @dataclass
@@ -69,6 +84,7 @@ class FinishAction(LoopActionBase):
     summary: str = ""
     from_stream: bool = False
     iterations: int = 0
+    verified_count: int = 0
 
 
 _ACTION_FOR_KIND = {
@@ -105,6 +121,11 @@ def _error_signature(result: str) -> str:
     Strips the result prefix, keeps the first line, and blanks the digits —
     FreeCAD tracebacks differ in line numbers every time (S11-R4).
     """
+    diagnostic = getattr(result, "diagnostic", None)
+    if diagnostic:
+        # Keep node IDs and array indices. These digits identify different
+        # repairs, unlike volatile line numbers in Python tracebacks.
+        return json.dumps(diagnostic, sort_keys=True)
     text = result or ""
     for prefix in ("ERROR: ", "FAIL: ", "ERROR:", "FAIL:"):
         if text.startswith(prefix):
@@ -121,22 +142,56 @@ class AgentLoop:
     No Qt or FreeCAD dependencies.
     """
 
-    def __init__(self, controller, context: str, last_mode: str = "auto"):
+    def __init__(self, controller, context: str, last_mode: str = "auto", *,
+                 measure=measure_design, capture=None, available_tools=None):
         self._controller = controller
+        known = {t["function"]["name"] for t in TOOL_DEFINITIONS}
+        self._available_tools = None if available_tools is None else known.intersection(available_tools)
         self._context = context
         self._mode: str = last_mode or "auto"
         self._iteration: int = 0
+        self.budget = TurnBudget()
+        self._turn_start = 1
         self._stopped: bool = False
         self._start_time: float = time.time()
         self._recent_errors: list[str] = []
+        # Historical name. Both geometry tools now satisfy the edit prerequisite.
         self._execute_code_called: bool = False
         self._last_quality_passed: bool | None = None
         self._last_quality_summary: str = ""
+        self._last_quality_issue: str = ""
         self._quality_gate_blocks: int = 0  # escape hatch counter
         # Steering queue (Pi-style, decision point 7): user input received
         # while a turn is running, injected as user messages at the next
         # LLM call boundary.
         self._steering: list[str] = []
+        self._request = ""
+        self._view_only = False
+        self._read_only = False
+        self._view_ok = False
+        self._vision_unavailable = False
+        self._pending_verification: set[str] | None = None
+        self._mismatches = []
+        self._comparison_error = ""
+        self._verified = None
+        self._observed_geometry = False
+        self._measure = measure
+        self._capture = capture or (capture_design if measure is measure_design else None)
+        self._inspection = False
+        self._inspection_target = ""
+        self.review = None
+        self.drafts = DraftStore()
+        self._checks = VerificationProgress()
+        self.local_edit = False
+        self._last_incomplete = None
+        self._unchanged_edits = 0
+        self._clean_edit_target = ""
+        self._outstanding = {}
+        self._bounded = False
+        self._scope_invalid = False
+        self._repair_tool = ""
+        self._completed_outputs: set[str] = set()
+        self._output_retry = False
 
     @property
     def iteration(self) -> int:
@@ -157,6 +212,55 @@ class AgentLoop:
     def request_stop(self) -> None:
         self._stopped = True
 
+    def update_document_context(self, context: str) -> None:
+        """Replace the turn-start snapshot before the next model request."""
+        self._context = context
+
+    @property
+    def verification_notice(self):
+        """UI message key and arguments based only on this turn's tool evidence."""
+        if self._pending_verification is not None:
+            return "verification_incomplete", {}
+        if self.review and self.review.report:
+            return None  # the detailed table supersedes the single-call notice
+        if self._verified:
+            return "verification_checked", self._verified
+        if self._observed_geometry:
+            return "verification_unchecked", {}
+        return None
+
+    def tool_restriction(self, name: str, args: str) -> str:
+        """Apply the request scope even if a provider ignores its tool list."""
+        if self._available_tools is not None and name not in self._available_tools:
+            return "ERROR: This host does not provide that tool. Use only the available tools."
+        if self._view_only and name != "set_view":
+            return "ERROR: Camera-only request. Use set_view. No geometry was changed."
+        if self._read_only and (name in GEOMETRY_EDIT_TOOLS or name == "undo_last"):
+            return "ERROR: Read-only request. Use the document measurements. No geometry was changed."
+        if self._steering:
+            return "ERROR: Request revised. Wait for the latest instructions before executing more tools."
+        if self._output_retry and name not in self._missing_outputs():
+            return "ERROR: Only the outstanding output actions are available. Keep the current geometry."
+        if self._bounded:
+            if name in ("execute_code", "undo_last"):
+                return "ERROR: Local edits can only change existing parameters."
+            if name == "apply_features" and self._execute_code_called and self._last_quality_passed:
+                return "ERROR: Local edit already committed. Verify or report the result."
+        if self.review and self.review.guarded and name == "undo_last":
+            return "ERROR: Protected revision. Retry from the accepted geometry without undoing it."
+        if self._vision_unavailable and name in ("capture_view", "analyze_image"):
+            return "ERROR: Vision unavailable for this turn. Use the measured geometry."
+        if not requested_capability(name, self._request):
+            return "ERROR: Tool not requested. Stay within the current request."
+        if name == "execute_code":
+            op = unrequested_finish(self._request, self._code_from_tool_args(args))
+            if op:
+                return (
+                    f"ERROR: Unrequested {op} blocked before execution. Geometry unchanged. "
+                    "Keep the last valid geometry if complete. For display use set_view."
+                )
+        return ""
+
     def queue_steering(self, text: str) -> bool:
         """Queue user input for injection at the next LLM call boundary.
 
@@ -171,7 +275,63 @@ class AgentLoop:
     def _drain_steering(self) -> None:
         """Inject queued steering messages as user messages (in order)."""
         while self._steering:
-            self._controller.session.add_user_message(self._steering.pop(0))
+            self.drafts.clear()
+            self._checks.reset()
+            self._last_incomplete = None
+            self._unchanged_edits = 0
+            self._repair_tool = ""
+            self._completed_outputs.clear()
+            self._output_retry = False
+            self._clean_edit_target = ""
+            text = self._steering.pop(0)
+            self._request += "\n" + text
+            try:
+                _, regions = split_bounds(text)
+            except ValueError:
+                self._scope_invalid = True
+                regions = None
+            if self._bounded or regions or self._scope_invalid:
+                # Never silently drop or replace an in-flight user's boundary.
+                self._scope_invalid = True
+                self._controller.session.add_user_message(text)
+                continue
+            inspect = inspection_request(text)
+            if inspect or view_only(text) or read_only(text):
+                self.review = None
+                if inspect and re.search(r"\d", text):
+                    self.review = self._new_review(text, inspection=True)
+            elif needs_review(text) or requests_edit(text):
+                if self.review and not self.review.inspection:
+                    self.review.steer(text)
+                else:
+                    self.review = self._new_review(text)
+                self._execute_code_called = False
+                self._last_quality_passed = None
+            if needs_review(text) or requests_edit(text) or read_only(text) or view_only(text) or inspect:
+                self._inspection = inspect
+                self._inspection_target = ""
+                self._pending_verification = self._verified = None
+                self._mismatches.clear()
+                self._comparison_error = ""
+                self._quality_gate_blocks = 0
+                self._view_only = view_only(text)
+                self._view_ok = False
+                self._read_only = read_only(text) or self._view_only or inspect
+            self._controller.session.add_user_message(text)
+
+    def _new_review(self, text, inspection=False):
+        return DesignReview(text, self._measure, capture=self._capture,
+                            previous=self._controller.session.design_state, inspection=inspection)
+
+    def _gaps(self):
+        gaps = review_gaps(self.review, self._request)
+        pending = self._missing_outputs()
+        if pending:
+            gaps["reasons"].append("pending_output")
+            gaps["outputs"] = sorted(pending)
+        if self._pending_verification is not None:
+            gaps["reasons"].append("comparison_pending")
+        return gaps
 
     def _finish_action(self, **fields) -> LoopAction:
         """Build a FINISH action, first draining queued steering.
@@ -182,16 +342,68 @@ class AgentLoop:
         this, input the panel already announced as queued would silently
         vanish with the loop (S11-R2).
         """
+        if self._outstanding:
+            self._close_outstanding()
+            fields.update(success=False, from_stream=False)
         if self._steering:
             self._drain_steering()
+            if fields.get("success"):
+                fields.update(success=False, from_stream=False, summary="design_superseded")
+        if self.review and self.review.restoration_failed:
+            fields.update(success=False, from_stream=False, summary="design_restore_failed")
+        if self.review and self.review.report:
+            self.review.report["gaps"] = self._gaps()
+        if self.review and self.review.report and not self.review.inspection:
+            coverage = completion_coverage(self.review, self._request)
+            if not fields.get("success"):
+                coverage["complete"] = False
+                coverage["reasons"].append("turn_incomplete")
+            self.review.report["coverage"] = coverage
+        if fields.get("success") and self.review and not self._read_only:
+            self._controller.session.design_state = self.review.accepted_state()
+        self.drafts.clear()
         return LoopAction(kind=LoopActionKind.FINISH, **fields)
 
     def start(self, user_text: str) -> LoopAction:
-        ctx = self._build_context()
-        system_content = AGENT_SYSTEM_PROMPT.replace("{context}", ctx)
-        self._controller.session.set_system_prompt(system_content)
-        self._controller.session.add_user_message(user_text)
+        self.drafts.clear()
+        original = user_text
+        try:
+            user_text, regions = split_bounds(original)
+        except ValueError:
+            self._controller.session.add_user_message(original)
+            return self._finish_action(success=False, summary="local_syntax")
+        self._request = user_text
+        self._view_only = view_only(user_text)
+        self._inspection = inspection_request(user_text)
+        self._read_only = read_only(user_text) or self._view_only or self._inspection or output_only(user_text)
+        if self._inspection and re.search(r"\d", user_text):
+            self.review = self._new_review(user_text, inspection=True)
+        elif not self._read_only and (needs_review(user_text)
+                or classify_revision(user_text) in ("edit", "preserve") and
+                self._controller.session.design_state and requests_edit(user_text)):
+            self.review = self._new_review(user_text)
+        if regions:
+            if self._read_only or not self.review or not self.review.bind_regions(regions):
+                self._controller.session.add_user_message(original)
+                return self._finish_action(success=False, summary="local_requires_plan")
+            self._bounded = True
+            available = self._available_tools
+            allowed = {"apply_features", "verify_geometry", "set_view"}
+            self._available_tools = allowed if available is None else available & allowed
+        self._refresh_system_prompt()
+        self._turn_start = self._controller.session.message_count()
+        self._controller.session.add_user_message(original)
         log_info(f"Agent loop started: mode=auto, context={len(self._context)} chars")
+        if (self.review and not self._read_only and not self._missing_outputs()
+                and not self.tool_restriction("apply_features", "{}")):
+            patch = resolve_protected_edit(self.review)
+            if patch:
+                self.local_edit = True
+                args = json.dumps({"changes": patch}, allow_nan=False)
+                return LoopAction(kind=LoopActionKind.EXECUTE_TOOLS, tool_calls=[{
+                    "id": "local", "type": "function",
+                    "function": {"name": "apply_features", "arguments": args},
+                }])
         return self.prepare_llm_call()
 
     def _build_context(self) -> str:
@@ -220,20 +432,58 @@ class AgentLoop:
         # --- Always: document context ---
         if self._context:
             parts.append(f"\nCURRENT DOCUMENT CONTEXT:\n{self._context}")
+        if self.review:
+            parts.append(self.review.context())
+            if self.review.report:
+                gaps = self._gaps()
+                if gaps["reasons"]:
+                    parts.append("\nScope incomplete. Address any remaining user instructions. "
+                                 "Do not infer full compliance from passing rows. Repair only a measured "
+                                 "mismatch. Repeating a check cannot resolve an unrecognized requirement. "
+                                 "Report unresolved gaps without rebuilding. "
+                                 "Uncovered offsets in the request are zero-based, end exclusive: "
+                                 + json.dumps(gaps, separators=(",", ":")))
+        if self._checks.repeats:
+            parts.append("\nThe same tool sequence returned unchanged evidence. Do not repeat it. "
+                         "Complete outstanding tasks, correct a confirmed mismatch, or report unknowns now.")
+
+        if self._pending_verification is not None:
+            fields = ", ".join(sorted(self._pending_verification)) or "requested fields"
+            parts.append(f"\nDocument verification incomplete. Retry verify_geometry with {fields}. "
+                         "Printed values cannot clear a failed check.")
+
+        if self._output_retry:
+            parts.append("\nKeep the current result. Complete only the outstanding output actions.")
+            return "".join(parts)
+        if self._read_only:
+            # Avoid conflicting build/repair checklists in camera and inspection turns.
+            parts.append("\nThis turn is read-only. Keep the current model and its history intact.")
+            if self._available_tools is None or "set_view" in self._available_tools:
+                parts.append(" Use set_view for camera changes.")
+            if self._inspection and (self._available_tools is None or "verify_geometry" in self._available_tools):
+                parts.append(" Use verify_geometry for fresh document measurements before reporting.")
+            return "".join(parts)
 
         # --- Phase-aware: first execution checklist ---
         # iteration 0 is start(); the first prepare_llm_call and a same-turn
         # ReAct switch both observe iteration 1. Keep the checklist through
         # that first model call (S8-R6).
-        if self._iteration <= 1:
-            parts.append(REF_FIRST_ITERATION)
+        if self.drafts.base:
+            parts.append("\nOnly the last rejected plan can be repaired. Its current repair.base is "
+                         + self.drafts.base + ". Keep its unaffected nodes and parameter bindings.")
+        elif self._creating_graph():
+            parts.append("\nGraph preflight: check all references, positive lengths, signed directions, "
+                         "world origin and cutter overlap. Apply one connected plan. "
+                         "If rejected, correct the plan before resubmitting.")
+        elif self._iteration <= 1 and (self._available_tools is None or "execute_code" in self._available_tools):
+            parts.append("\nFor execute_code only:" + REF_FIRST_ITERATION)
 
         # --- Phase-aware: quality failure guidance ---
-        if self._last_quality_passed is False:
+        if self._last_quality_passed is False and self._repair_tool != "apply_features":
             parts.append(REF_QUALITY_FAILURE)
 
         # --- Phase-aware: repeated errors ---
-        if len(self._recent_errors) >= 2:
+        if len(self._recent_errors) >= 2 and self._repair_tool != "apply_features":
             parts.append(REF_REPAIR_LOOP)
 
         # --- Phase-aware: quality passed with warnings ---
@@ -242,11 +492,12 @@ class AgentLoop:
                 parts.append(REF_QUALITY_PASSED_WARN)
 
         # --- Phase-aware: approaching iteration limit ---
-        if self._iteration >= _config.MAX_ITERATIONS - 2 and self._iteration > 0:
+        current = self._iteration + self.budget.extractions
+        if current >= _config.MAX_ITERATIONS - 2 and self._iteration > 0:
             parts.append(
                 REF_ITERATION_URGENCY.format(
                     max_iter=_config.MAX_ITERATIONS,
-                    current=self._iteration,
+                    current=current,
                 )
             )
 
@@ -260,7 +511,7 @@ class AgentLoop:
                 iterations=self._iteration,
             )
 
-        if self._iteration >= _config.MAX_ITERATIONS:
+        if max(self._iteration, self.budget.calls) >= _config.MAX_ITERATIONS:
             return self._finish_action(
                 success=False,
                 summary="Max iterations reached.",
@@ -269,16 +520,40 @@ class AgentLoop:
 
         # Safe boundary: queued steering input joins the next request
         self._drain_steering()
+        if self._scope_invalid:
+            return self._finish_action(success=False, summary="local_restate", iterations=self._iteration)
+        if self.review:
+            if self.review.conflict or self.review.restoration_failed:
+                return self._finish_action(success=False, summary="design_conflict")
+            if self.review.collecting:
+                messages = self.review.extraction_messages()
+                prepared = self.budget.prepare(messages, None, protect_from=1, extracting=True)
+                if prepared is None:
+                    return self._finish_action(success=False, summary="context_limit", iterations=self._iteration)
+                messages, used, budget, _ = prepared
+                return LoopAction(
+                    kind=LoopActionKind.CALL_LLM, extracting=True, messages=messages, tools=None,
+                    token_used=used, token_budget=budget, status_state="thinking",
+                )
 
         self._iteration += 1
-        self._refresh_system_prompt()
-
-        tools = TOOL_DEFINITIONS if self._mode != "react" else None
-
-        original_count = len(self._controller.session.get_messages())
-        messages = trim_messages(self._controller.session.get_messages())
-        used, budget = token_summary(messages)
-        trimmed = len(messages) < original_count
+        enabled = self._refresh_system_prompt()
+        tools = None if self._mode == "react" else wire_tools(
+            enabled, bounded=self._bounded, detailed=self._repair_tool == "apply_features",
+            creating=self._creating_graph(), repair=bool(self.drafts.base), repair_op=self.drafts.operation)
+        messages = self._controller.session.get_messages()
+        boundary = self._turn_start
+        compacted = boundary > 1 and boundary < len(messages)
+        if compacted:
+            current = len(messages) - boundary
+            messages = compact_history(messages, boundary)
+            boundary = len(messages) - current
+        messages = compact_tool_results(messages, self.drafts.base, self._context)
+        prepared = self.budget.prepare(messages, tools, protect_from=boundary)
+        if prepared is None:
+            self._iteration -= 1
+            return self._finish_action(success=False, summary="context_limit", iterations=self._iteration)
+        messages, used, budget, trimmed = prepared
 
         log_info(
             f"LLM call iteration {self._iteration}/{_config.MAX_ITERATIONS}, "
@@ -293,11 +568,31 @@ class AgentLoop:
             token_used=used,
             token_budget=budget,
             token_trimmed=trimmed,
+            history_compacted=compacted,
             status_state="thinking",
         )
 
     def handle_stream_done(self, data: dict, has_streaming_text: bool) -> LoopAction:
+        self.budget.received(data.get("usage"))
         choices = data.get("choices") or []
+        # An in-flight completion or tool batch belongs to the pre-steering
+        # revision. Drop it before recording prose or dispatching stale code.
+        if (self._steering and self._request and not self._stopped
+                and not data.get("interrupted") and choices
+                and choices[0].get("finish_reason") != "interrupted"
+                and not (self.review and self.review.collecting)):
+            return self.prepare_llm_call()
+        if self.review and self.review.collecting:
+            # Extraction is data only. Never dispatch a tool from this response
+            # or let a provider's natural-language draft enter session history.
+            choice = choices[0] if choices else {}
+            if self._stopped or choice.get("finish_reason") == "interrupted" or data.get("interrupted"):
+                self._stopped = True
+                return self._finish_action(success=False, summary="Stopped by user.")
+            msg = choice.get("message") or {}
+            text = msg.get("content") if not msg.get("tool_calls") and choice.get("finish_reason") == "stop" else ""
+            self.review.accept_proposal(text)
+            return self.prepare_llm_call()
         if not choices:
             # Malformed/empty API response — never index blindly (S2-A10)
             return self._finish_action(
@@ -306,27 +601,44 @@ class AgentLoop:
                 iterations=self._iteration,
             )
         choice = choices[0]
-        assistant_msg = choice.get("message", {})
+        assistant_msg = choice.get("message") or {}
         finish_reason = choice.get("finish_reason", "")
-        content = assistant_msg.get("content", "")
+        content = assistant_msg.get("content") or ""
         has_tools = bool(assistant_msg.get("tool_calls"))
         log_info(
             f"LLM response: finish_reason={finish_reason}, "
             f"has_tool_calls={has_tools}, content_len={len(content)}"
         )
 
-        if finish_reason == "interrupted" or data.get("interrupted"):
+        if self._stopped or finish_reason == "interrupted" or data.get("interrupted"):
             self._stopped = True
             # An interrupted stream often cuts tool_calls mid-JSON. Keeping
             # them in history poisons every later request: the API demands a
             # tool result for each tool_call, which never arrives, so every
             # following turn fails with HTTP 400 until the session is
             # abandoned (S11-R2). Drop them; the partial prose stays.
-            if assistant_msg.get("tool_calls"):
-                assistant_msg = {
-                    key: value for key, value in assistant_msg.items()
-                    if key != "tool_calls"
-                }
+            assistant_msg = {"content": content}
+        elif finish_reason not in ("stop", "tool_calls") or has_tools != (finish_reason == "tool_calls"):
+            # Truncated streams can contain valid-looking prose or complete
+            # earlier calls followed by a partial one. Never dispatch a prefix.
+            return self._finish_action(success=False, summary="Incomplete model response.",
+                                       iterations=self._iteration)
+        elif has_tools:
+            calls = assistant_msg["tool_calls"]
+            try:
+                pending = {}
+                for call in calls:
+                    key, fn = call["id"], call["function"]
+                    if (not isinstance(key, str) or not key or key in pending
+                            or not isinstance(fn["name"], str) or not fn["name"]
+                            or not isinstance(fn["arguments"], str)
+                            or not isinstance(json.loads(fn["arguments"]), dict)):
+                        raise ValueError
+                    pending[key] = fn["name"]
+            except (KeyError, TypeError, ValueError, RecursionError):
+                return self._finish_action(success=False, summary="Malformed tool batch.",
+                                           iterations=self._iteration)
+            self._outstanding = pending
         self._controller.session.add_assistant_message(assistant_msg)
 
         # User pressed stop during this stream: keep the partial answer in
@@ -402,9 +714,29 @@ class AgentLoop:
             iterations=self._iteration,
         )
 
+    def _close_outstanding(self):
+        # Pair every recorded native tool call, including when Stop interrupts
+        # the batch. This is a transport acknowledgement, never edit evidence.
+        for key in self._outstanding:
+            self._controller.session.add_tool_result(key, "ERROR: Tool execution was interrupted. No result available.")
+        self._outstanding.clear()
+
+    def abort(self, summary):
+        """Close any undelivered native calls after a host-side failure."""
+        return self._finish_action(success=False, summary=summary, iterations=self._iteration)
+
     def handle_tool_results(self, executions: list[ToolExecution]) -> LoopAction:
+        native_batch = bool(self._outstanding)
+        invalid_batch = False
         for ex in executions:
-            result_text = ex.result
+            if native_batch:
+                if self._outstanding.get(ex.tool_id) != ex.tool_name:
+                    invalid_batch = True
+                    continue
+                del self._outstanding[ex.tool_id]
+            result_text = str(ex.result)
+            if ex.tool_name in GEOMETRY_EDIT_TOOLS:
+                self._repair_tool = ex.tool_name if ex.is_error else ""
 
             # Error dedup: warn if same error keeps recurring. The signature
             # is normalized — raw heads carry line numbers and OCC chatter
@@ -415,33 +747,22 @@ class AgentLoop:
                 err_sig = _error_signature(ex.result)
                 is_repeated = err_sig in self._recent_errors
                 if is_repeated:
-                    # Inject targeted repair hint from error_hint() if available
-                    repair_hint = self._get_error_repair_hint(ex)
-                    if repair_hint:
-                        result_text = (
-                            ex.result
-                            + "\n\nWARNING: REPEATED ERROR.\n"
-                            + repair_hint
-                            + "\nYou MUST change your approach. "
-                            "Do NOT resubmit similar code."
-                        )
-                    else:
-                        result_text = (
-                            ex.result
-                            + "\n\nWARNING: REPEATED ERROR. "
-                            "You MUST change your approach. "
-                            "Do NOT resubmit similar code."
-                        )
+                    result_text += "\n\nWARNING: REPEATED ERROR."
+                    if ex.tool_name == "execute_code":
+                        result_text += "\n" + self._get_error_repair_hint(ex)
+                    result_text += "\nYou MUST change your approach. Do NOT repeat the same call."
                 self._recent_errors.append(err_sig)
                 if len(self._recent_errors) > 5:
                     self._recent_errors.pop(0)
 
-            if self._mode == "react":
-                self._controller.session.add_user_message(
-                    f"[Tool Result for {ex.tool_name}]:\n{result_text}"
-                )
-            else:
-                self._controller.session.add_tool_result(ex.tool_id, result_text)
+            # A local action has no assistant tool call to pair with a response.
+            if not self.local_edit:
+                if self._mode == "react":
+                    self._controller.session.add_user_message(
+                        f"[Tool Result for {ex.tool_name}]:\n{result_text}"
+                    )
+                else:
+                    self._controller.session.add_tool_result(ex.tool_id, result_text)
 
             if ex.is_error:
                 self._controller.result.errors.append(
@@ -455,10 +776,82 @@ class AgentLoop:
                 "is_error": ex.is_error,
             })
 
-            # Phase 1.3: Track quality state from execute_code results
-            if ex.tool_name == "execute_code":
+            if ex.tool_name == "set_view":
+                self._view_ok = ex.result.startswith("OK:")
+            update_outputs(self._completed_outputs, ex.tool_name, result_text, ex.is_error, self._request)
+            if ex.tool_name in ("capture_view", "analyze_image") and ex.result.startswith(
+                ("ERROR: Vision API HTTP 403", "ERROR: Vision API HTTP 401",
+                 "ERROR: Vision model not configured")
+            ):
+                self._vision_unavailable = True
+
+            # A refused cosmetic operation did not run. Keep the original
+            # geometry verdict instead of forcing a needless rebuild.
+            if ex.result.startswith(("ERROR: Camera-only request.", "ERROR: Read-only request.")):
+                continue
+            if self._last_quality_passed and ex.result.startswith("ERROR: Unrequested "):
+                continue
+
+            if ex.tool_name == "undo_last" and not ex.is_error:
+                self.drafts.clear()
+                self._completed_outputs.clear()
+                self._verified = None
+                self._clean_edit_target = ""
+                self._execute_code_called = False
+                self._inspection_target = ""
+                if self.review:
+                    self.review.on_edit("")
+
+            if isinstance(ex.result, GeometryResult):
+                result = ex.result
+                self._observed_geometry = True
+                if self._inspection and ex.tool_name == "verify_geometry":
+                    self._inspection_target = result.target if not ex.is_error and not result.failed else ""
+                    if self.review and self._inspection_target:
+                        self.review.on_edit(self._inspection_target)
+                if result.edited:
+                    self._completed_outputs.clear()
+                    self._verified = None
+                    if self.review and not result.reviewed:
+                        self.review.on_edit(result.target)
+                if result.failed:
+                    self._verified = None
+                    if self._pending_verification is None:
+                        self._pending_verification = set()
+                    self._pending_verification.update(result.attempted)
+                    if result.mismatch is not None and result.mismatch not in self._mismatches:
+                        self._mismatches.append(result.mismatch)
+                        self._comparison_error = result.splitlines()[0]
+                    # A failed comparison is not an instruction to rebuild a valid object.
+                    continue
+                if result.checked:
+                    fields = comparison_fields(result.checked)
+                    if ((not self._pending_verification or self._pending_verification <= fields)
+                            and all(result.covers(m) for m in self._mismatches)):
+                        self._pending_verification = None
+                        self._mismatches.clear()
+                        self._comparison_error = ""
+                        self._verified = {"target": result.target, "fields": ", ".join(sorted(fields))}
+                        self._quality_gate_blocks = 0
+                # A printout, an observation or a verification cannot turn a failed
+                # edit into a successful one, nor count as a requested modification.
+                if not ex.is_error and not result.edited:
+                    continue
+
+            if ex.tool_name in GEOMETRY_EDIT_TOOLS:
                 self._execute_code_called = True
+                self._clean_edit_target = ""
+                if (isinstance(ex.result, GeometryResult) and ex.result.edited and not ex.result.warnings
+                        and not ex.is_error and not ex.result.failed):
+                    self._clean_edit_target = ex.result.target
                 first_line = ex.result.split("\n", 1)[0]
+                # A report's generic FAIL header carries no actionable cause.
+                # Preserve its first issue for the repair prompt without
+                # copying stack traces or entire documents into the system role.
+                self._last_quality_issue = ""
+                if ex.result.startswith("FAIL:") and "\nQuality issues:\n" in ex.result:
+                    issue = ex.result.split("\nQuality issues:\n", 1)[1].split("\n", 1)[0]
+                    self._last_quality_issue = issue.strip()[:240]
                 if ex.result.startswith("OK:"):
                     self._last_quality_passed = True
                     # A passing quality check resets the escape-hatch counter:
@@ -473,35 +866,130 @@ class AgentLoop:
                 self._controller.result.last_quality_passed = self._last_quality_passed
                 self._controller.result.last_quality_summary = self._last_quality_summary
 
+        if self._stopped:
+            return self._finish_action(success=False, summary="Stopped by user.", iterations=self._iteration)
+        if invalid_batch or self._outstanding:
+            return self._finish_action(success=False, summary="Incomplete tool batch.", iterations=self._iteration)
+        if not self._steering:
+            conclusion = self._after_batch(executions)
+            if conclusion:
+                return conclusion
+        if self.local_edit:
+            summary = ("design_restored" if self.review.rejected else
+                       "design_superseded" if self._steering else "design_local_unconfirmed")
+            return self._finish_action(success=False, summary=summary)
         return self.prepare_llm_call()
 
-    def _refresh_system_prompt(self) -> None:
-        """Rewrite the system prompt from the current phase (S8-R6).
+    def _after_batch(self, executions):
+        """Decide before the next request consumes a call or iteration budget."""
+        self._checks.observe(executions)
+        if self.review and self.review.rejected and not self._gaps()["repairable"]:
+            return self._finish_action(success=False, summary="design_restored", iterations=self._iteration)
+        if (self.review and self.review.report and not self.review.rejected and not self._read_only
+                and any(ex.tool_name == "verify_geometry" and isinstance(ex.result, GeometryResult)
+                        and ex.result.target == self.review.target and not ex.is_error and not ex.result.failed
+                        for ex in executions) and self._gaps()["retryable"]):
+            # Re-read the original requirements after a transient read failure.
+            # The tool's own expectations cannot substitute for these targets.
+            self.review.decision()
+        if (self.review and self.review.report and self.review.live
+                and any(getattr(ex.result, "edited", False) for ex in executions)):
+            # A new transaction may publish exactly the same world geometry.
+            # Compare mass, topology, measured targets and remaining work, not
+            # the model's script text or a success flag.
+            live, gaps = self.review.live, self._gaps()
+            previous = self._last_incomplete
+            repeated = (previous and live.get("snapshot", {}).get("signature")
+                        and live.get("target") == previous[0].get("target") and same_output(previous[0], live)
+                        and previous[1:] == (gaps, self.review.report["rows"]))
+            self._unchanged_edits = self._unchanged_edits + 1 if repeated else 0
+            self._last_incomplete = (live, gaps, self.review.report["rows"]) if gaps["reasons"] else None
+        if self._checks.repeats >= 2 or self._unchanged_edits >= 2:
+            # Repeating a comparison cannot turn unknowns or failures into
+            # verified results. Show the latest live evidence and stop.
+            if self.review and not self.review.rejected:
+                self.review.decision()
+            return self._finish_action(success=False, summary="design_stalled", iterations=self._iteration)
+        if (not executions or self._read_only or self._last_quality_passed is not True
+                or self._pending_verification is not None or not self.review
+                or not self._clean_edit_target or self._clean_edit_target != self.review.target
+                or any(ex.is_error or not isinstance(ex.result, GeometryResult)
+                       or ex.result.failed or ex.result.warnings or ex.result.target != self.review.target
+                       or not (ex.tool_name in GEOMETRY_EDIT_TOOLS and ex.result.edited
+                               or ex.tool_name == "verify_geometry" and ex.result.checked) for ex in executions)
+                or not completion_coverage(self.review, self._request)["complete"]):
+            return None
+        # Run the normal completion gate, including a *fresh* read of the
+        # document identity and geometry, even on the last allowed iteration.
+        allowed, _ = self._check_quality_gate()
+        if allowed and completion_coverage(self.review, self._request)["complete"]:
+            count = len(self.review.report["rows"])
+            return self._finish_action(success=True, verified_count=count, iterations=self._iteration,
+                                       summary=f"Verified {count} measured geometric constraints.")
+        return None
 
-        Tool-calling and still-auto turns use AGENT_SYSTEM_PROMPT. ReAct
-        turns use REACT_SYSTEM_PROMPT. Context snippets follow _build_context.
-        """
-        template = REACT_SYSTEM_PROMPT if self._mode == "react" else AGENT_SYSTEM_PROMPT
+    def _creating_graph(self):
+        """Use a creation-only schema until the first published design, including retries."""
+        return bool(self.review and self.review.changes and not self._read_only and not self._bounded
+                    and not self.review.baseline and not self.review.target and not self._output_retry
+                    and classify_revision(self._request) not in ("edit", "preserve")
+                    and (self._available_tools is None or "apply_features" in self._available_tools))
+
+    def _refresh_system_prompt(self) -> tuple[str, ...]:
+        """Resolve one capability set for prompt, ReAct examples and native tools."""
+        names = (t["function"]["name"] for t in TOOL_DEFINITIONS)
+        enabled = tuple(name for name in names if not self.tool_restriction(name, "{}"))
+        python_help = self._repair_tool == "execute_code" or bool(
+            re.search(r"python|cadquery|cq\.|assemble_links|装配|\bassembly\b", self._request, re.I))
+        template = system_prompt(self._mode == "react", enabled, bounded=self._bounded, compact=True,
+                                 python_help=python_help, creating=self._creating_graph(),
+                                 repair=bool(self.drafts.base))
         self._controller.session.set_system_prompt(
             template.replace("{context}", self._build_context())
         )
+        return enabled
+
+    def _missing_outputs(self):
+        # Pure view commands already have their own camera-only gate.
+        return set() if self._view_only else requested_outputs(self._request) - self._completed_outputs
 
     def _check_quality_gate(self) -> tuple[bool, str]:
         """Check whether the quality gate allows FINISH with success=True.
 
         Returns (allowed, reason). allowed=True if gate passes or is not
-        applicable (no execute_code has run yet AND no document context).
+        applicable (no edit was requested or attempted).
 
         Escape hatch: after 3 consecutive quality gate blocks, allow FINISH
         with success=False to prevent infinite retry loops.
         """
-        if not self._execute_code_called and self._context:
+        if self._view_only:
+            return self._view_ok, "Use set_view to adjust the camera without modifying geometry."
+        if self._pending_verification is not None:
+            fields = ", ".join(sorted(self._pending_verification)) or "the requested constraints"
             return False, (
-                "No execute_code was called. When there is an active document, "
-                "you must use execute_code to create or modify geometry before finishing."
+                f"Comparison incomplete. Use verify_geometry with {fields} against the current "
+                "document. Keep the original requested values. Do not substitute printouts "
+                "or change geometry to repair a check. Report unresolved discrepancies."
             )
+        if self._read_only:
+            if self._inspection:
+                if not self._inspection_target:
+                    return False, "Use verify_geometry to measure the current object before reporting."
+                if self.review:
+                    decision = self.review.decision()
+                    if decision != "pass":
+                        return False, "design_" + decision
+            return (False, "missing_output") if self._missing_outputs() else (True, "")
+        if self.review and self.review.rejected:
+            return False, "design_restored"
+        if not self._execute_code_called and requests_edit(self._request):
+            return False, "The requested geometry change has not been made."
+        if self.review and self._last_quality_passed is not False:
+            decision = self.review.decision()
+            if decision in ("fail", "unknown"):
+                return False, "design_" + decision
         if self._last_quality_passed is None or self._last_quality_passed:
-            return True, ""
+            return (False, "missing_output") if self._missing_outputs() else (True, "")
         return False, self._last_quality_summary
 
     def _quality_gate_block(self, reason: str) -> LoopAction:
@@ -516,6 +1004,36 @@ class AgentLoop:
         success=False to prevent infinite retry loops where the agent
         cannot fix the quality issue.
         """
+        if reason == "missing_output":
+            self._controller.session.discard_rejected_summary()
+            missing = sorted(self._missing_outputs())
+            if self._output_retry or any(self.tool_restriction(name, "{}") for name in missing):
+                return self._finish_action(success=False, summary="design_unknown", iterations=self._iteration)
+            self._output_retry = True
+            self._controller.session.add_user_message(
+                "CAD QUALITY GATE: Missing successful actions on the current result: "
+                + ", ".join(missing) + ". Perform only these requested actions. Do not change the geometry."
+            )
+            return self.prepare_llm_call()
+        if reason in ("design_fail", "design_unknown", "design_restored") and self.review:
+            self._controller.session.discard_rejected_summary()
+            # Ordinary successful tool calls reset _quality_gate_blocks. Limit
+            # design-specific retries independently to avoid a rebuild loop.
+            if (self._read_only or reason == "design_unknown" or self.review.repairs >= 2
+                    or not self._gaps()["repairable"]):
+                return self._finish_action(
+                    success=False, summary=reason, iterations=self._iteration,
+                )
+            self.review.repairs += 1
+            return self.prepare_llm_call()
+        # A confirmed discrepancy is the answer to a read-only inspection.
+        # Show the kernel result instead of asking for model changes or
+        # silently accepting a different expectation.
+        self._controller.session.discard_rejected_summary()
+        if self._read_only and self._comparison_error:
+            return self._finish_action(
+                success=False, summary=self._comparison_error, iterations=self._iteration,
+            )
         self._quality_gate_blocks += 1
 
         # Escape hatch — stop forcing retries after 3 failed quality gates
@@ -534,18 +1052,14 @@ class AgentLoop:
             )
 
         fix_hint = self._get_quality_fix_suggestion()
-        if fix_hint:
-            msg = (
-                f"CAD QUALITY GATE: {reason}\n"
-                f"Fix: {fix_hint}\n\n"
-                "You MUST use execute_code to fix the issue before finishing. "
-                "Do NOT respond with a summary — write code to fix the geometry."
-            )
+        if self._read_only or self._pending_verification is not None:
+            msg = reason
         else:
+            hint = f"\nFix: {fix_hint}" if fix_hint else ""
             msg = (
-                f"CAD QUALITY GATE: {reason}\n\n"
-                "You MUST use execute_code to fix the issue before finishing. "
-                "Do NOT respond with a summary — write code to create or fix the geometry."
+                f"CAD QUALITY GATE: {reason}{hint}\n\n"
+                "Use apply_features for supported edits or execute_code for other geometry. "
+                "Create or fix the requested geometry before claiming completion."
             )
         self._controller.session.add_user_message(msg)
         log_info(f"Quality gate blocked FINISH: {reason[:100]}")
@@ -561,7 +1075,7 @@ class AgentLoop:
         (no solid, separate solids, compound shape, invalid shape, etc.)
         that appear in quality report messages.
         """
-        summary = self._last_quality_summary
+        summary = (self._last_quality_summary + " " + self._last_quality_issue).strip()
         if not summary:
             return ""
 
@@ -636,8 +1150,8 @@ class AgentLoop:
 
         # Generic fallback for repeated errors
         return ("Repair hint: Change ONE thing at a time — overlap distance, "
-                "boolean order, or construction method. If stuck, use "
-                "undo_last and try a different approach.")
+                "boolean order, or construction method. Retry a rolled-back "
+                "step from the last successful state.")
 
     @staticmethod
     def _strip_tool_status(text: str) -> str:
@@ -652,7 +1166,7 @@ class AgentLoop:
     def _code_from_tool_args(tool_args: str) -> str:
         """Pull execute_code source out of the tool-call JSON (S8-R4)."""
         try:
-            data = json.loads(tool_args) if tool_args else {}
+            data = json.loads(tool_args, strict=False) if tool_args else {}
         except json.JSONDecodeError:
             return ""
         if isinstance(data, dict):
@@ -661,8 +1175,4 @@ class AgentLoop:
         return ""
 
     def handle_error(self, error_msg: str) -> LoopAction:
-        return self._finish_action(
-            success=False,
-            summary=f"API error: {error_msg}",
-            iterations=self._iteration,
-        )
+        return self.abort("Stopped by user." if self._stopped else f"API error: {error_msg}")

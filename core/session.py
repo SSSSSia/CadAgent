@@ -10,7 +10,35 @@ from __future__ import annotations
 
 import threading
 import uuid
+from copy import deepcopy
 from datetime import datetime
+
+
+def _load_design_state(value) -> dict:
+    """Load a committed revision only when its complete envelope is usable.
+
+    The design review still checks the constraints and live document before
+    reuse. History entries are never used to fill in missing state.
+    """
+    if not isinstance(value, dict):
+        return {}
+    revision = value.get("revision")
+    target = value.get("target")
+    identity = value.get("identity")
+    constraints = value.get("constraints")
+    if type(revision) is not int or revision < 1:
+        return {}
+    if not isinstance(target, str) or target.count(".") != 1:
+        return {}
+    if any(not name or name.strip() != name for name in target.split(".")):
+        return {}
+    if not isinstance(identity, str) or not identity.strip():
+        return {}
+    if not isinstance(constraints, list) or not all(isinstance(c, dict) for c in constraints):
+        return {}
+    if not isinstance(value.get("snapshot"), dict):
+        return {}
+    return deepcopy(value)
 
 
 class ChatSession:
@@ -29,6 +57,10 @@ class ChatSession:
         # Replaces the never-populated parametric_code placeholder.
         self.code_history: list = []
         self.persistent_vars: dict = {}
+        # Historical evidence is displayed locally. Do not send it back as
+        # fresh measurements or reuse old constraints in a later design turn.
+        self.design_reports: list[dict] = []
+        self.design_state: dict = {}
         self._system_prompt: str = ""
         # Message list is read by the LLM worker thread while the main
         # thread may append — cheap explicit safety (S2-B17, done in S3)
@@ -87,6 +119,12 @@ class ChatSession:
         with self._lock:
             return list(self.messages)
 
+    def discard_rejected_summary(self):
+        """A rejected plain-text completion must not reappear on session reload."""
+        with self._lock:
+            if self.messages and self.messages[-1].get("role") == "assistant" and not self.messages[-1].get("tool_calls"):
+                self.messages.pop()
+
     def get_last_assistant_text(self) -> str:
         """获取最后一条 assistant 纯文本消息（用于 UI 显示）。"""
         for msg in reversed(self.messages):
@@ -120,6 +158,8 @@ class ChatSession:
             self.parameters = {}
             self.code_history = []
             self.persistent_vars = {}
+            self.design_reports = []
+            self.design_state = {}
             if system:
                 self.messages.append({"role": "system", "content": system})
 
@@ -139,6 +179,8 @@ class ChatSession:
             "parameters": self.parameters,
             "code_history": [list(entry) for entry in self.code_history],
             "persistent_vars": self.persistent_vars,
+            "design_reports": self.design_reports,
+            "design_state": deepcopy(self.design_state),
         }
 
     @classmethod
@@ -158,6 +200,13 @@ class ChatSession:
             if isinstance(entry, (list, tuple)) and len(entry) == 2
         ]
         session.persistent_vars = data.get("persistent_vars", {})
+        session.design_state = _load_design_state(data.get("design_state"))
+        reports = data.get("design_reports")
+        session.design_reports = [
+            r for r in reports
+            if isinstance(r, dict) and isinstance(r.get("rows"), list)
+            and type(r.get("after")) is int and r["after"] > 0
+        ] if isinstance(reports, list) else []
         # Only trust the first message as the system prompt if it actually
         # IS one — a legacy session starting with a user message used to be
         # re-injected as system by clear() (S2-B12)

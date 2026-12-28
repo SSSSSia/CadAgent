@@ -58,8 +58,9 @@ class _PanelStatusMixin:
         self._status_set("idle")
         c = self._get_colors()
         self.status_label.setText(t("ready"))
+        self.status_label.setToolTip("")
         self.status_label.setStyleSheet(
-            f"color:{c.status_idle}; font-size:10px; font-family:'Segoe UI', sans-serif;"
+            f"color:{c.status_idle}; font-size:12px; font-family:'Segoe UI', sans-serif;"
         )
 
     def _status_tick(self):
@@ -67,8 +68,9 @@ class _PanelStatusMixin:
         text = self._status_format()
         color = self._status_color()
         self.status_label.setText(text)
+        self.status_label.setToolTip(text)
         self.status_label.setStyleSheet(
-            f"color:{color}; font-size:10px; font-family:'Segoe UI', sans-serif;"
+            f"color:{color}; font-size:12px; font-family:'Segoe UI', sans-serif;"
         )
 
     def _status_format(self):
@@ -81,8 +83,8 @@ class _PanelStatusMixin:
         elapsed = time.time() - self._status_phase_start if self._status_phase_start else 0
         elapsed_str = self._format_elapsed(elapsed)
         iter_str = (
-            f"  [{self._loop.iteration}/{_config.MAX_ITERATIONS}]"
-            if self._loop and self._loop.iteration > 0
+            f"  [{self._loop.budget.calls}/{_config.MAX_ITERATIONS}]"
+            if self._loop and self._loop.budget.calls > 0
             else ""
         )
 
@@ -99,6 +101,7 @@ class _PanelStatusMixin:
                     tool=tool, desc=display, elapsed=elapsed_str, iters=iter_str,
                 )
             label_key = {
+                "apply_features": "tool_apply_features",
                 "execute_code": "tool_execute_code",
                 "undo_last": "tool_undo_last",
                 "capture_view": "tool_capture_view",
@@ -132,7 +135,7 @@ class _PanelStatusMixin:
             "stopping": c.status_stopping,
         }.get(self._status_state, c.status_idle)
 
-    def _status_finish(self, success: bool, text: str):
+    def _status_finish(self, success: bool | None, text: str):
         """Terminal status (done/failed/interrupted) — stop timer, set label.
 
         Single entry point for end-of-turn status so callers stop writing
@@ -140,8 +143,9 @@ class _PanelStatusMixin:
         """
         self._status_timer.stop()
         c = self._get_colors()
-        color = c.status_success if success else c.status_error
+        color = c.status_idle if success is None else (c.status_success if success else c.status_error)
         self.status_label.setText(text)
+        self.status_label.setToolTip(text)
         self.status_label.setStyleSheet(
-            f"color:{color}; font-size:11px; font-family:'Segoe UI', sans-serif;"
+            f"color:{color}; font-size:12px; font-family:'Segoe UI', sans-serif;"
         )

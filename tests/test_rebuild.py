@@ -121,23 +121,19 @@ class TestRebuildWithParams:
             doc_map[name] = d
         mock_fc.ActiveDocument = doc_map[docs[0]]
         mock_fc.getDocument = lambda n: doc_map.get(n)
+        mock_fc.listDocuments = lambda: dict(doc_map)
         mock_fc.newDocument = lambda n: doc_map.setdefault(n, MagicMock(Name=n, Objects=[]))
 
         if quality_report is None:
             quality_report = QualityReport(
                 passed=True, severity="ok", issues=[], summary="PASSED")
 
-        restore_calls = []
+        discarded = []
         take_calls = []
-        state = {
-            "restore": lambda: restore_calls.append("SUCCESS: Document restored.") or restore_calls[-1],
-            "take": lambda doc=None: take_calls.append(doc),
-        }
-        orig = (snapshot_mod.restore_latest_snapshot, snapshot_mod.take_snapshot_for_doc,
-                snapshot_mod.take_snapshot, quality_mod.analyze_document_quality)
-        snapshot_mod.restore_latest_snapshot = state["restore"]
-        snapshot_mod.take_snapshot_for_doc = lambda doc: state["take"](doc)
-        snapshot_mod.take_snapshot = lambda: state["take"](None)
+        orig = (snapshot_mod.discard_snapshot, snapshot_mod.take_snapshot_for_doc,
+                quality_mod.analyze_document_quality)
+        snapshot_mod.discard_snapshot = lambda path: discarded.append(path) or True
+        snapshot_mod.take_snapshot_for_doc = lambda doc: take_calls.append(doc) or f"{doc.Name}.FCStd"
         quality_mod.analyze_document_quality = (
             lambda doc, assembly_mode=False: quality_report)
         saved = install_sys_modules({"FreeCAD": mock_fc})
@@ -145,13 +141,13 @@ class TestRebuildWithParams:
         tools.set_code_history([])
 
         def restore_all():
-            (snapshot_mod.restore_latest_snapshot, snapshot_mod.take_snapshot_for_doc,
-             snapshot_mod.take_snapshot, quality_mod.analyze_document_quality) = orig
+            (snapshot_mod.discard_snapshot, snapshot_mod.take_snapshot_for_doc,
+             quality_mod.analyze_document_quality) = orig
             restore_sys_modules(saved)
             tools.clear_persistent_vars()
             tools.set_code_history([])
 
-        return tools, doc_map, take_calls, restore_calls, restore_all
+        return tools, doc_map, take_calls, discarded, restore_all
 
     def test_no_history_returns_error(self):
         tools, doc_map, _t, _r, restore_all = self._setup_env()
@@ -169,6 +165,57 @@ class TestRebuildWithParams:
             result = tools.rebuild_with_params({})
             assert result.startswith("ERROR")
             assert "Gone" in result
+        finally:
+            restore_all()
+
+    def test_replay_resolves_all_documents_before_auto_creation(self):
+        tools, docs, taken, discarded, restore_all = self._setup_env()
+        tools.set_code_history([("CadAgentModel", "A = 9"), ("Closed", "B = A")])
+        try:
+            result = tools.rebuild_with_params({})
+            assert result.startswith("ERROR:") and "Closed" in result
+            assert set(docs) == {"Model"} and not taken and not discarded
+        finally:
+            restore_all()
+
+    def test_replay_rejects_ambiguous_legacy_labels(self):
+        tools, docs, taken, discarded, restore_all = self._setup_env(docs=("A", "B"))
+        tools.set_code_history([("OriginalLabel", "A = 4")])
+        docs["A"].Label = docs["B"].Label = "OriginalLabel"
+        try:
+            result = tools.rebuild_with_params({})
+            assert result.startswith("ERROR:") and "Ambiguous" in result
+            assert not taken and not discarded
+        finally:
+            restore_all()
+
+    def test_preexisting_transaction_remains_open(self):
+        import sys
+        tools, docs, taken, discarded, restore_all = self._setup_env()
+        app = sys.modules["FreeCAD"]
+        app.getActiveTransaction.return_value = ("interactive edit", 134)
+        tools.set_code_history([("Model", "A = 4")])
+        try:
+            assert tools.rebuild_with_params({}).startswith("ERROR:")
+            assert not taken and not discarded
+            app.closeActiveTransaction.assert_not_called()
+            docs["Model"].openTransaction.assert_not_called()
+        finally:
+            restore_all()
+
+    def test_missing_second_snapshot_cannot_roll_back_an_earlier_user_undo(self):
+        import core.snapshot as snap
+        tools, docs, taken, discarded, restore_all = self._setup_env(docs=("A", "B"))
+        tools.set_code_history([("A", "x = 2"), ("B", "y = 1")])
+        original = snap.take_snapshot_for_doc
+        snap.take_snapshot_for_doc = lambda doc: original(doc) if doc is docs["A"] else None
+        try:
+            result = tools.rebuild_with_params({})
+            assert result.startswith("FAIL:") and "No undo snapshot" in result
+            assert taken == [docs["A"]] and discarded == ["A.FCStd"]
+            docs["A"].openTransaction.assert_not_called()
+            for doc in docs.values():
+                doc.removeObject.assert_not_called()
         finally:
             restore_all()
 
@@ -190,7 +237,7 @@ class TestRebuildWithParams:
             restore_all()
 
     def test_failed_step_rolls_back_all_snapshots(self):
-        tools, doc_map, takes, restores, restore_all = self._setup_env(
+        tools, doc_map, takes, discarded, restore_all = self._setup_env(
             docs=("A", "B"))
         tools.set_code_history([
             ("A", "x = 1"),
@@ -202,7 +249,9 @@ class TestRebuildWithParams:
             assert "step 2" in result
             assert "ZeroDivisionError" in result
             assert len(takes) == 2              # snapshots for A and B
-            assert len(restores) == 2           # both rolled back
+            import sys
+            sys.modules["FreeCAD"].closeActiveTransaction.assert_called_once_with(True)
+            assert discarded == ["B.FCStd", "A.FCStd"]
             # Namespace cleaned after failure
             assert tools.get_persistent_vars() == {}
         finally:

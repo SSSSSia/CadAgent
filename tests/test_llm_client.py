@@ -6,6 +6,8 @@ import threading
 import time
 import urllib.error
 
+import pytest
+
 import core.llm_client as llm
 
 
@@ -116,6 +118,16 @@ class TestSseParsing:
     def test_no_space_data_and_no_space_done(self, monkeypatch):
         out = self._collect([b'data:{"a": 1}', b'', b'data:[DONE]'], monkeypatch)
         assert out == [{"a": 1}]
+
+    def test_disconnected_stream_does_not_authorize_a_tool_or_summary(self, monkeypatch):
+        with pytest.raises(ConnectionError, match="before completion"):
+            self._collect([b'data: {"choices":[{"delta":{"content":"done"}}]}'], monkeypatch)
+        with pytest.raises(ConnectionError, match="Invalid data"):
+            self._collect([b'data: {"choices":', b'data: [DONE]'], monkeypatch)
+
+    def test_final_reason_without_done_sentinel_is_complete(self, monkeypatch):
+        chunks = self._collect([b'data: {"choices":[{"finish_reason":"stop"}]}'], monkeypatch)
+        assert chunks == [{"choices": [{"finish_reason": "stop"}]}]
 
     def test_spaced_forms_still_work(self, monkeypatch):
         out = self._collect(
@@ -310,18 +322,75 @@ class TestCancelSlices:
         """S11-R5: a deadline already in the past closes and raises — it
         used to be reachable only through the timeout slice."""
         class _Resp:
+            reads = 0
+            closed = False
+
             def readline(self):
+                self.reads += 1
                 return b"data: {}\n"
 
             def close(self):
-                pass
+                self.closed = True
 
         resp = _Resp()
-        try:
+        with pytest.raises(TimeoutError):
             list(llm._iter_lines(resp, time.monotonic() - 1, threading.Event()))
-            raise AssertionError("should have timed out")
-        except TimeoutError:
-            pass
+        assert resp.closed
+        assert resp.reads == 0
+
+    @pytest.mark.parametrize("ending", ["cancel", "timeout", "done", "caller_close"])
+    def test_stream_does_not_wait_for_a_locked_response_close(self, monkeypatch, ending):
+        """Simulate BufferedReader.close waiting on a stalled read, even after
+        socket shutdown. Exercise the public generator's cleanup as well."""
+        waiting = threading.Event()
+        release = threading.Event()
+        closed = threading.Event()
+        flag = threading.Event()
+        pending = [b'data: {"a": 1}\n']
+        if ending == "done":
+            pending.append(b"data: [DONE]\n")
+
+        class _PausedResponse:
+            closes = 0
+
+            def readline(self):
+                if pending:
+                    return pending.pop(0)
+                waiting.set()
+                release.wait(3)
+                return b""
+
+            def close(self):
+                self.closes += 1
+                release.wait(3)
+                closed.set()
+
+        resp = _PausedResponse()
+        monkeypatch.setattr(llm, "_make_request", lambda payload: object())
+        monkeypatch.setattr(llm, "_open_cancellable", lambda *_: resp)
+        if ending == "timeout":
+            monkeypatch.setattr(llm._config, "LLM_TIMEOUT", 0.3)
+        stream = llm.call_llm_streaming([], cancel_event=flag)
+        try:
+            assert next(stream) == {"a": 1}
+            assert waiting.wait(1)
+            started = time.monotonic()
+            if ending == "cancel":
+                flag.set()
+                with pytest.raises(llm.LlmCancelled):
+                    next(stream)
+            elif ending == "timeout":
+                with pytest.raises(TimeoutError):
+                    next(stream)
+            elif ending == "done":
+                assert list(stream) == []
+            else:
+                stream.close()
+            assert time.monotonic() - started < 1.5
+        finally:
+            release.set()
+        assert closed.wait(1)
+        assert resp.closes == 1
 
     def test_iter_lines_reader_exception_is_reraised(self):
         """S11-R5: a server-side disconnect (reader thread exception) must

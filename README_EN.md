@@ -10,11 +10,12 @@ An LLM Agent-powered FreeCAD workbench that generates and modifies 3D mechanical
 
 ## Features
 
-- **CadQuery-Style Code Generation** — Built-in CQ-style chain API (`cq.Workplane("XY").box().cut()`), including arrays (`polarArray`/`rarray`), holes (`hole`/`cboreHole`), revolve, shell on a plain box or cylinder, and fillet/chamfer. LLMs generate more accurate code with fewer errors. No CadQuery installation needed — a lightweight runtime translation layer calls FreeCAD Part API directly
-- **ReAct Agent Loop** — LLM reasoning → generate CQ-style code → execute → analyze results → self-correct, iterating until the design is complete
+- **Structured modeling** — Store an editable graph with the model. Check parameters, references, coordinates and Boolean relationships before evaluation. Repair individual fields of a rejected draft during the same turn.
+- **CadQuery-style extension** — The included `cq.Workplane` API calls FreeCAD Part directly. It supports arrays, holes, revolutions, limited shelling, fillets and chamfers.
+- **Completion and correction** — Compare committed solids with the requested dimensions. Stop on confirmation, no further evidence or an exhausted budget. Unconfirmed items remain visible.
 - **Natural Language Design** — Describe parts in plain text, and the Agent automatically plans and generates 3D models
-- **5 Agent Tools** — Code execution, undo/rollback, STEP/IGES/STL/OBJ export (with pre-export quality check), viewport capture with vision analysis, reference image analysis
-- **Parametric Rebuild** — Named parameters at column 0 (e.g. `OD = 200`, anywhere in the segment) are extracted automatically and injected into later turns' context; click the toolbar **ƒ(x)** button to edit values and rebuild the model deterministically (replays this session's most recent successful segments with zero LLM calls; snapshots first, fully undoable). The status bar shows the live parameter table
+- **Eight agent tools** — Modeling, verification, camera, undo, export and image tools are selected for the current task.
+- **Parametric Rebuild** — Named parameters at column 0 (e.g. `OD = 200`, anywhere in the segment) are extracted automatically and injected into later turns' context; click **Parameters** above the input field to edit values and rebuild the model deterministically (replays this session's most recent successful segments with zero LLM calls; snapshots first, fully undoable). The status bar shows the live parameter table
 - **Multi-document parts and assemblies** — Create parts in separate documents. `assemble_links(name, links)` places them in one assembly document with `App::Link`, including position and rotation. Multi-solid groups are still recognized in assembly mode
 - **Enhanced Geometry Analysis** — Detects cylinders, cones, spheres, helix surfaces, hole patterns, symmetry, and wall thickness
 - **CAD Quality Gate** — Automatic geometry quality check after each code execution (solid integrity, topology validity, dimension sanity). Blocks agent from finishing when quality fails.
@@ -37,15 +38,19 @@ An LLM Agent-powered FreeCAD workbench that generates and modifies 3D mechanical
 ## Architecture
 
 ```
-Agent Loop (ReAct):
-  User Input → LLM Reasoning → Generate CQ-Style Code → Execute → Analyze → Self-Correct → ... → Done
+Modeling loop
+  Request → constraints and coverage → feature graph or Python → FreeCAD → measurements
+  Failed check → draft correction or rollback → fresh measurements → completion or open issues
 
 Code Execution Flow:
   LLM generates: cq.Workplane("XY").box(10,20,30).cut(hole)
     → cq module translates: .box() → Part.makeBox(), .cut() → safe_cut()
     → FreeCAD viewport shows 3D model in real-time
 
-Available Tools (5):
+Available tools (8)
+  apply_features     — Create, edit or repair a feature plan
+  verify_geometry    — Measure position, dimensions, holes and volume
+  set_view           — Adjust the camera without editing geometry
   execute_code       — Execute CadQuery-style code to create/modify geometry (with CAD quality gate)
   undo_last          — Undo the last code execution by restoring a document snapshot
   export_step        — Export document to STEP/IGES/STL/OBJ file (with pre-export quality check)
@@ -84,10 +89,39 @@ Available Tools (5):
 2. Describe the part you want to design, for example:
    - "Design a flanged cylinder, OD 200mm, flange radius 125mm, height 400mm, with 12 bolt holes"
    - "Create an L-bracket 100x50x30"
-3. Click **Send** — the Agent will automatically reason, generate CQ-style code, and iterate
-4. The 3D model appears in the viewport in real-time; the Agent may perform multiple rounds of optimization
-5. Click **Stop** at any time to interrupt the Agent loop; click **ƒ(x)** to edit extracted parameters and rebuild the model deterministically (undoable)
-6. Click **Settings** or use the menu **CadAgent Settings** to change API configuration and Agent parameters at any time
+3. Click **Send**. The agent uses a feature graph or Python. Enter “top view” or “fit all” to change the view locally.
+4. Check the measurements and outstanding requirements. Use “measure dimensions and volume” for a local reading.
+5. Choose **Update** to add instructions while a turn is running or **Stop** to interrupt it. Use **Parameters** to rebuild with different inputs and **Undo** to restore a snapshot.
+6. Use **•••** for session management and settings. Select a saved conversation from the dropdown.
+
+### Reading the panel
+
+The top strip shows the current verification state. A verified result covers the recognized requirements backed by measurements. Editing or moving the object, changing the active document, or reopening a conversation leaves earlier readings available for reference. Measure again before using them.
+
+- **Chat** links each summary to its report. If checks are incomplete, you can expand the model reply separately.
+- **Checks** lists discrepancies and unknowns first. It identifies inherited requirements, protected values and rejected candidates. When the original request is available, you can review it and draft a clarification or correction. Drafting leaves existing input intact and requires an explicit send.
+- **Activity** separates logical text requests from tool calls. **Usage** shows reported input, output and total tokens alongside the number of calls that supplied each figure. The footer shows a context estimate. The text count includes extraction and excludes vision requests and HTTP retries. A dash means data is unavailable. Restoring a session shows up to 200 recent tool records without estimating past usage.
+- **Measure** reads the current solid locally and keeps your draft. The local comparison command currently takes Chinese input, such as `核对当前模型的整体尺寸是否为 40×25×8 mm`. Each local reading covers only the values it measured.
+
+### CAD tools and offline commands
+
+Use **CAD tools** next to the session selector or enter one of the commands below. These paths work offline. Native conversion and assembly use FreeCAD 1.1.1 modules. Finish any open feature edit first.
+
+| Command | Action |
+|---|---|
+| `/edit width=42` or `/feature base.size[0]=42` | Set a saved parameter or solve a uniquely driven feature input. Check dependencies in Parameters. |
+| `/native` | Copy the active graph into a new document with constrained sketches, variables and PartDesign features. |
+| `/native verify` | Read native dimensions, rebuild the graph, and compare positions, validity and solid material. Recompute before verification. |
+| `/graph` | Verify the native copy and export to a new editable graph document. |
+| `/assembly` | Select saved source solids, placements and rigid mates. A verified new file is saved under `assemblies` in the data directory. |
+| `/assembly verify` | Check identities, placements, mate residuals, material and interference. Overlap above 0.000001 mm³ counts as interference. Up to 128 Boolean intersections are evaluated. Unconfirmed pairs are reported separately. |
+| `/assembly update` | Resolve current source geometry and verify before committing. Save the open assembly to retain updates. Manual pose or constraint conflicts block the update. |
+
+Native conversion supports single-body sequences of additive and subtractive features based on rectangles, circles and polygons, including revolutions. Fixed patterns expand into individual steps. Edit the variable set and direct dimensions. Only intact native copies generated by CadAgent can be read back. Imported sketches, intersections, driven instance counts, arbitrary Boolean trees and manual changes to feature order may prevent conversion. The source stays open.
+
+Keep all source files when sharing an assembly. A planar anchor uses the area centroid of one matching face. Offsets use the world or parent source frame. Angles are in degrees. A member may have one rigid parent. Cycles and kinematic joints are unsupported. Use FreeCAD undo in native and assembly documents.
+
+To save in a different directory, save the source parts first and use **CAD tools → Save linked assembly copy…**. FreeCAD 1.1.1 can retain the previous relative paths on a regular Save As. The plugin creates a new subfolder and rebuilds links at the destination. It writes only the assembly file. When moving the files together, keep the relative directory structure. Reopen the copy and run `/assembly verify`.
 
 ## Requirements
 
@@ -109,7 +143,10 @@ CadAgent/
 │   ├── react_parser.py   # ReAct XML tag parser
 │   ├── tool_defs.py      # Tool JSON Schema definitions (LLM function calling)
 │   ├── tool_dispatch.py  # Registry-based tool routing and dispatch
-│   ├── tools.py          # 5 tool implementations (with CQ module injection into sandbox)
+│   ├── tools.py          # Tools, execution context and CQ injection
+│   ├── feature_model.py  # Graph evaluation, incremental edits and pre-commit checks
+│   ├── native_features.py # Native sketch and PartDesign conversion in both directions
+│   ├── assembly_constraints.py # Rigid mates, updates and interference checks
 │   ├── cq.py             # CadQuery-style chain API (Workplane class, runtime translation layer)
 │   ├── cad_helpers.py    # CAD helper functions (extract_solid, safe_fuse, safe_cut, cq_show, etc.)
 │   ├── assembly.py       # Assembly composition (assemble_links, App::Link + placement)
@@ -137,13 +174,15 @@ CadAgent/
 │   ├── panel_stream.py   # Streaming output rendering (chat bubbles, 80ms batched updates)
 │   ├── panel_session.py  # Session list management (switching, history restore)
 │   ├── panel_status.py   # Reactive status bar (elapsed time, iteration count, tool name display)
-│   ├── params_dialog.py  # ƒ(x) parameter editor (deterministic rebuild)
+│   ├── params_dialog.py  # Parameter editor (deterministic rebuild)
 │   ├── strings.py        # UI string catalog (en/zh, CADAGENT_LANG override)
 │   ├── chat_renderer.py  # Markdown → HTML rendering (with syntax highlighting)
 │   ├── theme.py          # Light/dark mode theme colors
 │   └── settings_dialog.py # Settings dialog (7 provider presets, connection test)
 ├── scripts/
-│   └── verify_freecad_behavior.py  # Real-FreeCAD behavior regression gate (Parts A–E)
+│   ├── verify_freecad_behavior.py  # FreeCAD kernel checks
+│   ├── verify_workbench.py         # FreeCAD GUI checks
+│   └── benchmark_cad.py           # Fixed-response and optional online benchmarks
 ├── tests/                # Unit tests (no FreeCAD dependency)
 ├── .env.example          # API config template
 ├── .gitignore
@@ -159,7 +198,7 @@ CadAgent/
 - **Thread Safety** — LLM API calls run in a background QThread; FreeCAD API operations (tool execution) return to the main thread via Signal/Slot
 - **Standard Library Only** — HTTP requests use `urllib` — no external Python package dependencies (CadQuery not installed)
 - **Compatibility** — Automatically detects whether the model supports Tool Calling, falls back to ReAct XML tag mode; error hints support both CQ-style and native FreeCAD API patterns
-- **838 Automated Tests** — Covering core modules (react_parser, token_budget, chat_renderer, config, session, session_store, code_fixes, agent_loop, tool_dispatch, tool_quality_integration, quality, parametric, cq_workplane, snapshot, llm_client, strings, paths, etc.), plus the real-FreeCAD behavior script (`scripts/verify_freecad_behavior.py`)
+- **Regression tests** — Run `python -m pytest tests` for logic tests. Use FreeCAD's Python for the offline [kernel](scripts/verify_freecad_behavior.py) and [workbench](scripts/verify_workbench.py) checks. For independent material checks and repeated trials see the [geometry audit](scripts/audit_cad_geometry.py) and [trial summary](scripts/summarize_cad_repeats.py).
 
 ## Security Notes
 
@@ -178,6 +217,7 @@ User data is stored under `CadAgent/` in the FreeCAD user data directory (overri
 <FreeCAD user data dir>/CadAgent/
 ├── sessions/    # session history (JSON)
 ├── snapshots/   # undo snapshots (.FCStd)
+├── assemblies/  # linked assemblies (.FCStd), keep the corresponding source files
 ├── uploads/     # reference images
 └── log/         # runtime log (5MB auto-rotation, 3 backups)
 ```

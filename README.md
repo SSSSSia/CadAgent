@@ -10,11 +10,12 @@
 
 ## 功能特性
 
-- **CadQuery 风格代码生成** — 内置 CQ 风格链式 API（`cq.Workplane("XY").box().cut()`），含阵列（`polarArray`/`rarray`）、孔（`hole`/`cboreHole`）、回转、普通方块/圆柱抽壳、圆角/倒角。LLM 生成代码更准确、更少出错。无需安装 CadQuery，内置运行时翻译层直接调用 FreeCAD Part API
-- **ReAct 智能体循环** — LLM 推理 → 生成 CQ 风格代码 → 执行 → 分析结果 → 自纠错，多轮迭代直到设计完成
+- **结构化建模** — 特征图在保存后仍可编辑。预检坐标、引用、参数和布尔关系。被拒的草案可在当前轮按字段修复，已提交的实体由 FreeCAD 实测。
+- **CadQuery 风格扩展** — 内置 `cq.Workplane` 调用 FreeCAD Part，无需安装 CadQuery。支持阵列、孔、回转、部分抽壳、圆角和倒角。
+- **停止与纠错** — 当约束已核实、缺少新证据或达到预算时收尾。已执行、实测符合和未确认分别显示。
 - **自然语言设计** — 用中文或英文描述零件，Agent 自动规划并生成 3D 模型
-- **5 个 Agent 工具** — 代码执行、撤销回滚、STEP/IGES/STL/OBJ 导出（导出前自动质量检查）、视口截图分析、参考图片分析
-- **参数化重放** — 代码中任意顶层的命名参数（如 `OD = 200`，不要求写在文件开头）被自动提取并注入后续对话上下文；点击工具栏 **ƒ(x)** 编辑参数即可**确定性重建模型**（重放本会话最近的成功代码段，零 LLM 调用，重建前自动快照、可 Undo）。状态栏实时显示当前参数表
+- **8 个 Agent 工具** — 依任务提供建模、实测、视图、导出、撤销及图像工具。
+- **参数化重放** — 代码中任意顶层的命名参数（如 `OD = 200`，不要求写在文件开头）被自动提取并注入后续对话上下文；点击输入框上方的 **参数** 编辑参数即可**确定性重建模型**（重放本会话最近的成功代码段，零 LLM 调用，重建前自动快照、可 Undo）。状态栏实时显示当前参数表
 - **多文档零件与装配** — 在多个文档中分别创建零件。`assemble_links(name, links)` 用 `App::Link` 把它们放进一个装配文档，并带位置和转角。多 solid 零件组仍会按装配模式识别放行
 - **增强几何分析** — 检测圆柱、圆锥、球面、螺旋面、孔阵列、对称性、壁厚等特征
 - **CAD 质量门禁** — 每次代码执行后自动检查几何质量（固体完整性、拓扑有效性、尺寸合理性），质量不达标时阻止 Agent 结束
@@ -37,15 +38,19 @@
 ## 架构
 
 ```
-Agent 循环 (ReAct):
-  用户输入 → LLM 推理 → 生成 CQ 风格代码 → 执行 → 分析结果 → 自纠错 → ... → 完成
+Agent 建模流程
+  用户输入 → 约束与覆盖检查 → 特征图 / Python → FreeCAD 实体 → 实测与受保护区域检查
+  局部失败 → 当前草案修复或事务回滚 → 重新测量 → 完成或列出未确认项
 
 代码执行流程:
   LLM 生成 cq.Workplane("XY").box(10,20,30).cut(hole)
     → cq 模块翻译: .box() → Part.makeBox(), .cut() → safe_cut()
     → FreeCAD 视口实时显示 3D 模型
 
-可用工具 (5):
+可用工具 (8)
+  apply_features     — 创建特征图、按参数修改或修复未提交的图
+  verify_geometry    — 读取当前实体，核对尺寸、位置、孔和体积
+  set_view           — 调整视角和取景，不更改实体
   execute_code       — 执行 CadQuery 风格代码，创建/修改几何体（含 CAD 质量门禁）
   undo_last          — 撤销上次代码执行，恢复文档快照
   export_step        — 导出为 STEP/IGES/STL/OBJ 文件（导出前自动质量检查）
@@ -84,10 +89,39 @@ Agent 循环 (ReAct):
 2. 在输入框中描述你要设计的零件，例如：
    - "设计一个法兰筒体，外径 200mm，法兰半径 125mm，高度 400mm，带 12 个螺栓孔"
    - "创建一个 100x50x30 的 L 型支架"
-3. 点击 **发送** — Agent 将自动推理、生成 CQ 风格代码并迭代执行
-4. 3D 模型在视口中实时生成；Agent 可能进行多轮优化和修正
-5. 可随时点击 **停止** 中断 Agent 循环；点击 **ƒ(x)** 编辑已提取的参数并确定性重建模型（可 Undo）
-6. 点击 **Settings** 按钮或菜单栏 **CadAgent Settings** 可随时修改 API 配置和 Agent 参数
+3. 点击 **发送**，Agent 会选择特征图或 Python 进行建模。只改变视图时可直接输入“俯视图”或“适合视图”。
+4. 对照面板上的实测和未确认项。可以输入“测量当前模型体积”，或“核对当前模型的整体尺寸是否为 40×25×8 mm”。
+5. 运行中可点 **追加要求** 补充说明，或点 **停止** 中断本轮。结束后用 **参数** 修改驱动值，用 **撤销** 恢复上一次快照。
+6. 点右上角的 **•••** 可以新建、删除会话或打开设置。会话选择框用于切换记录。
+
+### 如何看核对结果
+
+面板顶部显示当前核对状态。**已核验** 只覆盖已识别且有实测依据的要求。改动对象、移动它或切换文档后，旧读数仅供参考。打开历史会话也需要重新测量。
+
+- **对话** 保留要求与结果摘要。点「逐项核对」可打开对应报告。核对不完整时，可单独展开模型回复。
+- **核对** 优先列出偏差和未确认项，标明沿用的要求、保持项和被回滚的候选。当前报告能对应到原文时，可以查看原始要求。补充或修正建议只写入空白草稿，发送前可修改。
+- **执行记录** 区分文本请求、要求提取和工具调用。点 **用量详情** 可看服务返回的输入、输出、合计以及各自的上报次数。底栏显示最近一次上下文估算。文本请求包含提取，不含视觉请求和 HTTP 重试。缺报用「—」表示。历史会话最多回放最近 200 条工具记录，不推算旧用量。
+- **测量** 在本机读取当前实体，保留输入草稿。想比对具体数值时，直接输入第 4 步的核对指令。单项读数只代表这次测量的范围。
+
+### CAD 工具与本地命令
+
+面板右上角的 **CAD 工具** 和下列命令都在本机处理。原生转换和装配需要 FreeCAD 1.1.1 的内置模块。切换前请完成当前草图或特征编辑。
+
+| 命令 | 结果 |
+|---|---|
+| `/edit width=42`、`/feature base.size[0]=42` | 修改已保存的驱动参数，或通过特征输入反解唯一驱动。先在「参数」中确认参数和影响范围 |
+| `/native` | 把当前特征图复制到新文档，生成约束草图、变量集和 PartDesign 特征 |
+| `/native verify` | 从原生尺寸读回图，重建并逐项核对放置、有效性及材料。请先重新计算 |
+| `/graph` | 核验并导出到新的可编辑特征图，原生文档保留 |
+| `/assembly` | 打开装配窗口，选择已保存的源实体并设置位置与刚性配合。成功后在数据目录的 `assemblies` 下独立保存 |
+| `/assembly verify` | 检查链接来源、放置、配合残差、实体材料和干涉。相交体积大于 0.000001 mm³ 记为重叠。最多计算 128 次布尔求交，另报未确认数量 |
+| `/assembly update` | 依据当前源件重新求解并核验，拒绝覆盖手改约束。请按需保存更新后的装配 |
+
+原生转换支持单实体的矩形、圆、多边形拉伸或旋转，以及依次加料和减料。固定数量的阵列会展开为独立步骤。可编辑变量集和直接尺寸。它只读回由 CadAgent 创建且结构完整的原生副本。任意外部草图、交集、动态阵列数量、复杂布尔树或手工重排特征均可能无法往返。失败时保留源文档。
+
+装配必须保留源文件。选择唯一平面时，配合点取面积重心。XYZ 偏移按世界或上级源文档坐标系，角度单位为度。每个从件只允许一个上级。支持有向无环的刚性配合，未实现运动副求解。原生与装配文档中使用 FreeCAD 自带的撤销。
+
+要把装配另存到其他目录，先保存源零件，再选择 **CAD 工具 → 另存链接装配副本…**。FreeCAD 1.1.1 的普通“另存为”在跨目录时可能保留原来的相对路径。插件会在目标位置新建子目录并重建链接，只写入装配文件。搬迁时请一起复制源文件并保持相对目录结构。重新打开副本后运行 `/assembly verify`。
 
 ## 安全须知
 
@@ -118,7 +152,10 @@ CadAgent/
 │   ├── react_parser.py   # ReAct XML 标签解析器
 │   ├── tool_defs.py      # 工具 JSON Schema 定义（LLM function calling）
 │   ├── tool_dispatch.py  # 注册式工具路由分发
-│   ├── tools.py          # 5 个工具实现（含 CQ 模块注入沙箱）
+│   ├── tools.py          # 工具实现、执行上下文和 CQ 模块注入
+│   ├── feature_model.py  # 特征图求值、增量更新和提交前校验
+│   ├── native_features.py # 原生草图和 PartDesign 双向转换
+│   ├── assembly_constraints.py # 跨文档刚性配合、更新和干涉检查
 │   ├── cq.py             # CadQuery 风格链式 API（Workplane 类，运行时翻译层）
 │   ├── cad_helpers.py    # CAD 辅助函数（extract_solid、safe_fuse、safe_cut、cq_show 等）
 │   ├── assembly.py       # 装配组合（assemble_links，App::Link + 位姿）
@@ -146,14 +183,16 @@ CadAgent/
 │   ├── panel_stream.py   # 流式输出渲染（聊天气泡、80ms 批量更新）
 │   ├── panel_session.py  # 会话列表管理（切换、历史恢复）
 │   ├── panel_status.py   # 响应式状态栏（耗时、迭代计数、工具名显示）
-│   ├── params_dialog.py  # ƒ(x) 参数编辑对话框（确定性重建）
+│   ├── params_dialog.py  # 参数编辑对话框（确定性重建）
 │   ├── strings.py        # UI 文案表（en/zh，CADAGENT_LANG 可覆盖）
 │   ├── chat_renderer.py  # Markdown → HTML 渲染（含代码高亮）
 │   ├── theme.py          # 亮/暗模式主题配色
 │   └── settings_dialog.py # 设置对话框（7 个提供商预设、连接测试）
 ├── scripts/
-│   └── verify_freecad_behavior.py  # 真机行为回归门（Part A–E）
-├── tests/                # 单元测试（不依赖 FreeCAD，见 CLAUDE.md 计数）
+│   ├── verify_freecad_behavior.py  # FreeCAD 内核回归
+│   ├── verify_workbench.py         # 工作台 GUI 回归
+│   └── benchmark_cad.py           # 固定回复与可选在线评测
+├── tests/                # 不依赖 FreeCAD 的自动化测试
 ├── .env.example          # API 配置模板
 ├── .gitignore
 ├── LICENSE
@@ -168,7 +207,7 @@ CadAgent/
 - **线程安全**：LLM API 调用在后台 QThread 中执行，FreeCAD API 操作（工具执行）通过 Signal/Slot 回到主线程
 - **纯标准库**：HTTP 请求使用 `urllib`，无外部 Python 包依赖（不安装 CadQuery）
 - **兼容性**：自动检测模型是否支持 Tool Calling，不支持时回退到 ReAct XML 标签模式；代码错误提示同时支持 CQ 风格和 FreeCAD 原生 API
-- **838 个自动化测试**：覆盖核心模块（react_parser、token_budget、chat_renderer、config、session、session_store、code_fixes、agent_loop、tool_dispatch、tool_quality_integration、quality、parametric、cq_workplane、snapshot、llm_client、strings、paths 等），另含真实 FreeCAD 运行时行为回归脚本（`scripts/verify_freecad_behavior.py`）
+- **回归测试** — 使用 `python -m pytest tests` 运行逻辑测试。使用 FreeCAD 自带的 Python 执行 [内核测试](scripts/verify_freecad_behavior.py) 和 [工作台测试](scripts/verify_workbench.py)。两者都不调用在线模型。独立材料复核和重复评测分别见 [几何审计](scripts/audit_cad_geometry.py) 与 [重复采样汇总](scripts/summarize_cad_repeats.py)。
 
 ## 数据存储位置
 
@@ -178,6 +217,7 @@ CadAgent/
 <FreeCAD 用户数据目录>/CadAgent/
 ├── sessions/    # 会话历史（JSON）
 ├── snapshots/   # 撤销快照（.FCStd）
+├── assemblies/  # 链接装配（.FCStd），请保留对应的源文件
 ├── uploads/     # 参考图片
 └── log/         # 运行日志（5MB 自动轮转，保留 3 份）
 ```

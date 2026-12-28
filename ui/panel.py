@@ -14,23 +14,27 @@ import time
 import traceback
 
 import FreeCAD
-import FreeCADGui
 
 from PySide6 import QtCore, QtWidgets
 
 from agent.controller import AgentController
 from agent.loop import AgentLoop, LoopAction, LoopActionKind, ToolExecution
+from agent.tool_defs import edit_description
 from core.session import ChatSession
 from core.doc_analyzer import analyze_document
 from core.session_store import SessionStore
-from agent.tools import dispatch_tool
 from core.llm_client import (
     LlmCancelled, call_llm_streaming, clear_llm_cancel, interrupted_result,
     request_llm_cancel,
 )
 from core.logger import log_info, log_warning, log_error
 
+from ui.panel_inspection import _PanelInspectionMixin
 from ui.panel_ui import _PanelUIMixin
+from ui.report_state import summarize_report
+from ui.run_journal import Journal
+from ui.panel_document import dispatch_panel_tool, document_context
+from ui.panel_params import _PanelParamsMixin, feature_error_message, sync_model_history
 from ui.panel_stream import _PanelStreamMixin
 from ui.panel_session import _PanelSessionMixin
 from ui.panel_status import _PanelStatusMixin
@@ -59,11 +63,10 @@ class _LlmCallThread(QtCore.QThread):
                 if self.isInterruptionRequested():
                     raise LlmCancelled()
 
+                if chunk.get("usage"):
+                    usage = chunk["usage"]
                 choices = chunk.get("choices", [])
                 if not choices:
-                    # usage-only chunks carry empty choices (include_usage)
-                    if chunk.get("usage"):
-                        usage = chunk["usage"]
                     continue
                 choice = choices[0]
                 delta = choice.get("delta", {})
@@ -116,21 +119,8 @@ class _LlmCallThread(QtCore.QThread):
             if finish_reason is None:
                 finish_reason = "tool_calls" if tool_calls else "stop"
 
-            # Hybrid token estimation: remember the provider-reported usage
-            # so the next trim/calibration uses real numbers (S2-B4).
-            if usage:
-                total = (usage.get("prompt_tokens") or 0) + (
-                    usage.get("completion_tokens") or 0
-                )
-                if total > 0:
-                    try:
-                        from core.token_budget import record_provider_usage
-                        record_provider_usage(total, self.messages)
-                    except Exception:
-                        pass
-
             self.streamDone.emit({
-                "choices": [{"message": msg, "finish_reason": finish_reason}]
+                "choices": [{"message": msg, "finish_reason": finish_reason}], "usage": usage,
             })
 
         except LlmCancelled:
@@ -140,7 +130,8 @@ class _LlmCallThread(QtCore.QThread):
             self.error.emit(f"{type(e).__name__}: {e}")
 
 
-class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _PanelSessionMixin, _PanelStatusMixin):
+class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _PanelStreamMixin, _PanelSessionMixin,
+                 _PanelStatusMixin, _PanelParamsMixin):
     """Chat-style dock panel for CadAgent."""
 
     def __init__(self, parent=None):
@@ -171,6 +162,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         self._theme_colors = None
         self._store = SessionStore()
         self._setup_ui()
+        self._update_params_label()
 
     # ---- Theme ----
 
@@ -209,6 +201,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         """
         from agent.tools import clear_persistent_vars, set_code_history, set_param_store
         from core.snapshot import cleanup_all_snapshots, set_snapshot_session_id
+        from core.token_budget import reset_provider_usage
+        reset_provider_usage()
         clear_persistent_vars()
         set_param_store({})
         set_code_history([])
@@ -238,10 +232,17 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
     # ---- State machine: send -> call LLM (bg) -> execute tools (main) -> repeat ----
 
     def _set_running(self, running):
-        self.btn_send.setEnabled(not running)
-        # Input stays enabled while running: typing + Enter queues a
-        # steering message instead of starting a second turn (S3-D7).
+        # Both click and Enter must follow the same steering queue while a
+        # request is in flight. Stop disables submission until cleanup.
+        self.btn_send.setEnabled(True)
+        self.btn_send.setText(t("send_update" if running else "send"))
         self.btn_stop.setEnabled(running)
+        self.btn_stop.setVisible(running)
+        for button in (self.btn_params, self.btn_measure, self.btn_models, self.btn_settings, self.btn_session):
+            button.setEnabled(not running)
+        self.btn_suggest.setEnabled(not running)
+        if running:
+            self.btn_undo.setEnabled(False)
         self.btn_new_session.setEnabled(not running)
         self.session_combo.setEnabled(not running)
         self.btn_delete_session.setEnabled(not running and self.session_combo.currentIndex() > 0)
@@ -259,19 +260,26 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         if not text:
             return
 
+        # A recognized offline command must never enter the network steering queue.
+        if self._local_command(text):
+            return
+
         # Steering (S3-D7): input during a running turn is queued and
         # injected at the next LLM call boundary — not a second turn.
-        if self._turn_active and self._loop is not None and not self._loop.stopped:
-            if self._loop.queue_steering(text):
+        if self._turn_active:
+            if self._loop is not None and self._loop.queue_steering(text):
+                self._request_text += "\n" + text
                 self._append_user_msg(text)
                 self.text_input.clear()
                 self._append_system_msg(t("queued"))
-                return
+            return
 
         # Per-turn reset FIRST — stale streaming cursor state from a previous
         # turn (ReAct mode especially) used to delete live content (S3-D6).
         self._reset_turn_state()
-
+        from core import config
+        self._begin_activity("agent", config.MAX_ITERATIONS)
+        self._request_text = text
         self._append_user_msg(text)
         self.text_input.clear()
         self._set_running(True)
@@ -280,32 +288,19 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         # all controls disabled (S1-D5): no signal would ever fire to
         # restore them.
         try:
-            # Gather document context (main thread — safe)
-            context = ""
-            doc = FreeCAD.ActiveDocument
-            if doc:
-                try:
-                    # If multiple documents are open, include all of them
-                    all_docs = FreeCAD.listDocuments()
-                    if len(all_docs) > 1:
-                        from core.doc_analyzer import analyze_all_documents
-                        context = analyze_all_documents()
-                    else:
-                        context = analyze_document(doc)
-                except Exception as e:
-                    log_warning(f"Document analysis failed: {e}")
-                    context = ""
-
             # Initialize controller and loop
             self._controller = AgentController(self._session)
 
-            self._loop = AgentLoop(self._controller, context, self._session.last_mode)
+            self._loop = AgentLoop(self._controller, document_context(), self._session.last_mode)
             self._mode = self._session.last_mode
 
             self._store.save_if_not_empty(self._session)
 
             action = self._loop.start(text)
             self._turn_active = True
+            if self._loop.local_edit:
+                self._journal = Journal("local")
+            self._refresh_banner()
             self._execute_action(action)
         except Exception as e:
             self._recover_after_internal_error(e)
@@ -328,11 +323,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
             self._stream_timer.stop()
         if self._controller is not None and self._loop is not None:
             try:
-                self._finish_from_action(LoopAction(
-                    kind=LoopActionKind.FINISH, success=False,
-                    summary=f"Internal error: {type(exc).__name__}: {exc}",
-                    iterations=self._loop.iteration,
-                ))
+                self._finish_from_action(self._loop.abort(f"Internal error: {type(exc).__name__}: {exc}"))
                 return
             except Exception:
                 log_error("Recovery via _finish_from_action failed; "
@@ -341,7 +332,11 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
             self._append_system_msg(f"Internal error: {exc}")
         except Exception:
             pass
+        self._journal.finish_request("failed")
+        self._turn_note = t("panel_failure")
         self._set_running(False)
+        self._refresh_banner()
+        self._render_activity()
         try:
             self._status_reset()
         except Exception:
@@ -358,20 +353,22 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         else:
             color = c.token_ok
         tag = " [trimmed]" if trimmed else ""
-        self.token_label.setText(t("tokens", used=used, budget=budget, tag=tag))
-        self.token_label.setStyleSheet(f"color:{color}; font-size:10px;")
-        self._update_params_label()
+        self.token_label.setText(t("panel_est", used=used, budget=budget, tag=tag) if budget else "")
+        self.token_label.setStyleSheet(f"color:{color}; font-size:11px;")
 
-    def _update_params_label(self):
-        """Show extracted parameters in the status bar (S7-F2).
-
-        Params are injected into later turns' context (loop.py); making
-        them visible keeps the README's parameter contract honest.
-        """
-        from agent.tools import get_param_store, format_params_label
-        text = format_params_label(get_param_store())
-        self.params_label.setText(text)
-        self.params_label.setVisible(bool(text))
+    def _show_turn_usage(self):
+        counts = self._loop.budget
+        if self._loop.local_edit:
+            self.token_label.setText(t("local_usage"))
+            self.token_label.setStyleSheet(f"color:{self._get_colors().token_ok}; font-size:10px;")
+        usage = t(
+            "turn_usage", calls=counts.calls, extra=counts.extractions,
+            reported=counts.reported, total=f"{counts.total:,}" if counts.reported else "—",
+        )
+        layers = counts.last_layers
+        self.token_label.setToolTip(usage + "\n" + t(
+            "turn_layers", estimate=sum(layers.values()), **layers,
+        ))
 
     def _execute_action(self, action: LoopAction):
         if action.kind == LoopActionKind.CALL_LLM:
@@ -386,23 +383,30 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
 
     def _start_llm_call(self, action: LoopAction):
         """Kick off a background streaming LLM API call."""
+        self._journal.begin_request(action.extracting, self._loop.budget.last_layers)
+        self._render_activity()
+        self._refresh_banner()
         self._status_set(action.status_state)
         self._mode = self._loop.mode
 
         # Start streaming bubble (skip for react — needs full text before display)
-        if self._mode != "react":
+        if action.extracting:
+            self._append_system_msg(t("design_extracting"))
+        elif self._mode != "react":
             self._start_streaming_bubble()
 
         self._update_token_label(action.token_used, action.token_budget, action.token_trimmed)
+        self._show_turn_usage()
         clear_llm_cancel()
         thread = _LlmCallThread(action.messages, action.tools, parent=self)
         # Tag the thread with this call's sequence number; the handlers drop
         # events from any older thread (S11-R2).
         self._llm_seq += 1
         thread.llm_seq = self._llm_seq
-        thread.chunkReady.connect(
-            lambda delta, t=thread: self._on_stream_chunk(delta, t),
-        )
+        if not action.extracting:
+            thread.chunkReady.connect(
+                lambda delta, t=thread: self._on_stream_chunk(delta, t),
+            )
         thread.streamDone.connect(
             lambda data, t=thread: self._on_stream_done(data, t),
         )
@@ -460,6 +464,10 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
             return
         try:
             choices = data.get("choices", [])
+            interrupted = data.get("interrupted") or (self._loop and self._loop.stopped)
+            status = "cancel" if interrupted else "ok" if choices else "failed"
+            self._journal.finish_request(status, data.get("usage"))
+            self._render_activity()
             if not choices:
                 self._remove_streaming_bubble()
                 self._finish_from_action(LoopAction(
@@ -473,14 +481,24 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
                 from agent.react_parser import strip_tool_tags
                 self._streaming_text = strip_tool_tags(self._streaming_text)
 
-            # Finalize or remove streaming bubble first
-            if self._streaming_text and self._streaming_text.strip():
+            # A completion rejected by the quality gate must not remain in
+            # the chat as a final success message while the agent retries.
+            has_streaming_text = bool(self._streaming_text and self._streaming_text.strip())
+            action = self._loop.handle_stream_done(data, has_streaming_text)
+            rejected = (action.kind == LoopActionKind.CALL_LLM or
+                        (action.kind == LoopActionKind.FINISH and not action.success
+                         and not self._loop.stopped))
+            report = self._loop.review.report if self._loop.review else None
+            if (has_streaming_text and action.kind == LoopActionKind.FINISH and action.success and report
+                    and summarize_report(report)["state"] != "verified" and action.from_stream):
+                reply = self._streaming_text
+                self._remove_streaming_bubble()
+                self._defer_reply(reply)
+            elif has_streaming_text and not rejected:
                 self._finalize_streaming_bubble()
             else:
                 self._remove_streaming_bubble()
 
-            has_streaming_text = bool(self._streaming_text and self._streaming_text.strip())
-            action = self._loop.handle_stream_done(data, has_streaming_text)
             self._execute_action(action)
         except Exception as e:
             log_warning(f"Error in stream handler: {e}")
@@ -493,6 +511,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
     def _on_llm_error(self, msg, thread=None):
         if thread is not None and getattr(thread, "llm_seq", None) != self._llm_seq:
             return  # late event from an abandoned call (S11-R2)
+        self._journal.finish_request("cancel" if self._loop and self._loop.stopped else "failed")
+        self._render_activity()
         log_warning(f"LLM API error: {msg}")
         self._remove_streaming_bubble()
         if self._controller is None:
@@ -513,32 +533,36 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
                 tool_args = fn.get("arguments", "{}")
                 tool_id = tc.get("id", "")
 
+                self._tool_start = time.monotonic()
                 self._status_set("executing_tool", tool_name)
 
-                desc = ""
-                if tool_name == "execute_code":
-                    try:
-                        desc = json.loads(tool_args).get("description", "")
-                    except json.JSONDecodeError as e:
-                        log_warning(f"Failed to parse tool args JSON: {e}")
-
+                desc = edit_description(tool_name, tool_args)
+                if self._loop.local_edit:
+                    changes = self._loop.review.local_changes
+                    fields = ", ".join(f"{k}={v:.10g}" for k, v in list(changes.items())[:4])
+                    desc = fields + (" …" if len(changes) > 4 else "")
                 if desc:
                     self._status_tool_desc = desc
                     self._status_tick()
 
-                # Execute tool in main thread (FreeCAD safe)
-                tool_result = dispatch_tool(tool_name, tool_args)
+                # Keep geometry reads and camera updates on the GUI thread,
+                # before the next tool or model request.
+                tool_result = self._loop.tool_restriction(tool_name, tool_args)
+                if not tool_result:
+                    tool_result = dispatch_panel_tool(self._loop, tool_name, tool_args)
                 is_error = tool_result.startswith("ERROR") or tool_result.startswith("FAIL")
                 if is_error:
                     log_warning(f"Tool '{tool_name}' failed at iteration {self._loop.iteration}: {tool_result[:300]}")
 
-                # Update undo button state (snapshot was taken if execute_code)
+                # Both geometry tools can create an undo snapshot.
                 self._update_undo_button_state()
 
                 self._append_tool_msg(
                     self._loop.iteration, tool_name, desc,
                     tool_result, is_error,
                 )
+                if self._loop.local_edit and is_error:
+                    self._append_system_msg(t("local_failed", detail=feature_error_message(tool_result)))
 
                 executions.append(ToolExecution(
                     tool_name=tool_name, tool_args=tool_args, tool_id=tool_id,
@@ -547,12 +571,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
 
             # Sync parameters, code history and persistent vars to session
             try:
-                from agent.tools import (
-                    get_code_history, get_param_store, get_persistent_vars,
-                )
-                self._controller.session.parameters = get_param_store()
-                self._controller.session.code_history = get_code_history()
-                self._controller.session.persistent_vars = get_persistent_vars()
+                sync_model_history(self._controller.session)
             except Exception:
                 pass
             self._update_params_label()  # params changed with this tool run
@@ -570,30 +589,57 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
             f"summary={action.summary[:100]}"
         )
         shown = t("stopped_by_user") if action.summary == "Stopped by user." else action.summary
+        design_status = {
+            "context_limit": "context_limit",
+            "local_syntax": "local_syntax", "local_requires_plan": "local_requires_plan",
+            "local_restate": "local_restate",
+            "Max iterations reached.": "request_limit",
+            "design_stalled": "design_stalled",
+            "design_local_unconfirmed": "design_local_unconfirmed",
+            "design_unknown": "design_unresolved", "design_fail": "design_discrepancy",
+            "design_restored": "design_restored", "design_restore_failed": "design_restore_failed",
+            "design_conflict": "design_conflict", "design_superseded": "design_superseded",
+        }
+        if action.success and action.verified_count:
+            shown = t("design_measured_complete", count=action.verified_count)
+            self._controller.session.add_assistant_message({"content": shown})
+        elif not action.success and action.summary in design_status:
+            shown = t(design_status[action.summary])
+            self._controller.session.add_assistant_message({"content": shown})
         if not action.from_stream:
-            self._append_agent_msg(shown)
+            latest = self._loop.review.report if self._loop and self._loop.review else None
+            if action.success and latest and summarize_report(latest)["state"] != "verified":
+                self._defer_reply(shown)
+            else:
+                self._append_agent_msg(shown)
+        report = None
+        if self._loop and self._loop.review and self._loop.review.report:
+            report = self._loop.review.report
+            self._append_design_report(report)
+            persisted = {**report, "after": self._session.message_count()}
+            if action.success and summarize_report(report)["state"] != "verified":
+                persisted["defer_reply"] = True
+            self._session.design_reports.append(persisted)
+        if self._loop and self._loop.verification_notice:
+            key, values = self._loop.verification_notice
+            self._append_system_msg(t(key, **values))
 
         if action.success:
             self._controller.result.success = True
-            self._controller.result.summary = action.summary
-            self._controller.session.update_summary(action.summary)
+            self._controller.result.summary = shown
+            # Store a recognizable task label rather than a generic completion string.
+            first = next((m["content"] for m in self._session.messages if m.get("role") == "user"
+                          and isinstance(m.get("content"), str)), "")
+            self._controller.session.update_summary(first.split("[image:", 1)[0].strip()[:72] or shown)
 
-            # Snapshot document state + fit view
+            # The tool already framed the geometry. Leave any subsequent
+            # manual camera changes alone while the model finishes.
             try:
                 doc = FreeCAD.ActiveDocument
                 if doc:
                     self._controller.session.update_document_state(analyze_document(doc))
             except Exception as e:
                 log_warning(f"Failed to save document state: {e}")
-            try:
-                gui_doc = FreeCADGui.activeDocument()
-                if gui_doc:
-                    view = gui_doc.activeView()
-                    if view:
-                        view.viewIsometric()
-                        view.fitAll()
-            except Exception as e:
-                log_warning(f"Failed to adjust 3D view: {e}")
 
         self._store.save_if_not_empty(self._session)
 
@@ -601,17 +647,34 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         total_elapsed = time.time() - self._loop.start_time if self._loop else 0
         elapsed_str = self._format_elapsed(total_elapsed)
         turns = self._controller.session.user_turn_count()
-        iters = action.iterations or self._loop.iteration if self._loop else 0
+        if self._loop:
+            self._show_turn_usage()
+        iters = self._loop.budget.calls if self._loop else 0
         fields = {"elapsed": elapsed_str, "iters": iters, "turns": turns}
         if action.summary == "Stopped by user.":
             self._status_finish(False, t("status_interrupted", **fields))
+        elif ((action.summary in ("design_unknown", "design_stalled") and not action.success)
+              or (action.success and report and summarize_report(report)["state"] != "verified")):
+            self._status_finish(None, t("status_unverified", **fields))
         elif action.success:
             self._status_finish(True, t("status_done", **fields))
         else:
             self._status_finish(False, t("status_failed", **fields))
 
-        self._set_running(False)
         self._turn_active = False
+        self._set_running(False)
+        self._journal.finish_request("unknown")
+        self._update_params_label()
+        if action.summary == "Stopped by user.":
+            self._turn_note = t("panel_cancel")
+        elif not report:
+            if not action.success:
+                self._turn_note = t("panel_failure")
+            elif any(entry["status"] == "failed" for entry in self._journal.entries):
+                self._turn_note = t("panel_no_pass")
+        self._poll_inspection()
+        self._refresh_banner()
+        self._render_activity()
         self._refresh_session_list()
 
     def _on_chat_anchor(self, url):
@@ -622,12 +685,23 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         """
         from PySide6.QtGui import QDesktopServices
         url_str = url.toString() if hasattr(url, "toString") else str(url)
-        if url_str.startswith(("http://", "https://")):
+        if url_str.startswith("reply:"):
+            key = url_str[6:]
+            if key.isascii() and key.isdecimal() and len(key) < 10 and int(key) < len(self._reply_notes):
+                self._open_note(self._reply_notes[int(key)])
+        elif url_str.startswith("checks:"):
+            key = url_str[7:]
+            if key.isascii() and key.isdecimal() and len(key) < 10 and int(key) < len(self._reports):
+                self.pages.setCurrentIndex(1)
+                self.report_combo.setCurrentIndex(int(key))
+        elif url_str.startswith(("http://", "https://")):
             QDesktopServices.openUrl(url)
 
     # ---- Event handlers ----
 
     def _on_stop(self):
+        self.btn_send.setEnabled(False)
+        self.btn_stop.setEnabled(False)
         request_llm_cancel()
         if self._loop:
             self._loop.request_stop()
@@ -636,6 +710,9 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         self._status_set("stopping")
 
     def _on_new_session(self):
+        if self._turn_active or self._live_threads() or getattr(self, "_local_running", False):
+            self._append_system_msg(t("panel_busy_doc"))
+            return
         # Confirm before discarding the view of a session with real turns
         # (it is saved and stays in the session list) — S3-D14
         if self._session.user_turn_count() > 0:
@@ -648,6 +725,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
             )
             if reply != QtWidgets.QMessageBox.Yes:
                 return
+        if not self._save_before_switch():
+            return
         # Stop the running threads. Stale streamDone / chunkReady events
         # from those threads are dropped by the per-call sequence guard
         # (S11-R2); a bound-method disconnect no longer matches the lambda
@@ -657,12 +736,14 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         request_llm_cancel()
         self._llm_seq += 1
         self._shutdown_threads(3000)
-        self._store.save_if_not_empty(self._session)
         self._session = ChatSession()
         self._current_session_id = self._session.session_id
         self._sync_all_state(new_session_id=self._session.session_id)
         self._reset_turn_state()
         self.chat_display.clear()
+        self._reset_inspection()
+        self._update_token_label(0, 0)
+        self.token_label.setToolTip("")
         self._append_system_msg(t("new_session_started"))
         self._status_reset()
         self._set_running(False)
@@ -698,31 +779,6 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
 
         self._append_system_msg(t("attached", name=dest_name))
 
-    def _on_undo(self):
-        """User clicked Undo — restore document from most recent snapshot."""
-        from core.snapshot import restore_latest_snapshot, snapshot_count, has_snapshot
-
-        if not has_snapshot():
-            self._append_system_msg(t("nothing_to_undo"))
-            return
-
-        if self._live_threads():
-            self._append_system_msg(t("cannot_undo_running"))
-            return
-
-        result = restore_latest_snapshot()
-        is_error = result.startswith("ERROR")
-
-        self._append_tool_msg(
-            self._loop.iteration if self._loop else 0, "undo_last (user)", "",
-            result, is_error,
-        )
-
-        if not is_error:
-            self._append_system_msg(t("undo_ok", count=snapshot_count()))
-        else:
-            self._append_system_msg(t("undo_failed", detail=result))
-
     def _on_mark(self):
         """Insert the current 3D selection into the input (Phase 8.2)."""
         from agent.annotate import read_selection_marks
@@ -736,50 +792,11 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelUIMixin, _PanelStreamMixin, _Panel
         from PySide6.QtGui import QTextCursor
         self.text_input.moveCursor(QTextCursor.End)
 
-    def _on_params_button(self):
-        """User clicked ƒ(x) — edit parameters and rebuild deterministically (P12.2)."""
-        from agent.tools import get_code_history, get_param_store
-        from ui.params_dialog import ParamsDialog
-
-        if self._live_threads() or self._turn_active:
-            self._append_system_msg(t("cannot_rebuild_running"))
-            return
-
-        params = get_param_store()
-        dialog = ParamsDialog(self, params, can_rebuild=bool(get_code_history()))
-        if dialog.exec() != ParamsDialog.DialogCode.Accepted:
-            return
-        new_params = dialog.result_params()
-        if new_params is None or not new_params:
-            return
-
-        self._status_set("executing_tool", "rebuild")
-        from agent.tools import rebuild_with_params
-        result = rebuild_with_params(new_params)
-        self._status_reset()
-
-        is_error = result.startswith(("ERROR", "FAIL"))
-        self._append_tool_msg(
-            self._loop.iteration if self._loop else 0,
-            "rebuild (user)", ", ".join(f"{k}={v}" for k, v in new_params.items()),
-            result, is_error,
-        )
-        if not is_error:
-            self._append_system_msg(t("rebuild_ok"))
-        # Refresh the visible parameter table either way
-        self._update_params_label()
-        try:
-            self._session.parameters = get_param_store()
-            self._session.code_history = get_code_history()
-        except Exception:
-            pass
-
-        self._update_undo_button_state()
-
     def _update_undo_button_state(self):
         """Enable/disable undo button based on snapshot availability."""
+        from agent.document_edit import active_kind
         from core.snapshot import has_snapshot
-        self.btn_undo.setEnabled(has_snapshot())
+        self.btn_undo.setEnabled(not self._turn_active and has_snapshot() and not active_kind())
 
     def _on_settings(self):
         from ui.settings_dialog import SettingsDialog

@@ -76,12 +76,17 @@ def analyze_image(image_base64: str, prompt: str, mime_type: str = "image/png") 
         log_info(f"Vision API response: {len(content)} chars")
         return content
     except urllib.error.HTTPError as e:
-        body = ""
+        # Do not forward arbitrary provider response bodies to the chat or logs.
+        err = f"Vision API HTTP {e.code}"
         try:
-            body = e.read().decode("utf-8", errors="replace")[:500]
-        except Exception:
+            detail = json.loads(e.read(4096))
+            if isinstance(detail, dict) and e.code == 403 and (
+                str(detail.get("code")) == "30003"
+                or str(detail.get("message", "")).lower().rstrip(".") == "model disabled"
+            ):
+                err += ": Model disabled. Select an available vision model in Settings."
+        except (OSError, ValueError, TypeError, AttributeError):
             pass
-        err = f"Vision API HTTP {e.code}: {body}"
         log_error(err)
         return f"ERROR: {err}"
     except Exception as e:

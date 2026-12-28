@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from contextlib import contextmanager
 
 import core.config as _config
 from core.logger import log_warning
@@ -30,6 +31,12 @@ _LEGACY_FILE_RE = re.compile(r"_\d{4}_\d{10}\.FCStd$")
 _ORPHAN_CLEANED = False
 
 
+def has_external_dependents(doc):
+    """Closing and replacing a linked source silently breaks its assembly."""
+    return any(getattr(parent, "Document", doc) is not doc
+               for obj in getattr(doc, "Objects", ()) for parent in getattr(obj, "InList", ()))
+
+
 class SnapshotManager:
     """Manages FreeCAD document snapshots for undo support.
 
@@ -39,8 +46,10 @@ class SnapshotManager:
     def __init__(self, max_snapshots: int | None = None):
         self._counter: int = 0
         self._stacks: dict[str, list[dict]] = {}  # doc.Name -> entries (newest last)
+        self._restored: dict[str, tuple[str, str]] = {}  # current Name -> (Uid, history name)
         self._max_snapshots: int = max_snapshots or _config.MAX_SNAPSHOTS
         self._session_id: str | None = None
+        self._defer_depth = 0
 
     # --- Session ID ---
 
@@ -69,6 +78,27 @@ class SnapshotManager:
         """The globally most recent entry (or None)."""
         entries = self._all_entries()
         return entries[-1] if entries else None
+
+    def history_name(self, doc):
+        """Keep the logical session key independent of the transient FCStd filename."""
+        name = getattr(doc, "Name", "") or ""
+        restored = self._restored.get(name)
+        return restored[1] if restored and getattr(doc, "Uid", None) == restored[0] else name
+
+    def replay_name(self, name, app):
+        """Resolve a logical key without redirecting a replay to a recycled name."""
+        candidates = [(current, uid) for current, (uid, key) in self._restored.items() if key == name]
+        if not candidates:
+            return name
+        live = app.listDocuments()
+        found = {current for current, uid in candidates if current in live and live[current].Uid == uid}
+        if name in live:
+            if found or not any(live[name].Uid == uid for _, uid in candidates):
+                raise ValueError(f"Ambiguous replay target {name}. A different document uses that name.")
+            return name
+        if len(found) != 1:
+            raise ValueError(f"Missing or ambiguous restored document for {name}.")
+        return found.pop()
 
     # --- Orphan cleanup ---
 
@@ -107,6 +137,17 @@ class SnapshotManager:
 
     # --- Core operations ---
 
+    @contextmanager
+    def defer_cleanup(self):
+        """Let an edit discard tentative snapshots before evicting older undos."""
+        self._defer_depth += 1
+        try:
+            yield
+        finally:
+            self._defer_depth -= 1
+            if self._defer_depth == 0:
+                self._cleanup_old()
+
     def take(self, doc=None) -> str | None:
         """Save a snapshot of the specified or active FreeCAD document.
 
@@ -133,18 +174,21 @@ class SnapshotManager:
 
         self._counter += 1
         snap_dir = self.get_snapshot_dir()
+        # FreeCAD derives a restored document's internal name from this
+        # filename. Alternating edit/undo must not grow the path indefinitely.
+        stem = doc.Name[:64]
 
         # Embed session_id in filename when available for targeted cleanup.
         # Only the first 6 chars keep openDocument's derived doc Name short
         # (openDocument names the restored doc after the file basename).
         if self._session_id:
             snapshot_filename = (
-                f"{doc.Name}_{self._counter:04d}"
+                f"{stem}_{self._counter:04d}"
                 f"_{self._session_id[:6]}_{int(time.time())}.FCStd"
             )
         else:
             snapshot_filename = (
-                f"{doc.Name}_{self._counter:04d}_{int(time.time())}.FCStd"
+                f"{stem}_{self._counter:04d}_{int(time.time())}.FCStd"
             )
         snapshot_path = os.path.join(snap_dir, snapshot_filename)
 
@@ -161,13 +205,16 @@ class SnapshotManager:
         self._stacks.setdefault(doc.Name, []).append({
             "path": snapshot_path,
             "doc_name": doc.Name,
+            "history_name": self.history_name(doc),
+            "doc_uid": getattr(doc, "Uid", ""),
             "original_path": original_path,
             "original_label": original_label,
             "session_id": self._session_id,
             "time": time.time(),
         })
 
-        self._cleanup_old()
+        if self._defer_depth == 0:
+            self._cleanup_old()
         return snapshot_path
 
     def has_snapshot(self) -> bool:
@@ -198,6 +245,26 @@ class SnapshotManager:
             pass
         if not stack:
             self._stacks.pop(entry["doc_name"], None)
+
+    def _follow_restore(self, entry, restored):
+        """Move older frames along this exact document's restore chain.
+
+        Multiple copies can share a FreeCAD Uid. Match both the previous
+        internal name and Uid. Neither a label nor a UUID alone is unique.
+        Leave the consumed frame's old name intact for the history owner.
+        """
+        uid, name = entry.get("doc_uid"), entry["doc_name"]
+        if not isinstance(uid, str) or not uid or name == restored.Name:
+            return
+        if self._restored.get(name, (None,))[0] == uid:
+            del self._restored[name]
+        self._restored[restored.Name] = (restored.Uid, entry.get("history_name", name))
+        for frame in list(self._stacks.get(name, ())):
+            if frame.get("doc_uid") == uid:
+                self._remove_entry(frame)
+                frame.setdefault("history_name", name)
+                frame.update(doc_name=restored.Name, doc_uid=restored.Uid)
+                self.push_back(frame)
 
     def restore_latest(self, adjust_view: bool = True) -> str:
         """Restore the most recent snapshot (across all documents).
@@ -230,6 +297,9 @@ class SnapshotManager:
             self.push_back(entry)
             return msg, entry
 
+        transaction = getattr(FreeCAD, "getActiveTransaction", None)
+        if callable(transaction) and isinstance(transaction(), tuple):
+            return _fail("ERROR: Finish the active FreeCAD edit before undo.")
         if not os.path.isfile(snapshot_path):
             return _fail(f"ERROR: Snapshot file not found: {snapshot_path}")
 
@@ -241,31 +311,32 @@ class SnapshotManager:
                 == os.path.normcase(os.path.abspath(snapshot_path))
             )
 
-        pre_open = set(FreeCAD.listDocuments().keys())
+        current = FreeCAD.listDocuments()
+        original = current.get(doc_name)
+        if (original is not None and entry.get("doc_uid")
+                and original.Uid != entry["doc_uid"]):
+            return _fail("ERROR: A different document now uses that name. No file was replaced.")
+        if any(_matches_snapshot(d) for d in current.values()):
+            return _fail("ERROR: The snapshot is already open. Close that copy before undo.")
+        if original is not None and has_external_dependents(original):
+            return _fail("ERROR: Another document links this source. Use FreeCAD undo to keep its links.")
+        pre_open = set(current)
         try:
             # Open the snapshot FIRST: the document being replaced is only
             # closed after the snapshot content is safely in memory, so a
             # failed open can never destroy unsaved work (S11-R3).
             restored_doc = FreeCAD.openDocument(snapshot_path)
 
-            # openDocument returns the already-open doc when its FileName
-            # points at the snapshot (verified on FreeCAD 1.1.1) — a
-            # pre-existing Name means we got that stale object: close and
-            # reopen to get the file's true content. (The freshly opened
-            # doc also carries FileName == snapshot, so identity by Name is
-            # the only reliable signal here.)
+            # Aliases of the snapshot path may resolve to a live document.
             if restored_doc.Name in pre_open:
+                # Never silently discard edits to a snapshot opened separately.
+                return _fail("ERROR: The snapshot is already open. Close that copy before undo.")
+            uid = entry.get("doc_uid")
+            if isinstance(uid, str) and uid and restored_doc.Uid != uid:
                 FreeCAD.closeDocument(restored_doc.Name)
-                restored_doc = FreeCAD.openDocument(snapshot_path)
-
-            # Now close whatever the restore replaces: the doc under the
-            # entry's original name, and any doc still pointing at the
-            # snapshot file.
-            for name, open_doc in list(FreeCAD.listDocuments().items()):
-                if name == restored_doc.Name:
-                    continue
-                if name == doc_name or _matches_snapshot(open_doc):
-                    FreeCAD.closeDocument(name)
+                if original is not None:
+                    FreeCAD.setActiveDocument(doc_name)
+                return _fail("ERROR: Snapshot document identity changed. No file was replaced.")
 
             original_path = entry.get("original_path", "")
             if original_path:
@@ -283,6 +354,12 @@ class SnapshotManager:
             original_label = entry.get("original_label", "")
             if original_label:
                 restored_doc.Label = original_label
+
+            if original is not None:
+                if FreeCAD.listDocuments().get(doc_name) is not original:
+                    FreeCAD.closeDocument(restored_doc.Name)
+                    return _fail("ERROR: Document changed while opening the snapshot.")
+                FreeCAD.closeDocument(doc_name)
 
             if adjust_view:
                 try:
@@ -304,6 +381,7 @@ class SnapshotManager:
             # openDocument names the doc after the snapshot basename, so the
             # restored Name differs from the original one — callers need it
             # to remap code-history rows (S11-R3).
+            self._follow_restore(entry, restored_doc)
             entry["restored_name"] = restored_doc.Name
 
             return (
@@ -333,6 +411,7 @@ class SnapshotManager:
             except OSError as e:
                 log_warning(f"Failed to delete snapshot {entry['path']}: {e}")
         self._stacks.clear()
+        self._restored.clear()
         self._counter = 0
 
     def cleanup_for_session(self, session_id: str) -> int:
@@ -399,6 +478,10 @@ class SnapshotManager:
 _default_manager = SnapshotManager()
 
 
+def defer_snapshot_cleanup():
+    return _default_manager.defer_cleanup()
+
+
 def take_snapshot() -> str | None:
     return _default_manager.take()
 
@@ -407,12 +490,33 @@ def has_snapshot() -> bool:
     return _default_manager.has_snapshot()
 
 
+def history_name(doc):
+    return _default_manager.history_name(doc)
+
+
+def replay_name(name, app):
+    return _default_manager.replay_name(name, app)
+
+
 def snapshot_count() -> int:
     return _default_manager.count()
 
 
 def pop_snapshot() -> dict | None:
     return _default_manager.pop()
+
+
+def discard_snapshot(path: str) -> bool:
+    """Discard only this edit's rollback point, never an earlier user undo."""
+    latest = _default_manager.latest_entry()
+    if latest is None or latest["path"] != path:
+        return False
+    _default_manager.pop()
+    try:
+        os.remove(path)
+    except OSError as exc:
+        log_warning(f"Could not delete discarded snapshot: {exc}")
+    return True
 
 
 def restore_latest_snapshot() -> str:
@@ -431,6 +535,13 @@ def cleanup_all_snapshots() -> None:
 def take_snapshot_for_doc(doc) -> str | None:
     """Take a snapshot of a specific document (not necessarily active)."""
     return _default_manager.take(doc)
+
+
+def bind_input_state(path, state, *, replay=False):
+    """Bind in-memory session inputs to exactly one snapshot, never the FCStd."""
+    frame = _default_manager.latest_entry()
+    if frame and frame["path"] == path:
+        frame.update(input_state=state, replay_only=replay)
 
 
 def set_snapshot_session_id(session_id: str | None) -> None:

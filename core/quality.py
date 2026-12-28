@@ -296,24 +296,25 @@ def analyze_document_quality(doc, assembly_mode: bool = False) -> QualityReport:
 
     from core.doc_analyzer import _extract_shape_info
 
-    # Collect (label, ShapeInfo) for all valid shape objects
+    # A hidden construction sketch is not an output solid.
     pairs: list[tuple[str, ShapeInfo]] = []
+    outputs = []
     for obj in doc.Objects:
+        if (getattr(obj, "TypeId", "") == "Sketcher::SketchObject"
+                and getattr(obj, "Visibility", True) is False):
+            continue
         if not hasattr(obj, "Shape") or obj.Shape is None:
             continue
         if obj.Shape.isNull():
             continue
         info = _extract_shape_info(obj.Shape)
         pairs.append((obj.Label, info))
+        outputs.append(obj)
 
     report = analyze_quality_from_infos(pairs, assembly_mode)
 
     # Additional FreeCAD-only check: shape.isValid() for ALL objects
-    for obj in doc.Objects:
-        if not hasattr(obj, "Shape") or obj.Shape is None:
-            continue
-        if obj.Shape.isNull():
-            continue
+    for obj in outputs:
         if not obj.Shape.isValid():
             label = obj.Label
             report.issues.append(QualityIssue(

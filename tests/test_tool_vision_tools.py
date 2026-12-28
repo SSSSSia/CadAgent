@@ -62,6 +62,25 @@ class TestCaptureView:
         assert vision_stub["prompt"] == "check the flange"
         assert vision_stub["mime"] == "image/png"
         assert vision_stub["b64_len"] > 0
+        view.viewIsometric.assert_not_called()
+        view.fitAll.assert_not_called()
+
+    def test_disabled_vision_returns_local_measurements(self, monkeypatch):
+        import sys
+        from types import SimpleNamespace
+        from core import vision_client
+        gui_doc, view = _gui_doc_with_saver()
+        _FCGUI.activeDocument = MagicMock(return_value=gui_doc)
+        monkeypatch.setattr(vision_client, "analyze_image",
+                            lambda *a, **kw: "ERROR: Vision API HTTP 403: Model disabled.")
+        monkeypatch.setitem(sys.modules, "core.doc_analyzer", SimpleNamespace(
+            analyze_document=lambda doc, concise: "Measured features" if concise else "",
+        ))
+        result = TOOLS._tool_capture_view("{}")
+        assert result.startswith("ERROR: Vision API HTTP 403")
+        assert "capture succeeded" in result and "Measured features" in result
+        view.viewIsometric.assert_not_called()
+        view.fitAll.assert_not_called()
 
 
 class TestAnalyzeImage:
