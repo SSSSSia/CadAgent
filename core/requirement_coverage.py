@@ -9,7 +9,9 @@ import math
 import re
 
 from core.bore_edit import single_bore_edit
-from core.design_requirements import BORE_PHRASE, _QUANTITY, _count_value, preserved_bore_references
+from core.design_checks import _close
+from core.design_preservation import _target_ids
+from core.design_requirements import BORE_PHRASE, _PCD, _QUANTITY, _count_value, preserved_bore_references
 from core.explicit_dimensions import (
     _DEFAULT_UNIT, _LENGTH, _VALUE, bore_positions, extract_explicit, global_length_scale,
     length_mm, measurements,
@@ -37,6 +39,12 @@ _KEEP = re.compile(
 _GROUP_EDIT = re.compile(
     rf"(?P<n>{_QUANTITY})\s*(?P<hole>通孔|贯穿孔|盲孔)的?\s*(?P<field>直径|孔径|深度?)"
     rf"\s*(?:改为|改成|调到|设为|调整为)\s*(?P<value>{_VALUE})", re.I,
+)
+_PITCH = re.compile(
+    rf"(?:沿\s*(?P<axis>[XYZ])\s*(?:轴|方向)\s*)?(?:在|沿)?\s*"
+    rf"(?:(?:{_PCD})\s*(?:为|=)?\s*(?P<after>{_VALUE})|"
+    rf"(?:直径|[φø⌀])\s*(?P<before>{_VALUE})\s*的?\s*(?:分布圆|节圆|孔距圆|圆周))"
+    r"\s*上?\s*(?:均布|均匀分布|等角分布)\s*", re.I,
 )
 
 
@@ -71,8 +79,45 @@ def stock_kind(snapshot):
     return None
 
 
-def _drill(text, row, start, end, scale, material, snapshot):
+def _pitch_evidence(phrase, row, scale, snapshot, directed_axis):
+    """Bind a complete circular layout and a distinct group in the live inventory.
+
+    A pitch diameter alone can fit an offset circle or a different direction.
+    Without a separately stated hole axis, require a directed cylindrical stock.
+    Never infer a starting angle or treat extra prose as part of the layout.
+    """
+    pitch = _PITCH.match(phrase)
+    if not pitch or _mm(pitch["before"] or pitch["after"], scale) != row.get("pcd"):
+        return False
+    bore = BORE_PHRASE.fullmatch(phrase[pitch.end():])
+    if (not bore or not bore["n"] or bool(bore["before"]) == bool(bore["after"])
+            or any(bore[k] for k in ("axis", "entry", "face", "locator", "depth", "flat"))
+            or bore["passage"] == "盲孔" or row.get("through") is not True or row.get("uniform") is not True
+            or row.keys() - {"kind", "source", "pcd", "uniform", "count", "diameter", "through", "axis"}):
+        return False
+    count = _quantity(bore["n"])
+    axis = pitch["axis"].upper() if pitch["axis"] else None
+    if (axis != row.get("axis") or count < 3 or count != row.get("count")
+            or _mm(bore["before"] or bore["after"], scale) != row.get("diameter")):
+        return False
+    axis = axis or directed_axis
+    if not axis:
+        return False
+    # Reuse the same distinct-group, pitch, spacing and centre checks as
+    # protected edits. No matching against the rendered measurement string.
+    ids = _target_ids(snapshot, dict(row, axis=axis, centered=True))
+    if len(ids) != count:
+        return False
+    lo, hi = snapshot["bounds"][axis]
+    k = "XYZ".index(axis)
+    return all(_close(snapshot["holes"][i]["depth"], hi - lo)
+               and _close(snapshot["holes"][i]["center"][k], (lo + hi) / 2) for i in ids)
+
+
+def _drill(text, row, start, end, scale, material, snapshot, directed_axis):
     """Validate the entire feature phrase and each independently derived location."""
+    if "pcd" in row:
+        return _pitch_evidence(text[start:end].strip(_PUNCT), row, scale, snapshot, directed_axis)
     points = row.get("positions")
     located = False
     if points:
@@ -148,6 +193,9 @@ def _gaps(text, spans, stock):
                 part = re.sub(r"长方体板?$", "", part).rstrip(_PUNCT)
             if stock == "cylinder" and part in ("的圆柱", "的圆柱体"):
                 part = ""
+            if (not first and kind in ("min", "max", "center") and part in ("的零件", "的实体", "的模型")
+                    and re.search(r"[，,。；;、]", text[gap["end"]:start])):
+                part = ""
             if not kind and (suffix := re.match(r"的(?:实体|零件|模型)[。；;，,]\s*", part)):
                 gap = _gap(text, gap["start"] + suffix.end(), gap["end"])
                 part = text[gap["start"]:gap["end"]] if gap else ""
@@ -176,6 +224,14 @@ def creation_coverage(text, rows, snapshot):
     for start, end, fact in face_spans(text):
         if dict(fact, source=text[start:end]) in rows:
             spans.append((start, end, "face_span"))
+    axis = snapshot.get("full_cylinder_axis") if stock == "cylinder" else None
+    # An outer diameter and a bound on that same axis establish direction,
+    # but a bound alone cannot stand in for the full axial length.
+    directed_axis = None
+    if axis and any(r["kind"] == "outer_diameter" for r in rows) and any(
+            r.get("axis") == axis and r["kind"] in ("min", "max", "end_centers", "face_span")
+            for r in rows):
+        directed_axis = axis
     material = material_constraints(text, measurements(text))
     regions = []
     if material and material[0] in rows:
@@ -192,7 +248,8 @@ def creation_coverage(text, rows, snapshot):
             continue
         if kind == "face_span" and span and (*span, kind) in spans:
             continue
-        if kind == "bore_group" and span and scale and _drill(text, row, *span, scale, regions, snapshot):
+        if (kind == "bore_group" and span and scale
+                and _drill(text, row, *span, scale, regions, snapshot, directed_axis)):
             spans.append((*span, kind))
             continue
         if kind == "outer_diameter" and span and scale and stock == "cylinder":
@@ -212,8 +269,10 @@ def creation_coverage(text, rows, snapshot):
                          for row in rows if row["kind"] == "bore_group")
     stock_covered = (stock and snapshot["hole_count"] == expected_bores
                      and all(len(hole["steps"]) == 1 for hole in snapshot["holes"]))
+    axial = directed_axis in extents or any(
+        r["kind"] in ("face_span", "end_centers") and r.get("axis") == axis for r in rows)
     scope = bool(regions or stock_covered and (
-        extents == set("XYZ") or "outer_diameter" in kinds and kinds.intersection({"face_span", "end_centers"})))
+        extents == set("XYZ") or "outer_diameter" in kinds and axial))
     spans.extend((*m.span(), "unit") for m in _DEFAULT_UNIT.finditer(text) if scale)
     return _gaps(text, spans, stock), unbound, scope
 
