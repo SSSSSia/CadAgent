@@ -32,7 +32,6 @@ from core.logger import log_info, log_warning, log_error
 from ui.panel_inspection import _PanelInspectionMixin
 from ui.panel_ui import _PanelUIMixin
 from ui.report_state import summarize_report
-from ui.run_journal import Journal
 from ui.panel_document import dispatch_panel_tool, document_context
 from ui.panel_params import _PanelParamsMixin, feature_error_message, sync_model_history
 from ui.panel_stream import _PanelStreamMixin
@@ -51,20 +50,27 @@ class _LlmCallThread(QtCore.QThread):
         super().__init__(parent)
         self.messages = messages
         self.tools = tools
+        self.usage = {}
 
     def run(self):
         try:
             content = ""
             tc_map = {}  # index -> {id, function: {name, arguments}}
             finish_reason = None
-            usage = None
 
+            from core.turn_stats import METRICS
             for chunk in call_llm_streaming(self.messages, tools=self.tools):
+                # Providers can report cumulative fields in separate chunks.
+                # Keep the latest valid value per field even on interruption.
+                reported = chunk.get("usage")
+                if isinstance(reported, dict):
+                    for key in METRICS:
+                        n = reported.get(key)
+                        if type(n) is int and 0 <= n < 10**9 and (n or key == "completion_tokens"):
+                            self.usage[key] = n
                 if self.isInterruptionRequested():
                     raise LlmCancelled()
 
-                if chunk.get("usage"):
-                    usage = chunk["usage"]
                 choices = chunk.get("choices", [])
                 if not choices:
                     continue
@@ -120,12 +126,12 @@ class _LlmCallThread(QtCore.QThread):
                 finish_reason = "tool_calls" if tool_calls else "stop"
 
             self.streamDone.emit({
-                "choices": [{"message": msg, "finish_reason": finish_reason}], "usage": usage,
+                "choices": [{"message": msg, "finish_reason": finish_reason}], "usage": self.usage,
             })
 
         except LlmCancelled:
             tool_calls = [tc_map[i] for i in sorted(tc_map)] if tc_map else []
-            self.streamDone.emit(interrupted_result(content, tool_calls or None))
+            self.streamDone.emit({**interrupted_result(content, tool_calls or None), "usage": self.usage})
         except Exception as e:
             self.error.emit(f"{type(e).__name__}: {e}")
 
@@ -241,6 +247,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         for button in (self.btn_params, self.btn_measure, self.btn_models, self.btn_settings, self.btn_session):
             button.setEnabled(not running)
         self.btn_suggest.setEnabled(not running)
+        self.btn_process.setEnabled(not running)
+        self.btn_related.setEnabled(not running)
         if running:
             self.btn_undo.setEnabled(False)
         self.btn_new_session.setEnabled(not running)
@@ -299,7 +307,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             action = self._loop.start(text)
             self._turn_active = True
             if self._loop.local_edit:
-                self._journal = Journal("local")
+                self._journal.mode = "local"
             self._refresh_banner()
             self._execute_action(action)
         except Exception as e:
@@ -361,9 +369,10 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         if self._loop.local_edit:
             self.token_label.setText(t("local_usage"))
             self.token_label.setStyleSheet(f"color:{self._get_colors().token_ok}; font-size:10px;")
+        reported, total = self._journal.usage.get("total_tokens", (0, 0))
         usage = t(
             "turn_usage", calls=counts.calls, extra=counts.extractions,
-            reported=counts.reported, total=f"{counts.total:,}" if counts.reported else "—",
+            reported=reported, total=f"{total:,}" if reported else "—",
         )
         layers = counts.last_layers
         self.token_label.setToolTip(usage + "\n" + t(
@@ -511,7 +520,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
     def _on_llm_error(self, msg, thread=None):
         if thread is not None and getattr(thread, "llm_seq", None) != self._llm_seq:
             return  # late event from an abandoned call (S11-R2)
-        self._journal.finish_request("cancel" if self._loop and self._loop.stopped else "failed")
+        self._journal.finish_request("cancel" if self._loop and self._loop.stopped else "failed",
+                                     getattr(thread, "usage", None))
         self._render_activity()
         log_warning(f"LLM API error: {msg}")
         self._remove_streaming_bubble()
@@ -641,7 +651,23 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             except Exception as e:
                 log_warning(f"Failed to save document state: {e}")
 
-        self._store.save_if_not_empty(self._session)
+        self._journal.finish_request("unknown")
+        outcome = "finished" if action.success else "failed"
+        if action.summary == "Stopped by user.":
+            outcome = "cancelled"
+        elif action.summary in ("design_unknown", "design_stalled") or (
+                action.success and report and summarize_report(report)["state"] != "verified"):
+            outcome = "incomplete"
+        if any("feature_node" in entry for entry in self._journal.entries):
+            from agent.tools import get_feature_editor_state
+            from ui.process_graph import graph_key
+            try:
+                self._journal.graph_key = graph_key(get_feature_editor_state())
+            except (ValueError, RuntimeError, AttributeError, ReferenceError, RecursionError):
+                self._journal.graph_key = None
+        self._journal.archive(self._session, outcome)
+        if not self._store.save_if_not_empty(self._session) and self._session.user_turn_count():
+            self._append_system_msg(t("session_save_failed"))
 
         self._status_timer.stop()
         total_elapsed = time.time() - self._loop.start_time if self._loop else 0
@@ -663,7 +689,6 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
 
         self._turn_active = False
         self._set_running(False)
-        self._journal.finish_request("unknown")
         self._update_params_label()
         if action.summary == "Stopped by user.":
             self._turn_note = t("panel_cancel")

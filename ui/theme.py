@@ -44,6 +44,7 @@ class ThemeColors:
     # Code
     code_bg: str
     code_border: str
+    text: str = "#1a2b3c"
 
 
 def _is_dark_mode(palette) -> bool:
@@ -86,7 +87,7 @@ _LIGHT_COLORS = ThemeColors(
     selection_bg="#4a90d9",
     selection_text="#ffffff",
     status_idle="#666666",
-    status_thinking="#d4a017",
+    status_thinking="#815700",
     status_executing="#2e7d32",
     status_stopping="#999999",
     status_success="#08715c",
@@ -130,4 +131,5 @@ _DARK_COLORS = ThemeColors(
     token_danger="#ef5350",
     code_bg="#2a2a2a",
     code_border="#444444",
+    text="#e3eaf2",
 )

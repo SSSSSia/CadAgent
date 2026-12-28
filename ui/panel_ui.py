@@ -121,8 +121,19 @@ class _PanelUIMixin:
         self.report_combo = _combo()
         self.report_combo.setAccessibleName(t("panel_checks"))
         self.report_combo.currentIndexChanged.connect(self._select_report)
-        self.check_display = _browser(self._on_chat_anchor)
+        self.check_display = _browser(self._on_geometry_link)
         check_layout.addWidget(self.report_combo)
+        location = W.QHBoxLayout()
+        self.btn_related = _button("view_from_selection", self._find_selected)
+        self.btn_clear_highlight = _button("view_clear", self._clear_location, "view_clear_tip")
+        location.addWidget(self.btn_related)
+        location.addWidget(self.btn_clear_highlight)
+        location.addStretch()
+        check_layout.addLayout(location)
+        self.locate_hint = W.QLabel()
+        self.locate_hint.setTextFormat(QtCore.Qt.PlainText)
+        self.locate_hint.setWordWrap(True)
+        check_layout.addWidget(self.locate_hint)
         check_layout.addWidget(self.check_display, 1)
         check_buttons = W.QHBoxLayout()
         self.btn_request = _button("panel_original", self._show_original)
@@ -132,8 +143,18 @@ class _PanelUIMixin:
         check_buttons.addWidget(self.btn_suggest)
         check_layout.addLayout(check_buttons)
         self.pages.addTab(checks, t("panel_checks"))
+        activity = W.QWidget()
+        actions = W.QHBoxLayout()
+        self.btn_process = _button("process_map", self._open_process)
+        self.btn_history = _button("usage_history", self._open_history)
+        actions.addWidget(self.btn_process)
+        actions.addWidget(self.btn_history)
+        activity_layout = W.QVBoxLayout(activity)
+        activity_layout.setContentsMargins(0, 5, 0, 0)
+        activity_layout.addLayout(actions)
         self.steps_display = _browser(self._on_activity_link)
-        self.pages.addTab(self.steps_display, t("panel_steps"))
+        activity_layout.addWidget(self.steps_display, 1)
+        self.pages.addTab(activity, t("panel_steps"))
         layout.addWidget(self.pages, 1)
 
         tools = W.QHBoxLayout()
@@ -195,18 +216,26 @@ class _PanelUIMixin:
 
     def _apply_dynamic_styles(self):
         c = self._get_colors()
+        from PySide6.QtGui import QColor, QPalette
+        # Some FreeCAD styles keep the original light foreground on a
+        # newly-created dark dock. Pair explicit backgrounds with text.
+        palette = self.container.palette()
+        for role in (QPalette.Text, QPalette.ButtonText, QPalette.WindowText):
+            palette.setColor(role, QColor(c.text))
+        palette.setColor(QPalette.PlaceholderText, QColor(c.status_idle))
+        self.container.setPalette(palette)
         self.container.setStyleSheet(f"""
             QWidget#CadAgentDock {{ background:{c.chat_bg}; }}
             QLabel {{ font-size:12px; color:{c.status_idle}; }}
-            QComboBox, QPushButton, QToolButton {{ background:{c.combo_bg}; border-radius:4px;min-width:0;min-height:16px;
+            QComboBox, QPushButton, QToolButton {{ color:{c.text}; background:{c.combo_bg}; border-radius:4px;min-width:0;min-height:16px;
                 border:1px solid {c.border}; font-size:12px; padding:5px 8px; }}
             QComboBox {{ padding-right:20px; }}
             QToolButton::menu-indicator {{ image:none; }}
-            QComboBox QAbstractItemView {{ background:{c.chat_bg}; selection-background-color:{c.selection_bg};
+            QComboBox QAbstractItemView {{color:{c.text}; background:{c.chat_bg}; selection-background-color:{c.selection_bg};
                 selection-color:{c.selection_text}; }}
             QComboBox:hover, QPushButton:hover, QToolButton:hover,
             QTextEdit:focus, QComboBox:focus, QToolButton:focus, QPushButton:focus {{ border-color:{c.button_primary}; }}
-            QPushButton:disabled {{color:{c.button_disabled}; background:transparent;}}
+            QComboBox:disabled, QToolButton:disabled, QPushButton:disabled {{color:{c.button_disabled}; background:transparent;}}
             QPushButton#SendAction {{color:{c.button_text};background:{c.button_primary};font-weight:600;
                 border:0;padding:5px 13px;font-size:13px;}}
             QPushButton#SendAction:hover {{background:{c.button_primary_hover};}}
@@ -215,9 +244,10 @@ class _PanelUIMixin:
             QPushButton#UsageButton {{padding:3px 4px; color:{c.button_primary}; background:transparent;
                 border:1px solid transparent;}}
             QPushButton#UsageButton:hover, QPushButton#UsageButton:focus {{ border-color:{c.button_primary}; }}
-            QTextEdit {{min-width:0;border:1px solid {c.border}; border-radius:5px; padding:5px; font-size:14px;
+            QTextEdit {{color:{c.text};placeholder-text-color:{c.status_idle};min-width:0;border:1px solid {c.border}; border-radius:5px; padding:5px; font-size:14px;
                 background:{c.input_bg}; selection-background-color:{c.selection_bg};selection-color:{c.selection_text};}}
-            QTextBrowser {{background:{c.chat_bg};border:none; padding:3px; font-size:14px;}}
+            QTextBrowser {{color:{c.text};background:{c.chat_bg};border:none; padding:4px; font-size:14px;}}
+            QPushButton:pressed {{background:{c.user_bubble_bg};}}
             QTabBar::tab {{background:transparent; border:none; padding:8px 10px; color:{c.status_idle};
                 border-bottom:2px solid transparent; font-size:13px;}}
             QTabBar::tab:selected {{color:{c.button_primary};border-bottom-color:{c.button_primary};font-weight:600;}}

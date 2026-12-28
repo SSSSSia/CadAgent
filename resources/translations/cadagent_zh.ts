@@ -89,6 +89,51 @@
 <!-- key:session_save_failed -->
 </message>
 <message>
+<source>Feature graph</source>
+<translation>特征依赖图</translation>
+<!-- key:process_map -->
+</message>
+<message>
+<source>Session usage</source>
+<translation>会话用量</translation>
+<!-- key:usage_history -->
+</message>
+<message>
+<source>Selected</source>
+<translation>选中关联</translation>
+<!-- key:view_related -->
+</message>
+<message>
+<source>Highlight</source>
+<translation>高亮</translation>
+<!-- key:view_highlight -->
+</message>
+<message>
+<source>Zoom to feature</source>
+<translation>定位视图</translation>
+<!-- key:view_locate -->
+</message>
+<message>
+<source>Find selected geometry</source>
+<translation>从选择查找</translation>
+<!-- key:view_from_selection -->
+</message>
+<message>
+<source>Clear highlight</source>
+<translation>清除高亮</translation>
+<!-- key:view_clear -->
+</message>
+<message>
+<source>{count} checks for this selection, listed first.</source>
+<translation>当前选择关联 {count} 项，已排在前面。</translation>
+<!-- key:view_found -->
+</message>
+<message>
+<source>Clear both the temporary highlight and the selection filter.</source>
+<translation>清除临时高亮和选择关联。</translation>
+<!-- key:view_clear_tip -->
+</message>
+<message>
 <source>Session menu</source>
 <translation>会话管理</translation>
 <!-- key:panel_sessions -->
@@ -269,8 +314,8 @@
 <!-- key:panel_extract -->
 </message>
 <message>
-<source>Last {count} actions in this session. Usage was not recorded.</source>
-<translation>本会话最近 {count} 条工具记录，未保存用量。</translation>
+<source>Last {count} actions in this session.</source>
+<translation>本会话最近 {count} 条工具记录。</translation>
 <!-- key:panel_events -->
 </message>
 <message>

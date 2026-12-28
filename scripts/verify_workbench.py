@@ -43,7 +43,7 @@ def _isolated_home(root):
     sys.path.insert(0, str(root / "src"))
 
 
-def run(root, preview=None, editor_preview=None, models_only=False, examples=None, panel_only=False):
+def run(root, preview=None, editor_preview=None, models_only=False, examples=None, panel_only=False, dark=False):
     # FreeCAD adds the installed Mod directories to sys.path when imported.
     # Pin the isolated packages first.
     import agent
@@ -111,6 +111,15 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     from core.snapshot import snapshot_count
     from ui import panel as panel_module
 
+    if dark:
+        from PySide6.QtGui import QPalette, QColor
+        palette = QApplication.palette()
+        for role, color in (("Window", "#202328"), ("Base", "#171b20"), ("Button", "#2b3037"),
+                            ("AlternateBase", "#272d34"), ("WindowText", "#eceff1"),
+                            ("Text", "#eceff1"), ("ButtonText", "#eceff1")):
+            palette.setColor(getattr(QPalette.ColorRole, role), QColor(color))
+        QApplication.setPalette(palette)
+
     FreeCADGui.activateWorkbench("CadAgentWorkbench")
     panel = FreeCADGui._cadagent_panel
     win = FreeCADGui.getMainWindow()
@@ -138,9 +147,20 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     from PySide6.QtCore import Qt
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from verify_panel_ui import run_panel_checks, check_draft, check_usage, capture
-    win.resizeDocks([panel], [392], Qt.Horizontal)
+    if dark:
+        from ui.theme import _DARK_COLORS
+        assert panel._get_colors() == _DARK_COLORS
+    win.resizeDocks([panel], [356 if dark else 392], Qt.Horizontal)
     QApplication.processEvents()
+    if dark:
+        assert panel.width() <= 360
+        for widget, role in ((panel.check_display, QPalette.Text), (panel.text_input, QPalette.Text),
+                             (panel.btn_measure, QPalette.ButtonText), (panel.session_combo, QPalette.ButtonText)):
+            assert widget.palette().color(role).lightness() > 160, widget
     print("PASS dock width", panel.width(), "minimum", panel.minimumSizeHint().width(), flush=True)
+    from verify_usage_dialog import verify_usage_chunks
+    verify_usage_chunks()
+
     def verify_stop():
         from ui.strings import t
 
@@ -174,12 +194,15 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
         assert panel.model_status.text() == t("panel_cancel"), panel.model_status.text()
         assert panel._journal.requests == 1 and panel._journal.tools == 0
         assert panel._journal.entries[-1]["status"] == "cancel"
+        assert panel._session.turn_stats[-1]["result"] == "cancelled"
         assert not steps
         print("PASS stop during pending SSE, status and controls restored without running a tool", flush=True)
 
     if panel_only:
         verify_stop()
-        return run_panel_checks(panel, lambda: (len(requests), len(extractions), len(captures)), preview)
+        run_panel_checks(panel, lambda: (len(requests), len(extractions), len(captures)), preview)
+        from verify_inspection_view import verify_inspection_view
+        return verify_inspection_view(panel, preview)
 
     def verify_models():
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -325,7 +348,9 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
         dict(source="分布圆70上均布4个直径10通孔", kind="bore_group",
              pcd=70, uniform=True, count=4, diameter=10, through=True),
     ]
-    send(request, [
+    # Keep this run deliberately incomplete. A material specification
+    # cannot be verified by the five dimensional measurements below.
+    send(request + "，材质为铝合金", [
         targets, execute(base), execute(drill), ("capture_view", {}),
         execute("cq_show(p.fillet(1, edges='vertical'), 'Unwanted')"),
     ])
@@ -500,6 +525,12 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     assert list((root / "sessions").glob("*.json"))
     from core.session import ChatSession
     saved = ChatSession.from_dict(json.loads(next((root / "sessions").glob("*.json")).read_text("utf8")))
+    assert saved.turn_stats and saved.turn_stats == panel._session.turn_stats
+    from core.turn_stats import totals
+    metrics = totals(saved.turn_stats)
+    assert metrics["requests"] == len(requests) + len(extractions)
+    assert metrics["usage"]["total_tokens"] == [metrics["requests"], metrics["requests"] * 100]
+    assert saved.turn_stats[-1]["result"] == "incomplete"
     assert saved.design_reports == panel._session.design_reports
     assert saved.design_state == panel._session.design_state
     panel._restore_chat_display(saved)
@@ -526,6 +557,8 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     assert "missing_parameter" in requests[-3]["messages"][-1]["content"]
     assert "target_mismatch" in requests[-2]["messages"][-1]["content"]
     assert len(panel._session.code_history) == before_plan + 1
+    from verify_process_ui import verify_process
+    verify_process(panel, preview, attempts=True)
     print("PASS creation schema, both missing references returned, only corrected flat graph entered history", flush=True)
     obj = doc.Objects[0]
     assert observations[-1][0] == "apply_features" and math.isclose(obj.Shape.Volume, 8800)
@@ -562,6 +595,7 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
         [dict(kind="bore_group", centered=True, through=True, diameter=6, source="中心通孔直径6")],
         ("apply_features", {"plan": graph}),
     ], measured=True)
+    verify_process(panel, preview)
     doc.Label = "Renamed model"
     from core.snapshot import _default_manager
     old_snapshot = _default_manager.latest_entry()["path"]
@@ -589,6 +623,8 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
         path = Path(editor_preview)
         screenshot = path.with_name(path.stem + "-difference.png")
     verify_preview(panel, state, draft, screenshot)
+    from verify_parameter_ui import verify_parameter_ui
+    verify_parameter_ui(panel, state, draft, screenshot)
     assert prior == (len(requests), len(extractions), snapshot_count(), get_code_history())
     errors, visits = [], []
 
@@ -1192,13 +1228,33 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     assert math.isclose(exported.Volume, actual.Volume, abs_tol=1e-5)
     assert actual.cut(exported).Volume < 1e-5 and exported.cut(actual).Volume < 1e-5
     print("PASS missing export restricted retry, real STEP round trip and two material differences", flush=True)
+    # With all requirements grounded there is no scripted model summary.
+    panel.chat_display.clear()
+    send(request, [targets, execute(base), execute(drill)], measured=True)
+    assert panel._session.design_reports[-1]["rows"] == report["rows"]
+    final_shape = FreeCAD.ActiveDocument.Objects[0].Shape
+    assert final_shape.isValid() and len(final_shape.Solids) == 1
+    assert math.isclose(final_shape.Volume, 20000 * math.pi, abs_tol=1e-5)
+    assert abs(final_shape.BoundBox.ZMin) < 1e-6 and abs(final_shape.BoundBox.ZMax - 10) < 1e-6
+    for x, y, radius in [(0, 0, 20), (35, 0, 5), (-35, 0, 5), (0, 35, 5), (0, -35, 5)]:
+        for z in (.01, 5, 9.99):
+            for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+                for distance, inside in ((0, False), (radius-.01, False), (radius+.01, True)):
+                    p = FreeCAD.Vector(x+dx*distance, y+dy*distance, z)
+                    assert final_shape.isInside(p, 1e-7, False) == inside
+    print("PASS five checks and independent through-wall probes, no summary request", flush=True)
     if preview:
-        # Replay without the deliberately failed tool calls. The two captures
-        # refer to the same live object and the same final measurement.
-        panel.chat_display.clear()
-        send(request, [targets, execute(base), execute(drill),
-                       ("set_view", {"orientation": "isometric", "fit": True})])
-        assert panel._session.design_reports[-1]["rows"] == report["rows"]
+        panel.pages.setCurrentIndex(1)
+        capture(panel, preview, "complete")
+        from PySide6.QtCore import QUrl
+        group = next(i for i, row in enumerate(panel._reports[-1]["rows"]) if row.get("count") == 4)
+        panel.check_display.anchorClicked.emit(QUrl(f"highlight:{group}"))
+        assert panel._locator.node is not None and "4" in panel.locate_hint.text(), panel.locate_hint.text()
+        highlighted = preview.with_name(preview.stem + "-group.png")
+        assert not highlighted.exists()
+        FreeCADGui.activeDocument().activeView().saveImage(str(highlighted), 900, 680, "Current")
+        assert not QImage(str(highlighted)).isNull()
+        panel.pages.setCurrentIndex(0)
         for _ in range(20):
             QApplication.processEvents()
             time.sleep(.025)
@@ -1207,15 +1263,22 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
         assert not QImage(str(model)).isNull()
         print("PASS workbench panel and native model previews", flush=True)
     panel_module.dispatch_panel_tool = original_dispatch
+    from verify_usage_dialog import verify_usage_dialog
+    from verify_evidence_coverage import verify_evidence_coverage
+    verify_usage_dialog(panel, preview)
+    verify_evidence_coverage()
     verify_models()
     verify_stop()
     run_panel_checks(panel, lambda: (len(requests), len(extractions), len(captures)), preview)
+    from verify_inspection_view import verify_inspection_view
+    verify_inspection_view(panel, preview)
 
 
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preview")
+    parser.add_argument("--dark", action="store_true", help="Use a dark Qt palette in the isolated GUI.")
     parser.add_argument("--panel-only", action="store_true", help="Run local evidence and activity checks only.")
     parser.add_argument("--models-only", action="store_true", help="Run only native and assembly GUI checks.")
     parser.add_argument("--examples", type=Path, help="New directory for the synthetic FCStd examples.")
@@ -1227,7 +1290,7 @@ if __name__ == "__main__":
         home = Path(directory)
         _isolated_home(home)
         try:
-            run(home, args.preview, args.editor_preview, args.models_only, args.examples, args.panel_only)
+            run(home, args.preview, args.editor_preview, args.models_only, args.examples, args.panel_only, args.dark)
         finally:
             import FreeCAD
             if FreeCAD.GuiUp:

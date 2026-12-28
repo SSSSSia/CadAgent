@@ -42,6 +42,10 @@ def _detach(watch):
 
 class _PanelInspectionMixin:
     def _setup_inspection(self):
+        from ui.inspection_view import InspectionView
+        self._locator = InspectionView()
+        self.destroyed.connect(lambda *_args, loc=self._locator: loc.clear())
+        self.visibilityChanged.connect(self._on_dock_visibility)
         self._watch = EvidenceWatch()
         FreeCAD.addDocumentObserver(self._watch)
         self.destroyed.connect(lambda *_args, watch=self._watch: _detach(watch))
@@ -53,6 +57,7 @@ class _PanelInspectionMixin:
         self._inspection_timer.start()
 
     def _reset_inspection(self, historical=False):
+        self._clear_location()
         self._watch.reset()
         self._watch_index = None
         self._active_doc_id = None
@@ -62,6 +67,9 @@ class _PanelInspectionMixin:
         self._request_text = ""
         self._restoring = historical
         self._journal = Journal("history" if historical else "empty")
+        self.token_label.clear()
+        self.token_label.setToolTip("")
+        self._status_reset()
         self._tool_start = None
         self._turn_note = ""
         self.report_combo.clear()
@@ -80,6 +88,7 @@ class _PanelInspectionMixin:
         self._finish_history_display()
 
     def _begin_activity(self, mode="agent", limit=0):
+        self._clear_location()
         self._poll_inspection()
         self._journal = Journal(mode, limit)
         self._draft_index = None
@@ -100,18 +109,51 @@ class _PanelInspectionMixin:
         elapsed = time.monotonic() - self._tool_start if self._tool_start is not None else None
         self._tool_start = None
         self._journal.tool(feedback, elapsed)
+        if name == "apply_features" and not self._restoring:
+            from ui.process_graph import failed_node
+            self._journal.entries[-1]["feature_node"] = failed_node(result) if is_error else ""
         if not self._restoring:
             self._render_activity()
             if self._turn_active:
                 self._refresh_banner()
         return feedback
 
+    def _open_process(self):
+        if self._turn_active or getattr(self, "_local_running", False):
+            return
+        from ui.process_dialog import ProcessDialog
+        from agent.tools import get_feature_editor_state
+        try:
+            state = get_feature_editor_state()
+        except (ValueError, RuntimeError, AttributeError, ReferenceError, RecursionError):
+            state = None
+        self._exec_dialog(ProcessDialog(self, state, self._journal))
+
+    def _open_history(self):
+        from ui.usage_dialog import UsageDialog
+        self._exec_dialog(UsageDialog(self, self._session.turn_stats))
+
+    @staticmethod
+    def _exec_dialog(dialog):
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
     def _open_usage(self):
         self._journal.show_usage = True
         self.pages.setCurrentIndex(2)
         self._render_activity(top=True)
 
+    def _on_dock_visibility(self, visible):
+        if not visible:
+            self._clear_location()
+        elif hasattr(self, "_restoring"):
+            self._poll_inspection()
+
     def _on_page(self, index):
+        if index != 1:
+            self._clear_location()
         self._poll_inspection()
         if index == 2:
             self._render_activity()
@@ -153,6 +195,7 @@ class _PanelInspectionMixin:
             self._refresh_banner()
 
     def _invalidate_evidence(self):
+        self._clear_location()
         if self._watch_index is not None:
             at = self._watch_index
             self._reports[at]["stale"] = True
@@ -309,7 +352,62 @@ class _PanelInspectionMixin:
         dialog.exec()
         dialog.deleteLater()
 
+    def _clear_location(self):
+        self._locator.clear()
+        restore_order = getattr(self, "_related_rows", ())
+        self._related_rows = ()
+        self.btn_clear_highlight.setEnabled(False)
+        self.locate_hint.clear()
+        self.locate_hint.hide()
+        if restore_order:
+            self._render_checks(self.report_combo.currentIndex())
+
+    def _location_result(self, text, active):
+        self.locate_hint.setText(text)
+        self.locate_hint.setVisible(bool(text))
+        self.btn_clear_highlight.setEnabled(bool(active or self._related_rows))
+
+    def _current_check(self):
+        self._poll_inspection()
+        index = self.report_combo.currentIndex()
+        if (self._turn_active or getattr(self, "_local_running", False)
+                or self.pages.currentIndex() != 1 or not self.isVisible()
+                or index != self._watch_index or index != len(self._reports) - 1):
+            return None
+        report = self._reports[index]
+        return report if self._can_link(report, index) else None
+
+    def _can_link(self, report, index):
+        return (index == self._watch_index and _status(report)["state"] in ("verified", "failed", "partial")
+                and not any(report.get(key) for key in ("_reading", "historical", "stale", "restored", "restore_failed")))
+
+    def _on_geometry_link(self, url):
+        from ui.inspection_view import linkable_rows
+        action, index = url.scheme(), url.path()
+        if action not in ("highlight", "locate") or not index.isascii() or not index.isdecimal() or len(index) > 6:
+            return
+        report = self._current_check()
+        if not report or int(index) not in linkable_rows(report):
+            return
+        self._locator.clear()
+        faces = self._locator.highlight(report, self._watch, int(index), fit=action == "locate")
+        self._location_result(self._locator.message, faces)
+
+    def _find_selected(self):
+        report = self._current_check()
+        if report:
+            self._locator.clear()
+            self._related_rows = self._locator.related(report, self._watch)
+            count = len(self._related_rows)
+            self._render_checks(self.report_combo.currentIndex())
+            self._location_result(t("view_found", count=count) if count else self._locator.message, count)
+
     def _select_report(self, index):
+        self._clear_location()
+        self._render_checks(index)
+
+    def _render_checks(self, index):
+        from ui.inspection_view import linkable_rows
         valid = 0 <= index < len(self._reports)
         self.report_combo.setVisible(valid)
         report = self._reports[index] if valid else {}
@@ -319,13 +417,16 @@ class _PanelInspectionMixin:
                                     and bool(report.get("_request")))
         self.btn_suggest.setText(t("panel_action" if state == "partial" else "panel_correction"))
         self.btn_suggest.setEnabled(not self._turn_active)
+        links = linkable_rows(report) if valid and self._can_link(report, index) else ()
+        self.btn_related.setVisible(bool(links))
+        self.btn_clear_highlight.setVisible(bool(links))
         entry = report.get("_reading")
         if isinstance(entry, Reading):
             html = f'<b>{escape(_status(report)["title"])}</b><p>{escape(entry.summary)}</p>'
             html += "<p>" + escape(_status(report)["detail"]) + "</p>"
             html += "<p>" + escape(entry.detail).replace("\n", "<br>") + "</p>"
         else:
-            html = render_design_report(report, self._get_colors(), compact=True)
+            html = render_design_report(report, self._get_colors(), compact=True, links=links, related=self._related_rows)
         self.check_display.setHtml(html or escape(t("panel_no_evidence")))
         self.check_display.verticalScrollBar().setValue(0)
 

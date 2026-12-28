@@ -103,6 +103,18 @@ The top strip shows the current verification state. A verified result covers the
 - **Activity** separates logical text requests from tool calls. **Usage** shows reported input, output and total tokens alongside the number of calls that supplied each figure. The footer shows a context estimate. The text count includes extraction and excludes vision requests and HTTP retries. A dash means data is unavailable. Restoring a session shows up to 200 recent tool records without estimating past usage.
 - **Measure** reads the current solid locally and keeps your draft. The local comparison command currently takes Chinese input, such as `核对当前模型的整体尺寸是否为 40×25×8 mm`. Each local reading covers only the values it measured.
 
+### Linking checks to geometry
+
+In **Checks**, use **Highlight** to mark matching faces temporarily or **Zoom to feature** to frame them. Select a face or an edge in FreeCAD and use **Find selected geometry** to bring matching checks to the top. Clear the highlight or leave Checks to remove the overlay. The geometry, existing selection and undo history stay intact. The camera keeps the last framing.
+
+Location requires independent remeasurement and an unambiguous match on the current single solid. Historical, rejected and ambiguous results cannot locate a face. Checks for uniform circular groups compare the wording with the measured axis, count, center, diameters, spacing and through depth. Missing evidence keeps the check open.
+
+- **Parameters** supports search by name or input path, filters, old and new values and downstream impact. Hidden edits remain in the draft. Unknown units are shown as a dash. Preview material changes and differences from prior requirements before applying intentional edits.
+- **Activity → Feature graph** shows the active object's saved graph. Select a node to inspect upstream inputs, downstream consumers and direct drivers. Review rejected operations and subsequent attempts in the second tab. The graph shows design values. Dependencies are not inferred for scripts or imported solids without a saved plan.
+- **Activity → Session usage** keeps numerical summaries for up to 200 closed Agent turns per session. Automatic local edits are included. Standalone local commands are excluded. Old data is never inferred. Enter two rates per million tokens in the same currency to estimate text cost for fully reported input and output counts. Rates disappear when the dialog closes. The estimate excludes caching, tiers, vision and transport retries.
+
+From the plugin directory, run `..\..\bin\python.exe -I -B -X utf8 scripts/verify_workbench.py` with FreeCAD's interpreter. The test uses temporary documents and simulated providers. Add `--panel-only --dark` to check the narrow dark dock and viewport links.
+
 ### CAD tools and offline commands
 
 Use **CAD tools** next to the session selector or enter one of the commands below. These paths work offline. Native conversion and assembly use FreeCAD 1.1.1 modules. Finish any open feature edit first.
