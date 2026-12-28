@@ -8,6 +8,7 @@ from PySide6 import QtCore, QtWidgets
 
 from core.feature_plan import MAX_PATTERN_INSTANCES, PATTERN_OPS, compile_plan, impacted
 from ui.feature_preview import ADDED, REMOVED, FeaturePreview
+from ui.parameter_table import ParameterTable, tr
 from ui.panel_params import feature_error_message
 from ui.strings import t
 
@@ -80,7 +81,7 @@ class ParamsDialog(QtWidgets.QDialog):
     def __init__(self, parent, params: dict, can_rebuild: bool, *, feature_state=None):
         super().__init__(parent)
         self.setWindowTitle(t("params_title"))
-        self.setMinimumWidth(320)
+        self.setMinimumWidth(480)
         self._params = dict(params)
         self._can_rebuild = can_rebuild
         self._accepted_params: dict | None = None
@@ -90,7 +91,7 @@ class ParamsDialog(QtWidgets.QDialog):
 
         if self._plan is not None:
             self.setWindowTitle(f'{t("params_title")} · {feature_state["target"]}')
-            self.resize(580, 460)
+            self.resize(650, 555)
         elif not can_rebuild:
             note = QtWidgets.QLabel(t("params_no_history"))
             note.setWordWrap(True)
@@ -100,30 +101,22 @@ class ParamsDialog(QtWidgets.QDialog):
             note.setWordWrap(True)
             layout.addWidget(note)
 
-        self.table = QtWidgets.QTableWidget(len(params), 2, self)
-        self.table.setHorizontalHeaderLabels([t("param_col"), t("value_col")])
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(
-            QtWidgets.QAbstractItemView.EditTrigger.DoubleClicked
-            | QtWidgets.QAbstractItemView.EditTrigger.SelectedClicked
-        )
-        for row, (name, value) in enumerate(sorted(params.items())):
-            name_item = QtWidgets.QTableWidgetItem(name)
-            # Read-only name column
-            name_item.setFlags(
-                name_item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable
-            )
-            self.table.setItem(row, 0, name_item)
-            name_item.setToolTip(name)
-            self.table.setItem(row, 1, QtWidgets.QTableWidgetItem(str(value)))
-        self.table.setColumnWidth(0, 180 if self._plan else 110)
-        layout.addWidget(self.table)
+        self.editor = None
+        if params:
+            self.editor = ParameterTable(self, self._params, feature_state, layout)
+            self.table = self.editor.table
+            self.editor.reset.clicked.connect(self._reset_values)
+            if self._plan is None:
+                self.resize(520, 360)
+        else:
+            self.table = QtWidgets.QTableWidget(0, 2, self)
+            self.table.hide()
 
         if self._plan is not None:
-            self.table.setVisible(bool(params))
             self.feature_table = self._make_feature_table()
-            layout.addWidget(self.feature_table)
+            self.details = QtWidgets.QTabWidget(self)
+            self.details.addTab(self.feature_table, tr("重建范围", "Rebuild scope"))
+            layout.addWidget(self.details, 4)
 
         self.hint = QtWidgets.QLabel(t("params_hint"))
         self.hint.setTextFormat(QtCore.Qt.TextFormat.PlainText)
@@ -154,8 +147,7 @@ class ParamsDialog(QtWidgets.QDialog):
             self._report = QtWidgets.QTextBrowser(self)
             self._report.setOpenLinks(False)
             self._report.setMinimumHeight(120)
-            self._report.hide()
-            layout.addWidget(self._report)
+            self.details.addTab(self._report, tr("预览核对", "Preview checks"))
             self.finished.connect(self.clear_preview)
         self._ok_button = buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
         self._ok_button.setText(t("rebuild"))
@@ -165,15 +157,31 @@ class ParamsDialog(QtWidgets.QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-        if self._plan is not None:
-            self.table.itemChanged.connect(self._edit_changed)
-            self._edit_changed()
+        self.table.itemChanged.connect(self._edit_changed)
+        self._edit_changed()
+
+    def keyPressEvent(self, event):
+        # Qt forwards Return from a search field to the default dialog button.
+        # Filtering must never apply a hidden pending edit.
+        if (self.editor and self.focusWidget() is self.editor.search
+                and event.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter)):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _reset_values(self):
+        self.editor.restore()
+        self._edit_changed()
 
     def set_preview_provider(self, provider):
         self._preview_provider = provider
         self._edit_changed()
 
     def _edit_changed(self, _item=None):
+        if self.editor:
+            self.editor.refresh(_number)
+        if self._plan is None:
+            return
         self.clear_preview()
         self._preview_button.setEnabled(bool(self._preview()) and self._preview_provider is not None)
 
@@ -184,6 +192,11 @@ class ParamsDialog(QtWidgets.QDialog):
         self._legend.hide()
         self._report.clear()
         self._report.hide()
+        if hasattr(self, "details"):
+            self.details.setCurrentIndex(0)
+            self.details.setTabEnabled(1, False)
+            if self.editor:
+                self.editor.remind()
 
     def _check_preview(self):
         if not self._overlay.current():
@@ -210,8 +223,13 @@ class ParamsDialog(QtWidgets.QDialog):
             )
             self._legend.show()
             report = render_design_report(result.get("report"), get_theme_colors(self.palette()))
+            if getattr(self, "editor", None):
+                self.editor.remind(preview=True, report=result.get("report"))
             if report:
                 self._report.setHtml(f'<b>{escape(t("feature_preview_report"))}</b>' + report)
+                if hasattr(self, "details"):
+                    self.details.setTabEnabled(1, True)
+                    self.details.setCurrentIndex(1)
                 self._report.show()
             self._watch.start()
             self._move_beside_preview()
