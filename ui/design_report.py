@@ -35,19 +35,19 @@ _GAP_LABELS = {
 }
 
 
-def render_design_report(report: dict, colors: ThemeColors, *, compact=False, stale=False) -> str:
+def render_design_report(report: dict, colors: ThemeColors, *, compact=False, stale=False, links=(), related=()) -> str:
     """Keep each measured condition separate, including shared request excerpts."""
     if not isinstance(report, dict) or not isinstance(report.get("rows"), list):
         return ""
     state = summarize_report(report, stale=stale)["state"]
     if state == "empty":
         return ""
-    rows = list(report_rows(report))
+    rows = [(i, row, status) for i, (row, status) in enumerate(report_rows(report))]
     coverage = report.get("coverage")
     gaps = report.get("gaps")
     reasons = gaps.get("reasons") if isinstance(gaps, dict) else None
-    sources = Counter(_source(row) for row, _ in rows)
-    rows.sort(key=lambda pair: (_PRIORITY[pair[1]], pair[0].get("status") == "pass"))
+    sources = Counter(_source(row) for _, row, _ in rows)
+    rows.sort(key=lambda pair: (pair[0] not in related, _PRIORITY[pair[2]], pair[1].get("status") == "pass"))
     past = state in ("historical", "stale")
     palette = {
         "fail": colors.status_error,
@@ -100,7 +100,7 @@ def render_design_report(report: dict, colors: ThemeColors, *, compact=False, st
             f'<td width="25%">{escape(t("design_status"))}</td></tr>',
         ])
     sep = "&nbsp;&nbsp;" if compact else "<br>"
-    for i, (row, status) in enumerate(rows):
+    for i, (original_index, row, status) in enumerate(rows):
         source = _source(row)
         measured = row.get("measured")
         actual = _text(str(measured), compact) if type(measured) in (str, int, float) and measured != "" else "—"
@@ -127,6 +127,13 @@ def render_design_report(report: dict, colors: ThemeColors, *, compact=False, st
         mark = f'<b style="color:{palette[status]};">{escape(t("design_" + status))}</b>'
         if compact:
             bg = colors.preview_bg if i % 2 else colors.chat_bg
+            if original_index in links and not past and not notice:
+                if original_index in related:
+                    bg = colors.user_bubble_bg
+                    mark = escape(t("view_related")) + " · " + mark
+                actual += '<br>' + '&nbsp;&nbsp;&nbsp;·&nbsp;&nbsp;&nbsp;'.join(
+                    f'<a style="color:{colors.button_primary}" href="{action}:{original_index}">{escape(t(key))}</a>'
+                    for action, key in (("highlight", "view_highlight"), ("locate", "view_locate")))
             html.append(
                 f'<tr><td bgcolor="{bg}">{mark}&nbsp;&nbsp;{original}<br>'
                 f'<span style="color:{colors.status_idle};">{escape(measured_header)}</span>&nbsp;&nbsp;{actual}</td></tr>'
