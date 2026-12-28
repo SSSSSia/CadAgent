@@ -120,7 +120,7 @@ def test_uncertain_rollback_wins_and_legacy_data_is_safe(monkeypatch):
 def test_no_placeholder_needed_for_turn_messages(monkeypatch):
     from ui.strings import t
     monkeypatch.setenv("CADAGENT_LANG", "zh")
-    assert t("design_restored") == "本次候选修改已回滚，表中为被拒结果。"
+    assert t("design_restored") == "修改已回滚，已恢复上一版。"
     assert "未进行修改" in t("design_conflict")
     assert "请检查" in t("design_restore_failed")
     assert "已失效" in t("design_superseded")

@@ -29,7 +29,9 @@ def check_draft(panel, preview, name):
     panel.text_input.setPlainText("Do not overwrite")
     panel.btn_suggest.click()
     assert panel.text_input.toPlainText() == "Do not overwrite"
+    assert panel.draft_hint.isVisible() and t("panel_draft_busy") not in panel.chat_display.toPlainText()
     panel.text_input.clear()
+    assert not panel.draft_hint.isVisible()
     panel.pages.setCurrentIndex(1)
     panel.btn_suggest.click()
     assert panel.text_input.toPlainText() in (t("panel_retry_body"), t("panel_draft_body"))
@@ -109,13 +111,20 @@ def run_panel_checks(panel, counters, preview):
         if result:
             old_session.add_tool_result("again", result)
     old_session.add_assistant_message({"content": "Unverified final claim"})
-    old_session.design_reports = [dict(report, after=3),
+    mismatch = dict(report, after=3, host_summary=True, rows=[{"status": "fail"}])
+    old_session.design_reports = [mismatch,
                                   dict(report, after=old_session.message_count(), defer_reply=True,
                                        coverage={"complete": False})]
     panel._restore_chat_display(ChatSession.from_dict(old_session.to_dict()))
     check(dict(report, historical=True))
     assert [e["status"] for e in panel._journal.entries] == ["failed", "ok", "unknown"]
-    assert panel.chat_display.toPlainText().count("执行脚本") == 3
+    assert "执行脚本" not in panel.chat_display.toPlainText()
+    assert summarize_report(mismatch)["title"] in panel.chat_display.toPlainText()
+    assert summarize_report(old_session.design_reports[-1])["title"] in panel.chat_display.toPlainText()
+    assert summarize_report(report)["title"] not in panel.chat_display.toPlainText()
+    panel.pages.setCurrentIndex(2)
+    assert panel.steps_display.toPlainText().count("执行脚本") == 3
+    panel.pages.setCurrentIndex(0)
     assert panel._reply_notes[-1] == "Unverified final claim"
     assert "Unverified final claim" not in panel.chat_display.toPlainText()
     assert t("design_covered") not in panel.check_display.toPlainText()
@@ -133,6 +142,8 @@ def run_panel_checks(panel, counters, preview):
     assert not panel._turn_active and panel.text_input.toPlainText() == "preserved draft"
     assert panel.model_status.text() == t("panel_preview_only")
     assert "46 × 22 × 17" in panel.chat_display.toPlainText()
+    assert t("panel_meas_cmd") not in panel.chat_display.toPlainText()
+    assert t("local_measure") not in panel.chat_display.toPlainText()
     assert panel._journal.requests == 0 and panel._journal.tools == 1
     panel.text_input.clear()
     panel._append_design_report(report)

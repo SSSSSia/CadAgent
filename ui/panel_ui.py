@@ -24,8 +24,24 @@ class _ElidedLabel(W.QLabel):
         painter.end()
 
 
+class _ElidedCombo(W.QComboBox):
+    """Keep the full item in the popup and fit the closed label to the dock."""
+
+    def paintEvent(self, event):
+        option = W.QStyleOptionComboBox()
+        self.initStyleOption(option)
+        style = W.QStyle
+        rect = self.style().subControlRect(style.CC_ComboBox, option, style.SC_ComboBoxEditField, self)
+        option.currentText = self.fontMetrics().elidedText(
+            option.currentText, QtCore.Qt.ElideRight, max(0, rect.width() - 6))
+        painter = W.QStylePainter(self)
+        painter.drawComplexControl(style.CC_ComboBox, option)
+        painter.drawControl(style.CE_ComboBoxLabel, option)
+        painter.end()
+
+
 def _combo():
-    combo = W.QComboBox()
+    combo = _ElidedCombo()
     combo.setSizeAdjustPolicy(W.QComboBox.AdjustToMinimumContentsLengthWithIcon)
     combo.setMinimumContentsLength(6)
     combo.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Fixed)
@@ -168,7 +184,7 @@ class _PanelUIMixin:
         self.btn_undo.setEnabled(False)
         self.params_label = _ElidedLabel()
         self.params_label.hide()
-        tools.addWidget(self.params_label, 1)
+        activity_layout.addWidget(self.params_label)
         self.btn_stop = _button("stop", self._on_stop, "panel_stop_hint")
         self.btn_stop.setObjectName("StopAction")
         self.btn_stop.hide()
@@ -176,6 +192,10 @@ class _PanelUIMixin:
         tools.addWidget(self.btn_stop)
         layout.addLayout(tools)
 
+        self.draft_hint = W.QLabel(t("panel_draft_busy"))
+        self.draft_hint.setWordWrap(True)
+        self.draft_hint.hide()
+        layout.addWidget(self.draft_hint)
         composer = W.QHBoxLayout()
         self.text_input = W.QTextEdit()
         self.text_input.setPlaceholderText(t("panel_input"))
@@ -183,6 +203,7 @@ class _PanelUIMixin:
         self.text_input.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.text_input.setFixedHeight(48)
         self.text_input.textChanged.connect(self._on_input_text_changed)
+        self.text_input.textChanged.connect(self.draft_hint.hide)
         self.text_input.installEventFilter(self)
         composer.addWidget(self.text_input, 1)
         self.btn_attach = _button("panel_attach", self._on_attach_image, "attach_tip")
@@ -203,14 +224,14 @@ class _PanelUIMixin:
         self.btn_usage.setFlat(True)
         self.btn_usage.setObjectName("UsageButton")
         status.addWidget(self.status_label, 7)
-        status.addWidget(self.token_label, 5)
+        activity_layout.addWidget(self.token_label)
         status.addWidget(self.btn_usage)
         layout.addLayout(status)
         self.setWidget(self.container)
         self._setup_status()
         self._apply_dynamic_styles()
         self._setup_inspection()
-        self._append_system_msg(t("welcome"))
+        self.chat_display.setPlaceholderText(t("welcome"))
         self._refresh_session_list()
         self._update_undo_button_state()
 

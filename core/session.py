@@ -50,6 +50,9 @@ class ChatSession:
         self.session_id = uuid.uuid4().hex[:12]
         self.created_at = datetime.now().isoformat()
         self.messages: list[dict] = []
+        # Host feedback travels under the API's user role. Track its source
+        # separately so provider messages stay unchanged, including on reload.
+        self.feedback: dict[int, str] = {}
         self.summary: str = ""
         self.document_state: str = ""
         self.last_mode: str = "auto"
@@ -94,11 +97,20 @@ class ChatSession:
                 self.messages[0] = {"role": "system", "content": prompt}
             else:
                 self.messages.insert(0, {"role": "system", "content": prompt})
+                self.feedback = {pos + 1: tool for pos, tool in self.feedback.items()}
+                for report in self.design_reports:
+                    report["after"] += 1
 
     def add_user_message(self, text: str):
         """添加用户消息。"""
         with self._lock:
             self.messages.append({"role": "user", "content": text})
+
+    def add_feedback(self, text: str, *, tool: str = ""):
+        """Record a retry instruction or a ReAct result, using one-based message positions."""
+        with self._lock:
+            self.messages.append({"role": "user", "content": text})
+            self.feedback[len(self.messages)] = tool
 
     def add_assistant_message(self, msg: dict):
         """添加 assistant 消息（可能含 tool_calls）。"""
@@ -149,13 +161,15 @@ class ChatSession:
 
     def user_turn_count(self) -> int:
         """返回用户发送的消息数。"""
-        return sum(1 for m in self.messages if m.get("role") == "user")
+        return sum(1 for pos, m in enumerate(self.messages, 1)
+                   if m.get("role") == "user" and pos not in self.feedback)
 
     def clear(self):
         """清空会话（保留 system prompt）。"""
         with self._lock:
             system = self._system_prompt
             self.messages.clear()
+            self.feedback.clear()
             self.summary = ""
             self.document_state = ""
             self.parameters = {}
@@ -180,6 +194,7 @@ class ChatSession:
             "document_state": self.document_state,
             "last_mode": self.last_mode,
             "messages": self.messages,
+            "feedback": [[pos, tool] for pos, tool in self.feedback.items()],
             "parameters": self.parameters,
             "code_history": [list(entry) for entry in self.code_history],
             "persistent_vars": self.persistent_vars,
@@ -196,6 +211,17 @@ class ChatSession:
         session.session_id = data.get("session_id", uuid.uuid4().hex[:12])
         session.created_at = data.get("created_at", datetime.now().isoformat())
         session.messages = data.get("messages", [])
+        session.feedback = {}
+        feedback = data.get("feedback")
+        if isinstance(feedback, list) and isinstance(session.messages, list):
+            for entry in feedback:
+                if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                    continue
+                pos, tool = entry
+                if (type(pos) is int and 0 < pos <= len(session.messages)
+                        and isinstance(tool, str) and isinstance(session.messages[pos - 1], dict)
+                        and session.messages[pos - 1].get("role") == "user"):
+                    session.feedback[pos] = tool
         session.summary = data.get("summary", "")
         session.document_state = data.get("document_state", "")
         session.last_mode = data.get("last_mode", "auto")

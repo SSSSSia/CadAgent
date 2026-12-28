@@ -378,13 +378,14 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         self.token_label.setToolTip(usage + "\n" + t(
             "turn_layers", estimate=sum(layers.values()), **layers,
         ))
+        self.btn_usage.setToolTip(self.token_label.toolTip())
 
     def _execute_action(self, action: LoopAction):
         if action.kind == LoopActionKind.CALL_LLM:
             self._start_llm_call(action)
         elif action.kind == LoopActionKind.EXECUTE_TOOLS:
-            if action.system_message:
-                self._append_system_msg(action.system_message)
+            if action.system_message and self._journal.entries:
+                self._journal.entries[-1]["advice"] = t("chat_mode_fallback")
             self._mode = self._loop.mode
             self._run_tool_calls(action)
         elif action.kind == LoopActionKind.FINISH:
@@ -399,9 +400,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         self._mode = self._loop.mode
 
         # Start streaming bubble (skip for react — needs full text before display)
-        if action.extracting:
-            self._append_system_msg(t("design_extracting"))
-        elif self._mode != "react":
+        if not action.extracting and self._mode != "react":
             self._start_streaming_bubble()
 
         self._update_token_label(action.token_used, action.token_budget, action.token_trimmed)
@@ -494,7 +493,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             # the chat as a final success message while the agent retries.
             has_streaming_text = bool(self._streaming_text and self._streaming_text.strip())
             action = self._loop.handle_stream_done(data, has_streaming_text)
-            rejected = (action.kind == LoopActionKind.CALL_LLM or
+            rejected = (action.kind != LoopActionKind.FINISH or
                         (action.kind == LoopActionKind.FINISH and not action.success
                          and not self._loop.stopped))
             report = self._loop.review.report if self._loop.review else None
@@ -616,8 +615,11 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         elif not action.success and action.summary in design_status:
             shown = t(design_status[action.summary])
             self._controller.session.add_assistant_message({"content": shown})
-        if not action.from_stream:
-            latest = self._loop.review.report if self._loop and self._loop.review else None
+        latest = self._loop.review.report if self._loop and self._loop.review else None
+        # One host summary per report. Keep model context unchanged.
+        concise = bool(latest and (action.verified_count or action.summary in (
+            "design_unknown", "design_fail", "design_restored", "design_restore_failed")))
+        if not action.from_stream and not concise:
             if action.success and latest and summarize_report(latest)["state"] != "verified":
                 self._defer_reply(shown)
             else:
@@ -625,8 +627,10 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         report = None
         if self._loop and self._loop.review and self._loop.review.report:
             report = self._loop.review.report
-            self._append_design_report(report)
+            self._append_design_report(dict(report, _caption=shown) if concise else report)
             persisted = {**report, "after": self._session.message_count()}
+            if concise:
+                persisted["host_summary"] = True
             if action.success and summarize_report(report)["state"] != "verified":
                 persisted["defer_reply"] = True
             self._session.design_reports.append(persisted)
@@ -672,20 +676,17 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         self._status_timer.stop()
         total_elapsed = time.time() - self._loop.start_time if self._loop else 0
         elapsed_str = self._format_elapsed(total_elapsed)
-        turns = self._controller.session.user_turn_count()
         if self._loop:
             self._show_turn_usage()
-        iters = self._loop.budget.calls if self._loop else 0
-        fields = {"elapsed": elapsed_str, "iters": iters, "turns": turns}
         if action.summary == "Stopped by user.":
-            self._status_finish(False, t("status_interrupted", **fields))
+            self._status_finish(False, t("status_interrupted", elapsed=elapsed_str))
         elif ((action.summary in ("design_unknown", "design_stalled") and not action.success)
               or (action.success and report and summarize_report(report)["state"] != "verified")):
-            self._status_finish(None, t("status_unverified", **fields))
+            self._status_finish(None, t("status_unverified", elapsed=elapsed_str))
         elif action.success:
-            self._status_finish(True, t("status_done", **fields))
+            self._status_finish(True, t("status_done", elapsed=elapsed_str))
         else:
-            self._status_finish(False, t("status_failed", **fields))
+            self._status_finish(False, t("status_failed", elapsed=elapsed_str))
 
         self._turn_active = False
         self._set_running(False)

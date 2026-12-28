@@ -6,7 +6,6 @@ from PySide6.QtGui import QTextCursor
 
 from ui.chat_renderer import esc, markdown_to_html
 from ui.report_state import summarize_report
-from ui.strings import t
 
 
 class _PanelStreamMixin:
@@ -16,41 +15,26 @@ class _PanelStreamMixin:
 
     def _append_user_msg(self, text):
         c = self._get_colors()
-        text = text.strip()
+        body = esc(text.strip())
         self._insert_html(
-            f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
-            f'<td style="background-color:{c.user_bubble_bg}; padding:8px 12px;">'
-            f'<b style="color:{c.user_bubble_text};">{t("panel_user")}</b>&nbsp;&nbsp;{esc(text)}'
-            f'</td></tr></table>'
+            f'<table width="100%" cellspacing="0" cellpadding="0"><tr><td width="8%"></td>'
+            f'<td bgcolor="{c.user_bubble_bg}" style="padding:10px 12px;color:{c.text}">{body}</td>'
+            '</tr></table>'
         )
-        self._scroll_bottom()
+
+    def _agent_html(self, text):
+        c = self._get_colors()
+        body = markdown_to_html(text, colors={"code_bg": c.code_bg, "code_border": c.code_border})
+        return (f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
+                f'<td style="padding:10px 6px;color:{c.text}">{body}</td></tr></table>')
 
     def _append_agent_msg(self, text):
-        c = self._get_colors()
-        html = markdown_to_html(text, colors={"code_bg": c.code_bg, "code_border": c.code_border})
-        self._insert_html(
-            f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
-            f'<td style="background-color:{c.agent_bubble_bg}; padding:8px 12px; '
-            f'border-left:3px solid {c.agent_bubble_border};">'
-            f'<b style="color:{c.agent_bubble_text};">CadAgent</b><br>'
-            f'{html}'
-            f'</td></tr></table>'
-        )
-        self._scroll_bottom()
+        if text:
+            self._insert_html(self._agent_html(text))
 
     def _append_tool_msg(self, iteration, name, desc, _full_result, is_error):
-        info = self._record_tool(name, _full_result, is_error, desc)
-        status = info["status"]
-        if not self._restoring and status not in ("failed", "unknown", "observed"):
-            return
-        c = self._get_colors()
-        color = c.status_error if status == "failed" else c.status_idle
-        status_key = {"failed": "panel_bad", "unknown": "panel_unknown", "observed": "panel_observed",
-                      "checked": "panel_checked"}.get(status, "panel_done")
-        text = " · ".join((info["label"], t(status_key)))
-        if status in ("failed", "unknown", "observed") and info["detail"]:
-            text += "　" + info["detail"]
-        self._insert_html(f'<div style="font-size:12px;color:{color};">{esc(text)}</div>')
+        # Keep all tool attempts in Activity. The host verdict remains in chat.
+        self._record_tool(name, _full_result, is_error, desc)
 
     def _append_design_report(self, report: dict):
         if summarize_report(report)["state"] != "empty":
@@ -59,7 +43,7 @@ class _PanelStreamMixin:
     def _append_system_msg(self, text):
         c = self._get_colors()
         self._insert_html(
-            f'<div style="margin:4px 0; color:{c.system_text}; font-style:italic; '
+            f'<div style="margin:4px 0; color:{c.system_text}; '
             f'font-size:12px; text-align:center;">{esc(text)}</div>'
         )
         self._scroll_bottom()
@@ -118,10 +102,8 @@ class _PanelStreamMixin:
         cursor = self.chat_display.textCursor()
         cursor.movePosition(cursor.MoveOperation.End)
         self._stream_replace_start = cursor.position()
-        self._append_agent_msg("")
-        cursor = self.chat_display.textCursor()
-        cursor.movePosition(cursor.MoveOperation.End)
-        self._stream_replace_end = cursor.position()
+        # Insert only on the first text chunk, never an empty bubble.
+        self._stream_replace_end = self._stream_replace_start
         self._bubble_active = True
 
     def _on_stream_chunk(self, delta_text, thread=None):
@@ -155,19 +137,7 @@ class _PanelStreamMixin:
         end = min(self._stream_replace_end, max(0, max_pos))
         if end < start:
             end = start
-        c = self._get_colors()
-        html = markdown_to_html(
-            self._streaming_text,
-            colors={"code_bg": c.code_bg, "code_border": c.code_border},
-        )
-        bubble = (
-            f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
-            f'<td style="background-color:{c.agent_bubble_bg}; padding:8px 12px; '
-            f'border-left:3px solid {c.agent_bubble_border};">'
-            f'<b style="color:{c.agent_bubble_text};">CadAgent</b><br>'
-            f'{html}'
-            f'</td></tr></table>'
-        )
+        bubble = self._agent_html(self._streaming_text)
         cursor = QTextCursor(doc)
         cursor.setPosition(start)
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)

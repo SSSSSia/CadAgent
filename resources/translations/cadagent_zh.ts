@@ -50,7 +50,7 @@
 </message>
 <message>
 <source>Show model reply (not verification)</source>
-<translation>展开模型回复（仅供参考）</translation>
+<translation>模型回复（仅供参考）</translation>
 <!-- key:read_agent -->
 </message>
 <message>
@@ -60,7 +60,7 @@
 </message>
 <message>
 <source>Some requirements remain unverified. See Checks for details.</source>
-<translation>仍有要求未能核对。请在「核对」页查看原因。</translation>
+<translation>部分要求未能核对。</translation>
 <!-- key:read_partial -->
 </message>
 <message>
@@ -132,6 +132,16 @@
 <source>Clear both the temporary highlight and the selection filter.</source>
 <translation>清除临时高亮和选择关联。</translation>
 <!-- key:view_clear_tip -->
+</message>
+<message>
+<source>Tool calling is unavailable. Switched to text-based tool requests.</source>
+<translation>当前模型不支持工具调用，已改用文本指令。</translation>
+<!-- key:chat_mode_fallback -->
+</message>
+<message>
+<source>View checks</source>
+<translation>逐项核对</translation>
+<!-- key:chat_report -->
 </message>
 <message>
 <source>Session menu</source>
@@ -254,8 +264,8 @@
 <!-- key:panel_draft_busy -->
 </message>
 <message>
-<source>Describe a part or a change…</source>
-<translation>描述要创建的零件或需要修改的内容…</translation>
+<source>Describe a part or edit…</source>
+<translation>描述模型或修改要求…</translation>
 <!-- key:panel_input -->
 </message>
 <message>
@@ -638,8 +648,8 @@
 <!-- key:design_historical -->
 </message>
 <message>
-<source>The candidate was rolled back. The table shows the rejected result.</source>
-<translation>本次候选修改已回滚，表中为被拒结果。</translation>
+<source>The change was rolled back to the previous revision.</source>
+<translation>修改已回滚，已恢复上一版。</translation>
 <!-- key:design_restored -->
 </message>
 <message>
@@ -658,13 +668,13 @@
 <!-- key:design_superseded -->
 </message>
 <message>
-<source>Some requirements could not be verified. See the measurements below.</source>
-<translation>部分要求未能确认，请查看下方核对结果。</translation>
+<source>Some requirements remain unverified.</source>
+<translation>部分要求未能确认。</translation>
 <!-- key:design_unresolved -->
 </message>
 <message>
-<source>Checked all {count} extracted geometric constraints against the current solid.</source>
-<translation>已依据当前实体复核全部 {count} 项已提取的几何约束。</translation>
+<source>Checked {count} geometric requirements.</source>
+<translation>已核对 {count} 项几何要求。</translation>
 <!-- key:design_measured_complete -->
 </message>
 <message>
@@ -1075,8 +1085,8 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:request_limit -->
 </message>
 <message>
-<source>The model still differs from the request. See the measurements below.</source>
-<translation>模型与要求仍有偏差，请查看下方实测结果。</translation>
+<source>The measured result differs from the request.</source>
+<translation>实测结果与要求有偏差。</translation>
 <!-- key:design_discrepancy -->
 </message>
 <message>
@@ -1235,18 +1245,18 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:design_end_centers -->
 </message>
 <message>
-<source>Done  {elapsed}  {iters} requests  Turn {turns}</source>
-<translation>完成  {elapsed}  {iters} 次请求  第 {turns} 回合</translation>
+<source>Done  {elapsed}</source>
+<translation>完成  {elapsed}</translation>
 <!-- key:status_done -->
 </message>
 <message>
-<source>Failed  {elapsed}  {iters} requests  Turn {turns}</source>
-<translation>失败  {elapsed}  {iters} 次请求  第 {turns} 回合</translation>
+<source>Failed  {elapsed}</source>
+<translation>失败  {elapsed}</translation>
 <!-- key:status_failed -->
 </message>
 <message>
-<source>Interrupted  {elapsed}  {iters} requests  Turn {turns}</source>
-<translation>已中断  {elapsed}  {iters} 次请求  第 {turns} 回合</translation>
+<source>Interrupted  {elapsed}</source>
+<translation>已中断  {elapsed}</translation>
 <!-- key:status_interrupted -->
 </message>
 <message>

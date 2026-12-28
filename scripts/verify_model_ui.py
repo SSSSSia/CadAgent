@@ -135,7 +135,10 @@ def run_model_ui(root, panel, counters, preview=None, examples=None):
     assert editor_state(out)["plan"]["params"] == {"width": 36}, status
     assert editor_state(graph)["plan"] == plan
     assert math.isclose(out.Objects[0].Shape.Volume, expected)
-    assert panel.params_label.isVisible()
+    assert not panel.params_label.isVisible() and not panel.token_label.isVisible()
+    panel.pages.setCurrentIndex(2)
+    assert panel.params_label.isVisible() and panel.token_label.isVisible()
+    panel.pages.setCurrentIndex(0)
     if examples:
         out.saveAs(str(examples / "EditedGraph.FCStd"))
     # Exercise two real panel edits and undos on the *new* graph after

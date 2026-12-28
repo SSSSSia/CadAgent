@@ -126,19 +126,25 @@ class _PanelSessionMixin:
         for report in session.design_reports:
             reports.setdefault(report["after"], []).append(report)
         try:
-            steps = tool_steps(session.messages)
+            steps = tool_steps(session.messages, session.feedback)
             for index, msg in enumerate(session.messages, 1):
                 role = msg.get("role")
                 content = msg.get("content")
                 if not isinstance(content, str):
                     content = ""
-                if role == "user" and content:
+                if role == "user" and content and index not in session.feedback:
                     self._append_user_msg(content)
-                elif role == "assistant" and content:
-                    if any(r.get("defer_reply") is True for r in reports.get(index, ())):
+                elif (role == "assistant" and content and not msg.get("tool_calls")
+                      and not session.feedback.get(index + 1)):
+                    batch = reports.get(index, ())
+                    if any(r.get("defer_reply") is True for r in batch):
                         self._defer_reply(content)
-                    else:
-                        self._append_agent_msg(content)
+                    elif not any(r.get("host_summary") is True for r in batch):
+                        if "<tool" in content.lower():
+                            from agent.react_parser import strip_tool_tags
+                            content = strip_tool_tags(content)
+                        if content.strip():
+                            self._append_agent_msg(content)
                 for step in steps.get(index, ()):
                     self._append_tool_msg(*step)
                 for report in reports.get(index, ()):

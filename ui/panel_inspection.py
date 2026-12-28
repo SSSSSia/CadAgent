@@ -10,7 +10,7 @@ from PySide6 import QtCore, QtWidgets
 from ui.design_report import render_design_report
 from ui.evidence_watch import EvidenceWatch, marked_request
 from ui.local_reading import Reading, reading_summary
-from ui.report_state import report_rows, summarize_report
+from ui.report_state import summarize_report
 from ui.run_journal import Journal
 from ui.strings import t
 from ui.tool_feedback import tool_feedback
@@ -27,10 +27,6 @@ def _status(report):
     elif report.get("stale"):
         kind, title, detail = "stale", t("read_update"), t("gap_stale")
     return dict(state=kind, title=title, detail=detail, total=0 if entry.state == "observed" else 1)
-
-
-def _short(text, n):
-    return escape(text[:n] + ("…" if len(text) > n else ""))
 
 
 def _detach(watch):
@@ -63,6 +59,8 @@ class _PanelInspectionMixin:
         self._active_doc_id = None
         self._reports = []
         self._reply_notes = []
+        self._note_to_link = None
+        self.btn_usage.setToolTip("")
         self._draft_index = None
         self._request_text = ""
         self._restoring = historical
@@ -90,6 +88,8 @@ class _PanelInspectionMixin:
     def _begin_activity(self, mode="agent", limit=0):
         self._clear_location()
         self._poll_inspection()
+        self._note_to_link = None
+        self.btn_usage.setToolTip("")
         self._journal = Journal(mode, limit)
         self._draft_index = None
         self.btn_suggest.hide()
@@ -152,6 +152,7 @@ class _PanelInspectionMixin:
             self._poll_inspection()
 
     def _on_page(self, index):
+        self._refresh_banner()
         if index != 1:
             self._clear_location()
         self._poll_inspection()
@@ -170,7 +171,7 @@ class _PanelInspectionMixin:
     def _render_activity(self, *, top=False, keep=False):
         journal = self._journal
         count = len(journal.entries)
-        self.pages.setTabText(2, t("panel_steps") + (f" {count}" if count else ""))
+        self.pages.setTabToolTip(2, journal.heading())
         if self._restoring or (self.pages.currentIndex() != 2 and count):
             return
         bar = self.steps_display.verticalScrollBar()
@@ -212,7 +213,8 @@ class _PanelInspectionMixin:
     def _banner(self, title, detail, color, label=""):
         self.model_status.setText(title)
         self.model_detail.setText(detail)
-        self.model_detail.setVisible(bool(detail))
+        self.model_status.setToolTip(detail)
+        self.model_detail.setVisible(bool(detail) and self.pages.currentIndex() != 0)
         self.model_label.setText(label)
         self.model_label.setToolTip(escape(label))
         self.banner.setStyleSheet(
@@ -226,7 +228,9 @@ class _PanelInspectionMixin:
         label = current.Label if current else ""
         state = _status(self._reports[-1] if self._reports else {})
         kind = state["state"]
-        self.pages.setTabText(1, t("panel_checks") + (f' {state["total"]}' if state["total"] else ""))
+        self.pages.setTabToolTip(1, state["detail"])
+        self.banner.setVisible(self.pages.currentIndex() != 0 or self._turn_active
+                               or bool(self._turn_note) or kind != "empty")
         if self._turn_active:
             self._banner(t("panel_working"), self._journal.heading(), c.button_primary, label)
             return
@@ -305,41 +309,39 @@ class _PanelInspectionMixin:
         if isinstance(item.get("_reading"), Reading):
             return
         state = _status(item)
-        title = state["title"]
-        if item.get("historical"):
-            title = t("design_rollback_unknown") if item.get("restore_failed") else (
-                t("design_rejected") if item.get("restored") else "")
+        past = state["state"] == "historical"
+        text = "" if past else item.get("_caption", "")
+        if past:
+            # Keep warnings when replaying a turn without asserting that a
+            # previously checked object is still valid in the active document.
+            prior = summarize_report(dict(item, historical=False))
+            if prior["state"] == "restored":
+                text = t("design_rejected")
+            elif prior["state"] in ("failed", "partial", "stale", "restore_failed"):
+                text = prior["title"]
+            elif item.get("host_summary") is True:
+                text = prior["detail"]
+        elif state["state"] in ("stale", "restore_failed"):
+            text = state["title"]
+        elif self._note_to_link is not None:
+            text = t("read_partial")
         c = self._get_colors()
-        # Keep a neutral, dated link in the transcript. Green is reserved for current evidence.
-        link = escape(t("design_historical") if item.get("historical") else t("design_title"))
-        snippets = []
-        if state["state"] not in ("stale", "historical", "restore_failed"):
-            priority = {"fail": 0, "unknown": 1, "pass": 2}
-            rows = sorted(report_rows(item), key=lambda pair: (
-                priority[pair[1]], pair[0].get("kind") == "preserve", bool(pair[0].get("inherited"))))
-
-            for row, _ in rows[:2]:
-                source, measured = str(row.get("source") or ""), str(row.get("measured") or "")
-                if not source or not measured:
-                    continue
-                label = t("design_candidate" if item.get("restored") else "design_measured")
-                snippets.append(f'<tr><td width="38%" style="color:{c.status_idle}">{_short(source, 36)}</td>'
-                                f'<td>{escape(label)}　{_short(measured, 46)}</td></tr>')
+        link = escape(t("design_historical" if past else "chat_report"))
+        links = [f'<a style="color:{c.button_primary}" href="checks:{index}">{link} ›</a>']
+        if self._note_to_link is not None:
+            links.append(f'<a style="color:{c.button_primary}" href="reply:{self._note_to_link}">'
+                         f'{escape(t("read_agent"))}</a>')
+            self._note_to_link = None
+        body = escape(text) + "　" if text else ""
         self._insert_html(
-            f'<table width="100%" cellspacing="0" cellpadding="5" style="font-size:13px;">'
-            f'<tr><td colspan="2" style="color:{c.status_idle}">'
-            f'<a style="color:{c.button_primary}" href="checks:{index}">{link} #{index + 1}</a>　{escape(title)}　{escape(state["detail"])}</td></tr>'
-            + "".join(snippets) + '</table>')
+            f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
+            f'<td style="padding:11px 6px 16px;color:{c.text}">{body}'
+            f'<span style="font-size:13px">{"　".join(links)}</span></td></tr></table>')
 
     def _defer_reply(self, text):
-        # Partial completion is a host decision. Keep the model's prose accessible
-        # without displaying an unverified claim as the outcome of the request.
         if text:
+            self._note_to_link = len(self._reply_notes)
             self._reply_notes.append(text)
-            c = self._get_colors()
-            self._insert_html(f'<p>{escape(t("read_partial"))}　'
-                              f'<a style="color:{c.button_primary}" href="reply:{len(self._reply_notes) - 1}">'
-                              f'{escape(t("read_agent"))}</a></p>')
 
     def _open_note(self, text):
         dialog = QtWidgets.QDialog(self)
@@ -462,7 +464,7 @@ class _PanelInspectionMixin:
             return
         self.pages.setCurrentIndex(0)
         if self.text_input.toPlainText().strip():
-            self._append_system_msg(t("panel_draft_busy"))
+            self.draft_hint.show()
         else:
             self.text_input.setPlainText(t("panel_draft_body" if state == "partial" else "panel_retry_body"))
         self.text_input.setFocus()
@@ -505,7 +507,8 @@ class _PanelInspectionMixin:
         self._journal.expanded.add(self._journal.entries[-1]["id"])
         c = self._get_colors()
         color = c.status_error if mismatch else c.agent_bubble_text
-        self._insert_html(f'<div><b style="color:{color}">{escape(shown)}</b></div>')
+        self._insert_html(f'<table width="100%"><tr><td style="padding:8px 6px 12px;color:{color}">'
+                          f'{escape(shown)}</td></tr></table>')
         if mismatch:
             self.status_label.setToolTip(shown)
 

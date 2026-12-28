@@ -189,8 +189,9 @@ def test_committed_edit_reassesses_prior_requirements_without_publishing_another
     panel._recheck_manual_edit(scene.state)
     backend.assert_called_once_with(scene.state, previous)
     if available:
-        assert t("feature_recheck_report") in panel._insert_html.call_args.args[0]
-        panel._append_design_report.assert_called_once_with(report)
+        panel._insert_html.assert_not_called()
+        panel._append_design_report.assert_called_once_with(dict(report, _caption=t("feature_recheck_report")))
+        assert "_caption" not in report
     else:
         panel._append_design_report.assert_not_called()
         panel._append_system_msg.assert_called_once_with(t("feature_recheck_failed"))

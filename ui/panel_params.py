@@ -59,8 +59,7 @@ class _PanelParamsMixin:
             # The geometry was already committed. Its history must still advance.
             report = None
         if report and report.get("rows"):
-            self._insert_html(f'<p><b>{escape(t("feature_recheck_report"))}</b></p>')
-            self._append_design_report(report)
+            self._append_design_report(dict(report, _caption=t("feature_recheck_report")))
         elif previous.get("constraints"):
             self._append_system_msg(t("feature_recheck_failed"))
 
@@ -191,14 +190,13 @@ class _PanelParamsMixin:
             self._begin_activity("local")
         if not keep_input:
             self.text_input.clear()
-        self._append_user_msg("/assembly" if action.tool == "assembly" and action.args.get("text") else text)
+            self._append_user_msg("/assembly" if action.tool == "assembly" and action.args.get("text") else text)
         title = t({"set_view": "local_view", "verify_geometry": "local_measure",
                    "apply_features": "local_command", "native": "local_native",
                    "assembly": "local_assembly"}[action.tool])
         self.token_label.setText(t("local_usage"))
         self.token_label.setToolTip(title)
         self.token_label.setStyleSheet(f"color:{self._get_colors().token_ok}; font-size:10px;")
-        self._append_system_msg(title)
         self._local_running = True
         error, cancelled = None, False
         try:

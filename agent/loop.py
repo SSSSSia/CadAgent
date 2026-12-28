@@ -758,8 +758,8 @@ class AgentLoop:
             # A local action has no assistant tool call to pair with a response.
             if not self.local_edit:
                 if self._mode == "react":
-                    self._controller.session.add_user_message(
-                        f"[Tool Result for {ex.tool_name}]:\n{result_text}"
+                    self._controller.session.add_feedback(
+                        f"[Tool Result for {ex.tool_name}]:\n{result_text}", tool=ex.tool_name
                     )
                 else:
                     self._controller.session.add_tool_result(ex.tool_id, result_text)
@@ -1010,7 +1010,7 @@ class AgentLoop:
             if self._output_retry or any(self.tool_restriction(name, "{}") for name in missing):
                 return self._finish_action(success=False, summary="design_unknown", iterations=self._iteration)
             self._output_retry = True
-            self._controller.session.add_user_message(
+            self._controller.session.add_feedback(
                 "CAD QUALITY GATE: Missing successful actions on the current result: "
                 + ", ".join(missing) + ". Perform only these requested actions. Do not change the geometry."
             )
@@ -1061,7 +1061,7 @@ class AgentLoop:
                 "Use apply_features for supported edits or execute_code for other geometry. "
                 "Create or fix the requested geometry before claiming completion."
             )
-        self._controller.session.add_user_message(msg)
+        self._controller.session.add_feedback(msg)
         log_info(f"Quality gate blocked FINISH: {reason[:100]}")
         return self.prepare_llm_call()
 

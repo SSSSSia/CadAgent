@@ -35,8 +35,8 @@ def _status(content: str) -> bool | None:
     return None
 
 
-def tool_steps(messages: list[dict]) -> dict[int, list[ToolStep]]:
-    """Index native steps by original one-based message position.
+def tool_steps(messages: list[dict], feedback=None) -> dict[int, list[ToolStep]]:
+    """Index native steps and explicitly tagged ReAct results by message position.
 
     Only the contiguous tool replies following an assistant batch belong to it.
     IDs may be reused in later batches. Count matches on both sides before
@@ -45,6 +45,14 @@ def tool_steps(messages: list[dict]) -> dict[int, list[ToolStep]]:
     events = {}
     iteration = 0
     for index, msg in enumerate(messages, 1):
+        if feedback and feedback.get(index) and msg.get("role") == "user":
+            name = feedback[index]
+            prefix = f"[Tool Result for {name}]:\n"
+            text = _text(msg.get("content"))
+            result = text[len(prefix):] if text.startswith(prefix) else ""
+            iteration += 1
+            events[index] = [ToolStep(iteration, name, "", result, _status(result))]
+            continue
         calls = msg.get("tool_calls") if msg.get("role") == "assistant" else None
         if not isinstance(calls, list) or not calls:
             if msg.get("role") == "tool" and index not in events:

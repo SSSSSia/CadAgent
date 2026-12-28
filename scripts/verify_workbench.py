@@ -87,6 +87,8 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
                 "id": f"call{len(requests)}", "index": 0, "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)},
             }]}
+            if name == "capture_view":
+                delta["content"] = "Transient tool narration"
             reason = "tool_calls"
         if not isinstance(step, list):
             requests.append(payload)
@@ -367,6 +369,10 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     assert "核对未完成" in panel.model_status.text()
     assert "Finished." not in panel.chat_display.toPlainText() and panel._reply_notes[-1] == "Finished."
     assert not panel._journal.show_usage
+    assert "Transient tool narration" not in panel.chat_display.toPlainText()
+    assert "次请求" not in panel.status_label.text()
+    if preview:
+        capture(panel, preview, "partial")
     check_draft(panel, preview, "scope")
     assert report.get("defer_reply") is True
     assert '"kind": "bore_group"' not in panel.chat_display.toPlainText()
@@ -432,7 +438,9 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     assert not echoed.checked and not echoed.edited and "Generated stdout (unverified" in echoed
     fields = panel._loop.verification_notice[1]["fields"]
     assert "volume" in fields and "holes" not in fields
-    assert "只读结果，未核对目标值" in panel.chat_display.toPlainText()
+    assert any("只读结果，未核对目标值" in step["detail"] for step in panel._journal.entries)
+    assert "只读结果，未核对目标值" not in panel.chat_display.toPlainText()
+    assert "仅核对了" in panel.chat_display.toPlainText()
     # Precede the repair with a false "done" response. It must be rejected.
     send("请只报告实测结果：长20、宽12、高8。核对实体数量，不要改动模型。", [
         ("verify_geometry", {"object": "Missing", "size": [20, 12, 8]}), None,
@@ -485,9 +493,10 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     if preview:
         capture_panel(rejected_path)
     assert panel.model_status.text() == "修改已回滚", panel.model_status.text()
+    assert "protected_change" not in panel.chat_display.toPlainText()
+    assert "候选实测" not in panel.chat_display.toPlainText()
+    assert any("protected_change" in step["detail"] for step in panel._journal.entries)
     check_draft(panel, preview, "candidate")
-    if preview:
-        panel.chat_display.clear()
     send("只把宽改为18，其他保持不变", [execute("p=cq.Workplane().box(36,18,6)\ncq_show(p,'Body')")], measured=True)
     corrected = panel._session.design_reports[-1]
     assert corrected["revision"] == accepted["revision"] + 1
@@ -496,6 +505,7 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     assert any(r["kind"] == "preserve" for r in corrected["rows"])
     assert math.isclose(doc.Objects[0].Shape.Volume, 36 * 18 * 6)
     if preview:
+        assert panel.chat_display.toPlainText().count("逐项核对") == 2
         capture_panel(approved_path)
         panel.pages.setCurrentIndex(1)
         capture(panel, preview, "checks")
@@ -1219,7 +1229,15 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     import Part
     out = root / "delivered.step"
     saved = stamp()
+    turns = panel._session.user_turn_count()
     send("请导出当前实体为 STEP", [None, ("export_step", {"filename": str(out)})])
+    restored = ChatSession.from_dict(panel._session.to_dict())
+    assert restored.user_turn_count() == turns + 1
+    assert any("CAD QUALITY GATE:" in restored.messages[pos-1]["content"] for pos in restored.feedback)
+    panel._restore_chat_display(restored)
+    assert "CAD QUALITY GATE:" not in panel.chat_display.toPlainText()
+    assert "请导出当前实体为 STEP" in panel.chat_display.toPlainText()
+    print("PASS internal retry preserved for the model, hidden on reload and excluded from user turns", flush=True)
     assert {x["function"]["name"] for x in requests[-2]["tools"]} == {"export_step"}
     assert not requests[-1].get("tools") and stamp() == saved
     exported = Part.read(str(out))
@@ -1259,6 +1277,13 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
             QApplication.processEvents()
             time.sleep(.025)
         capture_panel(preview)
+        from ui.strings import t
+        short_chat = panel.chat_display.toPlainText()
+        assert short_chat.count(t("chat_report")) == 1 and short_chat.count(request) == 1
+        assert t("design_extracting") not in short_chat and t("design_measured") not in short_chat
+        assert t("design_measured_complete", count=5) in short_chat
+        assert "checks:" in panel.chat_display.toHtml() and not panel.token_label.isVisible()
+        print("PASS single concise chat outcome with full report link", flush=True)
         FreeCADGui.activeDocument().activeView().saveImage(str(model), 900, 680, "Current")
         assert not QImage(str(model)).isNull()
         print("PASS workbench panel and native model previews", flush=True)

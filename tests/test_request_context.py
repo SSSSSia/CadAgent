@@ -180,6 +180,12 @@ def test_missing_secondary_action_gets_one_restricted_retry(mode):
     assert retry.kind == Kind.CALL_LLM
     assert loop.tool_restriction("execute_code", "{}") and loop.tool_restriction("apply_features", "{}")
     assert "export_step" in retry.messages[-1]["content"]
+    session = loop._controller.session
+    assert session.user_turn_count() == 1
+    assert session.feedback[session.message_count()] == ""
+    assert set(retry.messages[-1]) == {"role", "content"}
+    if mode == "react":
+        assert session.feedback[session.message_count() - 1] == "execute_code"
     if mode == "auto":
         assert names(retry) == {"export_step"}
     else:

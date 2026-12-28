@@ -15,7 +15,7 @@ An LLM Agent-powered FreeCAD workbench that generates and modifies 3D mechanical
 - **Completion and correction** — Compare committed solids with the requested dimensions. Stop on confirmation, no further evidence or an exhausted budget. Unconfirmed items remain visible.
 - **Natural Language Design** — Describe parts in plain text, and the Agent automatically plans and generates 3D models
 - **Eight agent tools** — Modeling, verification, camera, undo, export and image tools are selected for the current task.
-- **Parametric Rebuild** — Named parameters at column 0 (e.g. `OD = 200`, anywhere in the segment) are extracted automatically and injected into later turns' context; click **Parameters** above the input field to edit values and rebuild the model deterministically (replays this session's most recent successful segments with zero LLM calls; snapshots first, fully undoable). The status bar shows the live parameter table
+- **Parametric Rebuild** — Named parameters at column 0 (e.g. `OD = 200`, anywhere in the segment) are extracted automatically and injected into later turns' context; click **Parameters** above the input field to edit values and rebuild the model deterministically (replays this session's most recent successful segments with zero LLM calls; snapshots first, fully undoable). The **Activity** tab shows a summary of the current parameters.
 - **Multi-document parts and assemblies** — Create parts in separate documents. `assemble_links(name, links)` places them in one assembly document with `App::Link`, including position and rotation. Multi-solid groups are still recognized in assembly mode
 - **Enhanced Geometry Analysis** — Detects cylinders, cones, spheres, helix surfaces, hole patterns, symmetry, and wall thickness
 - **CAD Quality Gate** — Automatic geometry quality check after each code execution (solid integrity, topology validity, dimension sanity). Blocks agent from finishing when quality fails.
@@ -98,9 +98,9 @@ Available tools (8)
 
 The top strip shows the current verification state. A verified result covers the recognized requirements backed by measurements. Editing or moving the object, changing the active document, or reopening a conversation leaves earlier readings available for reference. Measure again before using them.
 
-- **Chat** links each summary to its report. If checks are incomplete, you can expand the model reply separately.
+- **Chat** shows the request, a concise outcome and a link to that turn’s report. Mismatch, incomplete verification and rollback warnings stay visible. If checks are incomplete, you can view the model reply separately.
 - **Checks** lists discrepancies and unknowns first. It identifies inherited requirements, protected values and rejected candidates. When the original request is available, you can review it and draft a clarification or correction. Drafting leaves existing input intact and requires an explicit send.
-- **Activity** separates logical text requests from tool calls. **Usage** shows reported input, output and total tokens alongside the number of calls that supplied each figure. The footer shows a context estimate. The text count includes extraction and excludes vision requests and HTTP retries. A dash means data is unavailable. Restoring a session shows up to 200 recent tool records without estimating past usage.
+- **Activity** lists text requests, extractions, tool calls and retries. **Usage** shows reported input, output and total tokens alongside the number of calls that supplied each figure. The context estimate appears at the bottom of this tab. The text count includes extraction and excludes vision requests and HTTP retries. A dash means data is unavailable. Restoring a session shows up to 200 recent tool records without estimating past usage.
 - **Measure** reads the current solid locally and keeps your draft. The local comparison command currently takes Chinese input, such as `核对当前模型的整体尺寸是否为 40×25×8 mm`. Each local reading covers only the values it measured.
 
 ### Linking checks to geometry
