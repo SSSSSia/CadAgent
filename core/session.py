@@ -13,6 +13,8 @@ import uuid
 from copy import deepcopy
 from datetime import datetime
 
+from core.turn_stats import clean_history
+
 
 def _load_design_state(value) -> dict:
     """Load a committed revision only when its complete envelope is usable.
@@ -60,6 +62,7 @@ class ChatSession:
         # Historical evidence is displayed locally. Do not send it back as
         # fresh measurements or reuse old constraints in a later design turn.
         self.design_reports: list[dict] = []
+        self.turn_stats: list[dict] = []
         self.design_state: dict = {}
         self._system_prompt: str = ""
         # Message list is read by the LLM worker thread while the main
@@ -159,6 +162,7 @@ class ChatSession:
             self.code_history = []
             self.persistent_vars = {}
             self.design_reports = []
+            self.turn_stats = []
             self.design_state = {}
             if system:
                 self.messages.append({"role": "system", "content": system})
@@ -180,6 +184,7 @@ class ChatSession:
             "code_history": [list(entry) for entry in self.code_history],
             "persistent_vars": self.persistent_vars,
             "design_reports": self.design_reports,
+            "turn_stats": clean_history(self.turn_stats),
             "design_state": deepcopy(self.design_state),
         }
 
@@ -201,6 +206,7 @@ class ChatSession:
         ]
         session.persistent_vars = data.get("persistent_vars", {})
         session.design_state = _load_design_state(data.get("design_state"))
+        session.turn_stats = clean_history(data.get("turn_stats"))
         reports = data.get("design_reports")
         session.design_reports = [
             r for r in reports

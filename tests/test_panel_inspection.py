@@ -102,7 +102,7 @@ LAYERS = dict(system=300, tools=110, history=20, current=45)
 @pytest.mark.parametrize("language", ["zh", "en"])
 def test_timing_distinguishes_tool_invocations_extraction_and_missing_reports(monkeypatch, language):
     monkeypatch.setenv("CADAGENT_LANG", language)
-    ticks = iter([1., 2., 3., 4., 5., 9.])
+    ticks = iter([0., 1., 2., 3., 4., 5., 9.])
     monkeypatch.setattr("ui.run_journal.time", Obj(monotonic=lambda: next(ticks)))
     journal = Journal("agent", 7)
     journal.begin_request(True, LAYERS)

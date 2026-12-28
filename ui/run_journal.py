@@ -21,6 +21,10 @@ def _usage(usage):
         return {}
     values = {key: usage[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")
               if type(usage.get(key)) is int and 0 <= usage[key] < 10**9}
+    if not any(values.values()):
+        return {}
+    if values.get("prompt_tokens") == 0:
+        values.pop("prompt_tokens")
     if "total_tokens" not in values and "prompt_tokens" in values and "completion_tokens" in values:
         values["total_tokens"] = values["prompt_tokens"] + values["completion_tokens"]
     if values.get("total_tokens", 1) == 0:
@@ -32,6 +36,10 @@ class Journal:
     """One in-memory activity page per turn. Replayed sessions never infer model costs."""
 
     def __init__(self, mode="empty", limit=0):
+        self.started = time.monotonic()
+        self.saved = False
+        self.failures = 0
+        self.graph_key = None
         self.mode = mode
         self.limit = limit
         self.entries = deque(maxlen=200)
@@ -78,8 +86,23 @@ class Journal:
 
     def tool(self, feedback, elapsed=None):
         self.tools += 1
+        self.failures += int(feedback["status"] == "failed")
         self.tool_seconds += elapsed or 0.
         self._append(dict(feedback, seconds=elapsed))
+
+    def archive(self, session, result):
+        """Record once, before the session save, including cancelled turns."""
+        from core.turn_stats import MAX_TURNS, clean_turn
+        if self.saved or self.mode not in ("agent", "local"):
+            return
+        row = clean_turn(dict(ended=int(time.time()), result=result,
+                              wall_ms=max(0, round((time.monotonic() - self.started) * 1000)),
+                              model_ms=round(self.request_seconds * 1000), tool_ms=round(self.tool_seconds * 1000),
+                              requests=self.requests, extractions=self.extractions, tools=self.tools,
+                              failures=self.failures, usage=self.usage))
+        if row is not None:
+            session.turn_stats = [*session.turn_stats[-(MAX_TURNS - 1):], row]
+            self.saved = True
 
     def toggle(self, index):
         if any(row["id"] == index for row in self.entries):
