@@ -1,0 +1,229 @@
+"""Interactive view of the active document's saved feature dependencies."""
+from __future__ import annotations
+
+from html import escape
+
+from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
+
+from ui.process_graph import descendants, features, graph_key
+from ui.run_journal import _STATUS
+from ui.strings import current_lang, t
+from ui.theme import get_theme_colors
+
+
+def _tr(zh, en):
+    return zh if current_lang() == "zh" else en
+
+
+def _label(op):
+    labels = dict(box="长方体", cylinder="圆柱体", extrude="拉伸", revolve="旋转",
+                  linear_pattern="线性阵列", polar_pattern="环形阵列", translate="平移", attach="附着",
+                  cut="差集", union="并集", intersect="交集", input="输入", reference="参照",
+                  left="左输入", right="右输入")
+    return _tr(labels.get(op, op), op.replace("_", " ").title())
+
+
+class _Node(W.QGraphicsRectItem):
+    def __init__(self, dialog, feature, number):
+        super().__init__(0, 0, 172, 64)
+        self.dialog, self.name = dialog, feature.name
+        self.setCursor(C.Qt.PointingHandCursor)
+        self.setToolTip(escape(feature.name))
+        self.top = W.QGraphicsSimpleTextItem(self)
+        self.title = W.QGraphicsSimpleTextItem(self)
+        self.top.setPos(12, 7)
+        self.title.setPos(12, 31)
+        self.top.setText(f"{number:02d}    " + _label(feature.operation))
+        font = self.title.font()
+        font.setBold(True)
+        self.title.setFont(font)
+        self.title.setText(G.QFontMetrics(font).elidedText(feature.name, C.Qt.ElideRight, 148))
+
+    def mousePressEvent(self, event):
+        if event.button() == C.Qt.LeftButton:
+            self.dialog.select(self.name, focus=False)
+        event.accept()
+
+
+class ProcessDialog(W.QDialog):
+    def __init__(self, parent, state, journal):
+        super().__init__(parent)
+        self.setWindowTitle(t("process_map"))
+        self.resize(900, 588)
+        self.colors = get_theme_colors()
+        self.features = features(state["plan"]) if state else {}
+        self.params = state["plan"].get("params", {}) if state else {}
+        self.focus_name = ""
+        self.nodes, self.paths = {}, []
+        self.attempts = [e for e in journal.entries if "feature_node" in e]
+        self.link_attempts = bool(state and graph_key(state) == journal.graph_key)
+        layout = W.QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        head = W.QHBoxLayout()
+        title = W.QLabel(t("process_map") + f"   ·   {len(self.features)}")
+        title.setStyleSheet("font-weight:600;font-size:17px")
+        head.addWidget(title)
+        head.addStretch()
+        self.choose = W.QComboBox()
+        self.choose.setSizeAdjustPolicy(W.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.choose.setMinimumContentsLength(16)
+        self.choose.setAccessibleName(_tr("选择特征", "Select feature"))
+        for name in self.features:
+            self.choose.addItem(name)
+        self.choose.currentTextChanged.connect(self.select)
+        head.addWidget(self.choose)
+        self.scene = W.QGraphicsScene(self)
+        self.view = W.QGraphicsView(self.scene)
+        self.view.setRenderHint(G.QPainter.Antialiasing)
+        self.view.setDragMode(W.QGraphicsView.ScrollHandDrag)
+        self.view.setBackgroundBrush(G.QColor(self.colors.preview_bg))
+        self.view.setFrameShape(W.QFrame.NoFrame)
+        self.view.setMinimumHeight(145)
+        for text, callback in ((_tr("适合窗口", "Fit"), self.fit), ("−", lambda: self.zoom(.8)),
+                               ("+", lambda: self.zoom(1.25))):
+            button = W.QPushButton(text)
+            button.setAutoDefault(False)
+            button.clicked.connect(callback)
+            button.setEnabled(bool(self.features))
+            if len(text) == 1:
+                button.setFixedWidth(36)
+            head.addWidget(button)
+        layout.addLayout(head)
+        caption = W.QLabel()
+        caption.setTextFormat(C.Qt.PlainText)
+        caption.setWordWrap(True)
+        caption.setStyleSheet(f"color:{self.colors.status_idle}")
+        caption.setText(_tr("当前对象的已存设计图。箭头指向下游，蓝色为选中项。参数值不代表实测。",
+                            "Saved design graph. Arrows point downstream. Blue marks the selection. Values are design inputs.")
+                        if state else _tr("当前对象没有可读取的结构化图，无法从脚本或外部实体推断依赖。",
+                                          "No saved graph for the active object. Dependencies cannot be inferred from scripts or imported solids."))
+        layout.addWidget(caption)
+        self.choose.setEnabled(bool(self.features))
+        self.detail = W.QTextBrowser()
+        self.detail.setOpenLinks(False)
+        self.detail.anchorClicked.connect(self._jump)
+        self.detail.setFrameShape(W.QFrame.NoFrame)
+        self.attempt_view = W.QTextBrowser()
+        self.attempt_view.setOpenLinks(False)
+        self.attempt_view.anchorClicked.connect(self._jump)
+        self.attempt_view.setFrameShape(W.QFrame.NoFrame)
+        self.tabs = W.QTabWidget()
+        self.tabs.addTab(self.detail, _tr("特征与驱动", "Feature and inputs"))
+        self.tabs.addTab(self.attempt_view, _tr("本轮特征提交", "Feature attempts") + f"  {len(self.attempts)}")
+        split = W.QSplitter(C.Qt.Vertical)
+        split.addWidget(self.view)
+        split.addWidget(self.tabs)
+        split.setSizes([320, 180])
+        split.setChildrenCollapsible(False)
+        layout.addWidget(split, 1)
+        self._attempt_history()
+        if self.features:
+            self._draw()
+            self.select(state["plan"]["output"])
+            C.QTimer.singleShot(0, self, self.fit)
+        else:
+            self.view.hide()
+            self.tabs.setCurrentIndex(1)
+            self.tabs.setTabEnabled(0, False)
+
+    def _jump(self, url):
+        if url.scheme() == "node" and url.path() in self.features:
+            self.select(url.path())
+            self.tabs.setCurrentIndex(0)
+
+    def _link(self, name):
+        return f'<a style="color:{self.colors.button_primary}" href="node:{escape(name)}">{escape(name)}</a>'
+
+    def _attempt_history(self):
+        html = []
+        for e in self.attempts:
+            name = e["feature_node"]
+            failed = e["status"] == "failed"
+            color = self.colors.status_error if failed else self.colors.status_idle
+            row = f'<b style="color:{color}">#{e["id"]}　{escape(t(_STATUS[e["status"]]))}</b>'
+            if failed and name in self.features and self.link_attempts:
+                row += "　" + _tr("查看当前同名特征", "Current feature of the same name") + "　" + self._link(name)
+            html.append("<p>" + row + "　" + escape(e["detail"]) + "<br>" + escape(e["advice"]) + "</p>")
+        empty = _tr("本轮没有可追溯的特征提交。历史工具摘要可在执行记录中查看。",
+                    "No live feature attempts. See Activity for historical tool summaries.")
+        self.attempt_view.setHtml("".join(html) or empty)
+
+    def _draw(self):
+        depth = {}
+        for f in self.features.values():
+            depth[f.layer] = max(depth.get(f.layer, 0), f.lane + 1)
+        for n, f in enumerate(self.features.values(), 1):
+            block = self.nodes[f.name] = _Node(self, f, n)
+            block.setPos(254 * f.layer, 94 * (f.lane - (depth[f.layer] - 1) / 2))
+            self.scene.addItem(block)
+        for target, f in self.features.items():
+            end = self.nodes[target].pos()
+            for i, (_, source) in enumerate(f.parents):
+                start = self.nodes[source].pos()
+                x, y = start.x()+172, start.y()+32
+                u, v = end.x(), end.y()+(32 if len(f.parents) == 1 else 20+24*i)
+                path = G.QPainterPath(C.QPointF(x, y))
+                if f.layer == self.features[source].layer + 1:
+                    path.cubicTo(x+44, y, u-44, v, u, v)
+                else:
+                    top = -max(depth.values())*47 - 16 - 8*i
+                    path.lineTo(x+25, y)
+                    path.lineTo(x+25, top)
+                    path.lineTo(u-25, top)
+                    path.lineTo(u-25, v)
+                    path.lineTo(u, v)
+                path.moveTo(u-8, v-5)
+                path.lineTo(u, v)
+                path.lineTo(u-8, v+5)
+                edge = self.scene.addPath(path)
+                edge.setZValue(-1)
+                self.paths.append((source, target, edge))
+        self.scene.setSceneRect(self.scene.itemsBoundingRect().adjusted(-20, -20, 20, 20))
+
+    def fit(self):
+        self.view.resetTransform()
+        if self.features:
+            self.view.fitInView(self.scene.sceneRect(), C.Qt.KeepAspectRatio)
+            if self.view.transform().m11() > 1.25:
+                self.view.resetTransform()
+                self.view.scale(1.25, 1.25)
+
+    def zoom(self, factor):
+        scale = self.view.transform().m11()
+        factor = min(3, max(.05, scale * factor)) / scale
+        self.view.scale(factor, factor)
+
+    def select(self, name, focus=True):
+        if name not in self.features:
+            return
+        self.focus_name = name
+        with C.QSignalBlocker(self.choose):
+            self.choose.setCurrentText(name)
+        c = self.colors
+        f = self.features[name]
+        adjacent = {p for _, p in f.parents}.union(f.children)
+        for key, item in self.nodes.items():
+            active = key == name
+            item.setPen(G.QPen(G.QColor(c.button_primary if key in adjacent or active else c.border), 1.5))
+            item.setBrush(G.QColor(c.button_primary if active else c.chat_bg))
+            item.top.setBrush(G.QColor(c.button_text if active else c.status_idle))
+            item.title.setBrush(G.QColor(c.button_text if active else c.agent_bubble_text))
+        for start, end, edge in self.paths:
+            edge.setPen(G.QPen(G.QColor(c.button_primary if name in (start, end) else c.status_idle), 1.75))
+        if focus:
+            self.view.ensureVisible(self.nodes[name])
+        parents = "　".join(_label(role) + " " + self._link(p) for role, p in f.parents)
+        downstream = descendants(self.features, name)
+        children = "　".join(self._link(p) for p in downstream)
+        drivers = "　".join(f"{escape(k)} = {self.params[k]:.9g}" for k in f.drivers)
+        values = "　".join(escape(k + " " + v) for k, v in f.values)
+        html = [f"<p><b>{escape(name)}　·　{_label(f.operation)}</b></p>"]
+        for label, text in ((_tr("依赖", "Depends on"), parents),
+                            (_tr("下游影响", "Downstream"), children),
+                            (_tr("直接驱动", "Direct drivers"), drivers),
+                            (_tr("解析值", "Resolved inputs"), values)):
+            if text:
+                html.append(f'<p><span style="color:{c.status_idle}">{label}　</span>{text}</p>')
+        if not f.children:
+            html.append(f'<b style="color:{c.button_primary}">' + _tr("最终输出", "Output") + '</b>')
+        self.detail.setHtml("".join(html))
