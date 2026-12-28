@@ -46,7 +46,7 @@ def test_tilted_cylinder_projection_and_workplane_signs():
     assert box.lo == (-2, 3, 5) and box.hi == (8, 7, 14)
 
 
-@pytest.mark.parametrize("axis,angle", product(["U", "V"], [60, -90, -170, 255, 360]))
+@pytest.mark.parametrize("axis,angle", tuple(product(["U", "V"], [60, -90, -170, 255, 360])))
 def test_swept_bounds_contain_every_angle(axis, angle):
     profile = [[2, 3], [5, 3], [5, 6], [2, 6]]
     box = check(primitive("revolve", axis=axis, angle=angle, profile=profile))
