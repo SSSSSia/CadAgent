@@ -195,6 +195,33 @@ def verify_spatial_ui(panel, send, preview):
         assert panel._session.user_turn_count() == 2 and len(panel._session.code_history) == 1
         assert panel._loop.budget.calls == 2 and not panel._loop._missing_outputs()
         print("PASS replacement retained both user turns, revoked prior export and used the new direction", flush=True)
+
+        switch_test_session()
+        App.closeDocument(doc.Name)
+        doc = App.newDocument("CombinedRepair")
+
+        def unbound(payload):
+            name, args = create(payload, 10)
+            args["plan"]["params"]["height"] = 24
+            return name, args
+
+        def combined(payload):
+            message = payload["messages"][-1]["content"]
+            assert "unused_parameter" in message and "private preview" in message
+            assert '"kind":"opening"' in message and '"path_clearance":0' in message, message
+            base = re.search(r"Draft ([a-f0-9]+) rejected", message)
+            assert base and not doc.Objects and not panel._session.code_history
+            return "apply_features", dict(repair=dict(base=base[1], params={"cutLength": 21}, edits=[
+                dict(node="stock", path="size[2]", value="$height")]))
+
+        send("新建沿 +Z 开口的实体。", [unbound, combined], planned=True)
+        assert panel._loop.budget.calls == 2 and len(panel._session.code_history) == 1
+        obj, = doc.Objects
+        assert decode(obj.CadAgentPlan)["nodes"][0]["size"][2] == "$height"
+        assert math.isclose(obj.Shape.Volume, 28*24*24 - math.pi*100*21, abs_tol=1e-6)
+        assert not panel._loop.intent.adjustments and panel._loop.intent.fresh()
+        print("PASS two independent faults delivered together over SSE, one combined patch, one committed shape",
+              flush=True)
     finally:
         panel.pages.setCurrentIndex(0)
         App.closeDocument(doc.Name)

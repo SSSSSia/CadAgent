@@ -191,6 +191,26 @@ def _test_edits(report):
             assert all(r["status"] == "pass" for r in review.readings)
         report(True, "An equal-volume shift passes local probes but fails the final independent material check")
         reset()
+        drafts, review = DraftStore(), IntentReview("创建一个开口朝+Z的实体")
+        draft = graph(10, 5)
+        draft["params"]["width"] = 20
+        original = stamp()
+        rejected = apply(plan=draft, intent=checks())
+        assert "unused_parameter" in rejected and "private preview" in rejected and stamp() == original, rejected
+        delta, = rejected.diagnostic["preview_failures"]
+        assert delta["index"] == 1 and delta["kind"] == "opening" and delta["path_clearance"] < 1e-7
+        assert not drafts._evaluation.nodes and not review.readings and not review.live and not review.trial_used
+        assert "private preview" not in apply(repair=dict(base=drafts.base, params={"width": 21}))
+        assert stamp() == original and not review.adjustments
+        patch = dict(base=drafts.base, params={"span": 17}, edits=[dict(node="stock", path="size[1]", value="$width")])
+        fixed = apply(repair=patch)
+        assert fixed.startswith("OK:") and review.fresh() and not review.adjustments and not drafts.base, fixed
+        obj, = App.ActiveDocument.Objects
+        assert math.isclose(obj.Shape.Volume, 20*21*20 - 425*math.pi, abs_tol=1e-6)
+        assert decode(obj.CadAgentPlan)["nodes"][0]["size"][1] == "$width" and len(tools.get_code_history()) == 1
+        report(True, "Unbound parameter and blocked path diagnosed in one rejection, no private preview published")
+
+        reset()
         drafts, review = DraftStore(), IntentReview("新建两个区域连成一体")
         split = dict(nodes=[
             dict(id="left", op="box", size=[10, 10, 10]),

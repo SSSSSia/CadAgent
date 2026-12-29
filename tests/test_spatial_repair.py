@@ -65,6 +65,28 @@ def test_no_auto_edit_if_incomplete_multicausal_or_not_a_clear_path():
         propose(shared, miss, ("tool",), BOX)
 
 
+def test_secondary_diagnostics_never_allow_execution_of_invalid_input_or_supplant_primary_error(monkeypatch):
+    from agent import spatial_repair
+    from agent.intent_review import IntentReview
+    from agent.feature_model import Rejection
+
+    draft = plan()
+    review = IntentReview("Create an opening along +Z")
+    review.bind({"intent": dict(solids=1, assumptions=[], checks=[failure()["spec"]])}, None)
+    called = []
+
+    def unavailable(*args, **kwargs):
+        called.append(True)
+        raise ValueError("no preview")
+
+    monkeypatch.setattr(spatial_repair.feature_model, "_build", unavailable)
+    for code in ("invalid_value", "missing_parameter", "invalid_intent", "unused_parameter", "unused_parameter"):
+        error = FeatureError(code, "original")
+        spatial_repair.diagnose_unbound(review, error, draft, Evaluation(), None)
+        assert "original" in Rejection(error) and "preview_failures" not in error.diagnostic
+    assert called == [True] and not review.readings and not review.live and not review.trial_used
+
+
 def test_measurement_translation_not_resize():
     draft = dict(params={"s": -4}, nodes=[dict(id="a", op="box", size=[10, 12, 14]),
                                           dict(id="b", op="translate", input="a", offset=["$s", 2, 3])],

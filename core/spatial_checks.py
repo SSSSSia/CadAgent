@@ -180,6 +180,12 @@ class _Spatial:
         raise ValueError("unsupported spatial check")
 
 
+def failure_deltas(readings):
+    """Compact private diagnostics. Index 0 is the count and checks start at 1."""
+    return [{"index": i, "kind": r["spec"]["kind"], "status": r["status"], **r["measured"]}
+            for i, r in enumerate(readings) if r["status"] != "pass"]
+
+
 def measure_spatial(shape, brief):
     """Return one evidence row for every frozen hypothesis, even on kernel failure."""
     data = brief.data

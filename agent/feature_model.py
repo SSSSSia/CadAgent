@@ -46,6 +46,10 @@ class Rejection(str):
                 message += "\nRepair all listed references together. Node ids are bare. Declare "
                 message += "numeric params before using $name or bare keys in terms.\n"
                 message += json.dumps(issues, ensure_ascii=False, separators=(",", ":"))
+        if delta := details.get("preview_failures"):
+            message += ("\nThe rejected graph also has spatial conflicts (private preview, world mm). "
+                        "Index 0 is solid count, checks begin at 1. Fix inputs and bindings together. "
+                        "No document was changed. " + json.dumps(delta, separators=(",", ":")))
         if drafts and drafts.base:
             message += drafts.hint()
         result = super().__new__(cls, message)

@@ -4,8 +4,30 @@ from __future__ import annotations
 from agent import feature_model
 from core.coordinates import AXES
 from core.feature_plan import FeatureError, compile_plan, decode
-from core.spatial_checks import _bounds, measure_spatial
+from core.spatial_checks import _bounds, failure_deltas, measure_spatial
 from core.spatial_repair import align_output, propose, repair_focus
+
+
+def diagnose_unbound(intent, exc, plan, evaluation, review):
+    """Expose simultaneous faults once, never accept or rewrite unused parameters.
+
+    An unused driver is diagnosed *after* compile_plan has validated every
+    node. The unchanged graph therefore has a measurable interpretation,
+    even though it cannot be submitted. No diagnostic shape enters a draft,
+    user history, or a document. Successful rows are not evidence.
+    """
+    if (not intent.brief or intent.live or intent.preview_used
+            or exc.diagnostic["code"] != "unused_parameter"):
+        return
+    intent.preview_used = True
+    try:
+        targets = review.requirements.rows if review else ()
+        preview = feature_model._build(plan, evaluation=evaluation.fork(), requirements=targets)
+        failures = failure_deltas(measure_spatial(preview.shape, intent.brief))
+        if failures:
+            exc.diagnostic["preview_failures"] = failures
+    except Exception:
+        pass  # Keep the original compiler rejection on any diagnostic failure.
 
 
 def _expected(shape, spec):

@@ -710,6 +710,9 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                 feature_model.check_candidate(model, review)
         except Exception as exc:
             if evaluation is not None:
+                if intent and not keep_drivers and isinstance(exc, feature_model.FeatureError):
+                    from agent.spatial_repair import diagnose_unbound
+                    diagnose_unbound(intent, exc, args["plan"], evaluation, review)
                 drafts.reject(args["plan"], target_doc, evaluation, getattr(exc, "diagnostic", {}))
             return feature_model.Rejection(exc, plan=args.get("plan"), drafts=drafts)
         if drafts is not None:

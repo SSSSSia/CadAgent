@@ -7,7 +7,7 @@ import re
 from agent.design_state import capture_design, current_shape, same_output
 from core.design_intent import DesignBrief, GUIDE, explicit_relations, explicit_solid_count
 from core.feature_plan import FeatureError
-from core.spatial_checks import measure_spatial
+from core.spatial_checks import failure_deltas, measure_spatial
 
 
 def _preflight_reference(proposed, rows):
@@ -54,6 +54,7 @@ class IntentReview:
         self.failures = 0
         self.adjustments = []
         self.trial_used = False
+        self.preview_used = False
         self.restoration_failed = False
         self.invalid_issue = ""
         self.invalid_witnesses = []
@@ -126,9 +127,7 @@ class IntentReview:
             self.reasons.append(failure["spec"]["kind"] + "." + mode)
         # All conditions are already in the locked context. Return a compact
         # measured delta for each failure, without repeating the whole brief.
-        delta = [{"index": i, "kind": r["spec"]["kind"], "status": r["status"], **r["measured"]}
-                 for i, r in enumerate(self.readings) if r["status"] != "pass"]
-        detail = json.dumps(delta, ensure_ascii=False, separators=(",", ":"))
+        detail = json.dumps(failure_deltas(self.readings), ensure_ascii=False, separators=(",", ":"))
         node = focus[0] if focus else ""
         error = FeatureError("spatial_mismatch",
                              "Spatial checks failed or were inconclusive (world mm). "
