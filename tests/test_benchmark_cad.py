@@ -64,6 +64,8 @@ def test_schema_issue_and_numeric_diagnostics_have_fixed_categories():
     note = SimpleNamespace(diagnostic=diagnostic, invalid_inputs=[{"issue": "sensitive"}, {}, 12])
     assert bench._graph_observation(args, note) == {
         "form": "plan", "parameters": 0, "fault_slot": "checks", "intent_issue": "overlap"}
+    diagnostic["intent_issue"] = "route_conflict"
+    assert bench._graph_observation(args, note)["intent_issue"] == "route_conflict"
     diagnostic["intent_issue"] = "sensitive"
     assert "sensitive" not in json.dumps(bench._graph_observation(args, note))
 

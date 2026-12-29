@@ -168,6 +168,35 @@ class Regions:
                         return ("+" if sign > 0 else "-") + key
                     point[i] += sign * step
 
+    def predicted_barrier(self, at, axis):
+        """One point strictly in planned material on a ray, never evidence of a free path.
+
+        Inspect intervals between feature extrema, then use the composed
+        material field to handle actual profiles, cuts and placements. A
+        missed interval, unknown transform or exhausted budget proves nothing.
+        """
+        box = self.bounds[self.output]
+        i = "XYZ".index(axis[1])
+        sign = 1 if axis[0] == "+" else -1
+        if box is None or not all(lo < x < hi for lo, x, hi in zip(box.lo, at, box.hi)):
+            return
+        end = box.hi[i] if sign > 0 else box.lo[i]
+        stops = {at[i], end}
+        for part in self._breaks(self.output):
+            for x in (part.lo[i], part.hi[i]):
+                if min(at[i], end) < x < max(at[i], end):
+                    stops.add(x)
+        ordered = sorted(stops, reverse=sign < 0)
+        for a, b in zip(ordered, ordered[1:]):
+            sample = list(at)
+            sample[i] = (a + b) / 2
+            try:
+                margin = self._margin(self.output, sample)
+            except (Unavailable, ArithmeticError):
+                return
+            if math.isfinite(margin) and margin > 1e-4:
+                return sample
+
     def anchor_conflicts(self, requirements):
         """Find explicit air points occupied by the proposed material.
 

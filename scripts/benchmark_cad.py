@@ -141,7 +141,8 @@ def _graph_observation(raw, result):
     issue = diagnostic.get("intent_issue") if type(diagnostic) is dict else None
     if type(issue) is str and issue in {
             "format", "number", "vector", "kind", "fields", "node", "axis", "bounds", "overlap", "outside",
-            "count", "gap", "duplicate", "missing_relation", "reference_conflict", "witness", "predicted_open"}:
+            "count", "gap", "duplicate", "missing_relation", "reference_conflict", "witness", "predicted_open",
+            "route_conflict"}:
         entry["intent_issue"] = issue
     if getattr(result, "repair_base", ""):
         entry["repair_available"] = True

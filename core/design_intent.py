@@ -308,6 +308,34 @@ def _validate_layout(checks, solids):
                 _invalid("Witness balls are too close for the proposed clearance.", f"intent.checks[{i}]", "gap")
 
 
+def _check_access(request, relations, checks, plan, regions):
+    """Keep an exterior access requirement distinct from an extra straight opening.
+
+    Only flag a positive conflict in an unexecuted declaration. An explicit
+    opening is always a geometry target, even if it looks infeasible.
+    """
+    required = {spec["kind"] for _, spec in relations}
+    if (plan is None or "open_void" not in required or "opening" in required
+            or re.search(r"直通|贯通|贯穿|通孔|开口|敞开|直线|射线|"
+                         r"\b(?:opening|straight|direct|ray|through)\b", request, re.I)):
+        return
+    for i, probe in enumerate(checks):
+        if probe["kind"] != "opening":
+            continue
+        if regions is None:
+            from core.witness_regions import Regions
+            try:
+                regions = Regions(plan)
+            except (ValueError, TypeError, ArithmeticError, RecursionError):
+                return  # The ordinary graph validator will handle invalid plans.
+        if barrier := regions.predicted_barrier(probe["at"], probe["axis"]):
+            _invalid(f"Extra straight opening at check {i} along {probe['axis']} conflicts with "
+                     f"planned material at {barrier} mm. No geometry measured. Exterior access "
+                     "can turn. Recheck this assumption before freezing. Keep open_void and all "
+                     "user requirements. Do not cut a new path to satisfy an assumption.",
+                     f"intent.checks[{i}]", "route_conflict")
+
+
 def _matches(probe, required):
     for key, value in required.items():
         if key == "at":
@@ -389,6 +417,7 @@ class DesignBrief:
         if _RELATION.search(request) and all(p["kind"] == "bounds" for p in checks):
             _invalid("Include a spatial witness for the requested relationship, beyond bounds.",
                      "intent.checks", "missing_relation")
+        _check_access(request, relations, checks, plan, regions)
         # Prevent an invented seal from becoming a repair target on an
         # obviously open declaration. Never weaken a stated or frozen check.
         if regions and not re.search(r"封闭|密封|密闭|封住|隔绝|隔离|封口|封死|闭合|"

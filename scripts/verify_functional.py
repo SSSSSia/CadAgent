@@ -29,6 +29,9 @@ def _directions(report):
         assert yes["status"] == "pass" and no["status"] == "fail"
         assert math.isclose(yes["measured"]["back_material"], 4, abs_tol=1e-7)
         assert math.isclose(yes["measured"]["path_clearance"], 3, abs_tol=1e-7)
+        assert "material_span" not in yes["measured"]
+        for point, distance in zip(no["measured"]["material_span"], (-6, -10), strict=True):
+            assert math.dist(point, list(distance*unit)) < 1e-7
         separate = Part.makeCylinder(5, 2, -15*unit, unit)
         detached, = measure_checks(Part.makeCompound([hole, separate]), [backed])
         assert detached["status"] == "unknown" and detached["measured"]["reason"] == "disjoint_walls"
@@ -62,6 +65,16 @@ def _paths(report):
         left, right, full = measure_checks(shape, [*ends, spec])
         assert left["status"] == right["status"] == "pass" and full["status"] == "fail"
         assert full["measured"]["path_clearance"] < 1e-7
+        field = "material_span" if kind == "void" else "void_span"
+        for start, end in ((spec["at"], spec["to"]), (spec["to"], spec["at"])):
+            # Oblique and reversed paths report actual world points in travel order.
+            start, end = [start[0], 9, 10], [end[0], 11, 10]
+            row, = measure_checks(shape, [dict(spec, at=start, to=end, radius=.4)])
+            assert row["status"] == "fail"
+            xs = (8.2, 8.28) if start[0] < end[0] else (8.28, 8.2)
+            for p, x in zip(row["measured"][field], xs, strict=True):
+                y = 9 + 2 * (x-start[0]) / (end[0]-start[0])
+                assert math.dist(p, [x, y, 10]) < 1e-7
         passed, = measure_checks(good, [spec])
         assert passed["status"] == "pass" and math.isclose(passed["measured"]["length"], 12)
     # Nothing crosses the centerline, but the requested radius fails away from both ends.
@@ -69,6 +82,16 @@ def _paths(report):
     thin, wide = measure_checks(narrow, [dict(air, radius=1.4), air])
     assert thin["status"] == "pass" and wide["status"] == "fail"
     assert abs(wide["measured"]["path_clearance"] - 1.5) < 1e-7
+    assert "material_span" not in wide["measured"]
+    tangent = void.fuse(Part.makeBox(.08, 2, 4, Vector(8.2, 10, 8)))
+    contact, = measure_checks(tangent, [air])
+    assert contact["status"] == "fail" and "material_span" not in contact["measured"]
+    from core.spatial_checks import _Spatial
+    locate = _Spatial._crossing
+    with patch.object(_Spatial, "_crossing", lambda self, ray, *a, **kw: locate(self, None, *a, **kw)):
+        primary, = measure_checks(obstructed, [air])
+        assert primary["status"] == "fail" and "material_span" not in primary["measured"]
+    report(True, "Ordered material and void spans, grazing and absent detail preserve the primary failure")
     report(True, "Full channel and material paths catch a 0.08 mm obstruction and measure a local 1.5 mm clearance")
 
 

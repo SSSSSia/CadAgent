@@ -159,6 +159,40 @@ def verify_spatial_ui(panel, send, preview):
 
         switch_test_session()
         App.closeDocument(doc.Name)
+        doc = App.newDocument("ExteriorAccess")
+        vent = dict(nodes=[
+            dict(id="base", op="box", origin=[-10, 0, 2], size=[40, 40, 40]),
+            dict(id="inner", op="cylinder", origin=[10, 20, 7], radius=13, height=30),
+            dict(id="cavity", op="cut", left="base", right="inner"),
+            dict(id="side", op="cylinder", origin=[9, 20, 28], axis="-X", radius=3, height=25),
+            dict(id="out", op="cut", left="cavity", right="side")], output="out")
+        access = dict(kind="open_void", at="@inner")
+
+        def extra_condition(payload):
+            return "apply_features", dict(plan=vent, intent=dict(solids=1, assumptions=[], checks=[
+                access, dict(kind="opening", at="@inner", axis="-X")]))
+
+        def keep_access(payload):
+            message = payload["messages"][-1]["content"]
+            ticket = re.search(r"Draft ([a-f0-9]+) rejected", message)
+            assert ticket and "planned material" in message and "No geometry measured" in message, message
+            assert not doc.Objects and not panel._session.code_history
+            return "apply_features", dict(repair=dict(base=ticket[1]),
+                                          intent=dict(solids=1, assumptions=[], checks=[access]))
+
+        send("创建单一实体，内腔与外界连通。", [extra_condition, keep_access], planned=True)
+        obj, = doc.Objects
+        assert decode(obj.CadAgentPlan) == vent and len(panel._session.code_history) == 1
+        assert panel._loop.budget.calls == 2 and panel._loop.intent.fresh() and not panel._loop.intent.adjustments
+        reading = panel._loop.intent.readings[1]
+        assert reading["spec"]["kind"] == "open_void" and reading["status"] == "pass"
+        assert reading["measured"]["sealed"] is False and len(obj.Shape.Solids) == 1
+        for z, inside in ((22, True), (28, False)):
+            assert obj.Shape.isInside(App.Vector(-9, 20, z), 1e-7, False) is inside
+        print("PASS exterior access, preflight rejects extra straight path, graph preserved, one commit", flush=True)
+
+        switch_test_session()
+        App.closeDocument(doc.Name)
         doc = App.newDocument("RejectedCandidate")
         previous = snapshot_count()
         send("生成一个沿 +Z 开口的实体。", [lambda p: create(p, 10), lambda p: repair(p, 16),
@@ -182,6 +216,7 @@ def verify_spatial_ui(panel, send, preview):
         assert panel.pages.currentIndex() == 1 and t("intent_candidate") in panel.check_display.toPlainText()
         assert t("intent_live") not in panel.check_display.toPlainText()
         assert panel.check_display.horizontalScrollBar().maximum() == 0
+        assert t("intent_material_span") in panel.check_display.toPlainText()
         capture(panel, preview, "intent-unpublished")
         print("PASS stop after three failed candidates, precise chat reason, no object, snapshot or extra request",
               flush=True)
@@ -215,6 +250,7 @@ def verify_spatial_ui(panel, send, preview):
             message = payload["messages"][-1]["content"]
             assert "unused_parameter" in message and "private preview" in message
             assert '"kind":"opening"' in message and '"path_clearance":0' in message, message
+            assert '"material_span"' in message, message
             base = re.search(r"Draft ([a-f0-9]+) rejected", message)
             assert base and not doc.Objects and not panel._session.code_history
             return "apply_features", dict(repair=dict(base=base[1], params={"cutLength": 21}, edits=[

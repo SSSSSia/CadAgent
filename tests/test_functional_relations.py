@@ -93,6 +93,60 @@ def test_predicted_exit_is_a_preflight_only_and_does_not_rewrite_the_plan(monkey
     assert limited.predicted_exit([4, 26, 12]) is None
 
 
+@pytest.mark.parametrize("point", [[4, 26, 12], "@tool", "auto"])
+def test_access_does_not_require_an_extra_straight_port(point, monkeypatch):
+    monkeypatch.setenv("CADAGENT_LANG", "zh")
+    plan = graph()
+    opening = dict(kind="opening", axis="-X", at=point)
+    access = dict(kind="open_void", at=point)
+    review = IntentReview("创建内腔与外界相通的单一实体")
+    with pytest.raises(FeatureError, match="planned material") as exc:
+        review.bind(dict(plan=plan, intent=intent(access, opening)), None)
+    assert exc.value.diagnostic["intent_issue"] == "route_conflict"
+    assert not review.brief and not review.readings and plan == graph()
+    assert "直线开口" in render_intent(review.report()["intent"], _LIGHT_COLORS)
+    with pytest.raises(FeatureError, match="Missing requested"):
+        review.bind(dict(plan=plan, intent=intent(dict(kind="void", at=point))), None)
+    # A compatible extra check still has to be preserved and measured.
+    clear = dict(opening, axis="+Z")
+    review.bind(dict(plan=plan, intent=intent(access, clear)), None)
+    assert len(review.brief.data["checks"]) == 2
+    with pytest.raises(FeatureError, match="locked"):
+        review.bind(dict(plan=plan, intent=intent(access)), None)
+    assert len(review.brief.data["checks"]) == 2
+
+
+@pytest.mark.parametrize("request_text", [
+    "内腔与外界连通，沿 -X 开口", "内腔与外界相通，要求一直线通道",
+    "Make a cavity connected to the exterior with a straight exit",
+    "Make a cavity connected to the outside and an opening on -X",
+])
+def test_requested_openings_remain_hard_geometry_obligations(request_text):
+    probe = dict(kind="opening", at=[4, 26, 12], axis="-X")
+    access = dict(kind="open_void", at=probe["at"])
+    b = brief(access, probe, plan=graph(), request=request_text)
+    assert b.data["checks"] == [access, probe]
+
+
+def test_prediction_is_bounded_and_works_in_the_output_frame():
+    p = graph(13.999)
+    p["nodes"].append(dict(id="moved", op="translate", input="out", offset=[10, -20, -14]))
+    p["output"] = "moved"
+    r = Regions(p)
+    at = [14, 6, -2]
+    for sign in "+-":
+        for key in "XYZ":
+            barrier = r.predicted_barrier(at, sign + key)
+            assert barrier and r._margin(r.output, barrier) > 1e-4
+            assert (barrier["XYZ".index(key)] > at["XYZ".index(key)]) == (sign == "+")
+    assert at == [14, 6, -2] and r.predicted_barrier([0]*3, "+X") is None
+    r.work = 200_000
+    assert r.predicted_barrier(at, "+Z") is None
+    # A B-rep-only declaration cannot be rejected based on a missing graph.
+    assert brief(dict(kind="open_void", at=at), dict(kind="opening", at=at, axis="-Z"),
+                 request="Make a cavity connected to the outside").data["solids"] == 1
+
+
 def test_straight_paths_need_separate_ends_and_preserve_the_full_radius():
     p = dict(kind="clear_path", at="@tool.min.Y", to="@tool.max.Y", radius=2)
     spec, = brief(p, plan=graph()).data["checks"]

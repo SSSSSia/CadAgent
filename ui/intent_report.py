@@ -93,6 +93,10 @@ def _actual(data):
         parts.append(t(label) + " " + _number(data["path_clearance"]) + " mm")
     elif "material" in data and not parts:
         parts.append(t("intent_solid" if data["material"] else "intent_air"))
+    for field in ("material_span", "void_span"):
+        if field in data:
+            start, end = data[field]
+            parts.append(t("intent_" + field) + " " + _point(start) + " → " + _point(end) + " mm")
     if data.get("missing_walls"):
         parts.append(t("intent_walls") + " " + ", ".join(data["missing_walls"]))
     if "clearance" in data and "path_clearance" not in data:
@@ -163,6 +167,7 @@ def render_intent(data, colors, *, past=False):
         key = ("intent_conflicting" if issue in ("overlap", "gap", "duplicate", "count") else
                "intent_relation_missing" if issue == "missing_relation" else
                "intent_predicted_open" if issue == "predicted_open" else
+               "intent_route_conflict" if issue == "route_conflict" else
                "intent_unlocated" if issue == "witness" else "intent_format")
         return "<p><b>" + t(key) + "</b><br>" + t("intent_pending") + "</p>"
     sources = [escape(s) for s in _items(data, "sources") if isinstance(s, str)]

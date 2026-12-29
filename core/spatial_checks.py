@@ -133,6 +133,38 @@ class _Spatial:
             raise ValueError("unreliable material length")
         return length
 
+    def _crossing(self, ray, start, *, filled=False):
+        """Locate a conflicting interval along a failed path for diagnostics only.
+
+        Skip grazing edges, tiny segments and ambiguous Boolean results.
+        Never turn missing detail into a success or replace the primary reading.
+        """
+        try:
+            import Part
+            from FreeCAD import Vector
+
+            conflict = ray.cut(self.shape) if filled else ray.common(self.shape)
+            if conflict.isNull() or not conflict.isValid() or len(conflict.Edges) > 128:
+                return {}
+            origin = Vector(*start)
+
+            def distance(point):
+                return (point - origin).Length
+
+            def ends(edge):
+                return sorted((edge.valueAt(edge.FirstParameter), edge.valueAt(edge.LastParameter)), key=distance)
+
+            spans = [ends(e) for e in conflict.Edges if e.Length > 10 * self.tol]
+            for a, b in sorted(spans, key=lambda pair: distance(pair[0]))[:4]:
+                mid = (a + b) * .5
+                if ((self._owner(mid) is None) != filled or _distance(self.surface, Part.Vertex(mid)) <= self.tol
+                        or any(_distance(self.surface, Part.Vertex(p)) > self.tol for p in (a, b))):
+                    continue
+                return {"void_span" if filled else "material_span": [list(a), list(b)]}
+        except Exception:
+            pass  # The distance check already failed. A span is optional.
+        return {}
+
     def _sections(self, spec):
         at = spec["at"]
         inside, _, info = self._ball(at, 3 * self.tol, False)
@@ -167,8 +199,9 @@ class _Spatial:
         clearance = _distance(self.surface, ray)
         # On a connected segment the material classification cannot change
         # without crossing a surface, at which the distance is zero.
+        diagnostic = self._crossing(ray, start, filled=filled) if clearance <= self.tol else {}
         return _row(spec, owner == other and clearance + self.tol >= radius,
-                    material=filled, path_clearance=clearance, length=ray.Length)
+                    material=filled, path_clearance=clearance, length=ray.Length, **diagnostic)
 
     def measure(self, spec):
         kind = spec["kind"]
@@ -221,6 +254,8 @@ class _Spatial:
             axis = spec["axis"]
             ray = self._ray(at, axis)
             clearance = _distance(self.surface, ray)
+            if clearance <= self.tol:
+                first.update(self._crossing(ray, at))
             missing = []
             walls = [sign + key for key in "XYZ" if key != axis[1] for sign in "+-"]
             if spec.get("backed"):

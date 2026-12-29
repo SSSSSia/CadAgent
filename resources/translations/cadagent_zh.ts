@@ -1315,6 +1315,21 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_path_material -->
 </message>
 <message>
+<source>Material crossing the path</source>
+<translation>路径上穿过的材料段</translation>
+<!-- key:intent_material_span -->
+</message>
+<message>
+<source>Gap in the material path</source>
+<translation>材料路径中的空缺段</translation>
+<!-- key:intent_void_span -->
+</message>
+<message>
+<source>The plan obstructs an extra straight opening. Check whether it is required.</source>
+<translation>方案预判额外的直线开口被挡住，请核对是否需要直通</translation>
+<!-- key:intent_route_conflict -->
+</message>
+<message>
 <source>Segment length</source>
 <translation>线段长</translation>
 <!-- key:intent_segment -->
