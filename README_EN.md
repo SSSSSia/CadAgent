@@ -6,7 +6,9 @@
 
 [![CI](https://github.com/SSSSSia/CadAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/SSSSSia/CadAgent/actions/workflows/ci.yml)
 
-An LLM Agent-powered FreeCAD workbench that generates and modifies 3D mechanical models through natural language descriptions.
+Build geometry in FreeCAD from natural language, retain editable features and inspect the actual material added or removed by a revision. Use the workbench directly or bring parameter proposals from another tool for local review.
+
+**Try a bounded edit.** Deepen one hole by 5 mm and preserve the rest. A proposal can match the target depth, envelope and volume while displacing a different hole. A declared change boundary prevents the workbench from applying that proposal. [See the comparison and interchange format](adr/0003-reviewed-parameter-edits.md).
 
 ## Features
 
@@ -115,6 +117,15 @@ This example `checks.json` checks only the solid count and the stated bore group
 ```
 
 Use `--request "complete construction text"` or `--reference expected.brep` in place of `--spec checks.json`. The JSON verdict and exit code cover the supplied conditions only. Exit 0 means verified, 1 means a measured mismatch, and 2 means unconfirmed, including unsupported text. See the [versioned data contract and bounded edit example](adr/0002-independent-geometry-checks.md).
+
+### Review a parameter edit
+
+1. On a CadAgent feature graph with editable parameters, open **Parameters → Review edit**. Edit the values by hand, or export the current parameter list and ask another tool to fill in only `changes` in a copy. Use **Import proposed values** to review it locally.
+2. Optionally provide the complete final construction text or an independent JSON specification. A `change` compares to the original live body. Preview alone checks agreement with the approved draft.
+3. Choose **Preview 3D changes**. Inspect added material in green and removed material in orange-red. Any failed or unknown declared check blocks the reviewed edit. Changing the values invalidates the preview.
+4. Choose **Apply reviewed edit**. The workbench verifies the live output before committing. Reopen **Parameters → Review edit → Save previous edit report** while the revision and session are still current.
+
+The user chooses all files. The workbench does not send them to an external service. Reviewed parameter edits require a CadAgent feature graph with editable parameters. The independent checker can also examine solids from scripts and imports.
 
 ### Reading the panel
 

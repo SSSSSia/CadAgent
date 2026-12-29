@@ -20,7 +20,7 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _read(path, extensions, limit):
+def read_local(path, extensions, limit):
     path = Path(path)
     if (path.suffix.lower() not in extensions or path.anchor.startswith(("//", chr(92)*2)) or ":" in path.name
             or not path.is_file() or not 0 < path.stat().st_size <= limit):
@@ -32,13 +32,24 @@ def _read(path, extensions, limit):
     return data
 
 
+def write_new(name, ext, data):
+    path = Path(name)
+    if not path.suffix:
+        path = path.with_suffix(ext)
+    if (path.suffix.lower() != ext or path.anchor.startswith(("//", chr(92)*2))
+            or ":" in path.name or not path.is_absolute()):
+        raise ValueError("Local path required")
+    with path.open("xb") as stream:
+        stream.write(data)
+
+
 def read_brep(path):
     """Reject truncated/concatenated files before entering the native reader.
 
     Envelope checks are not a parser. Never feed external BREP bytes into a
     running workbench kernel. The workbench uses a timed separate process.
     """
-    data = _read(path, (".brep", ".brp"), 32 * 1024 * 1024)
+    data = read_local(path, (".brep", ".brp"), 32 * 1024 * 1024)
     if (data.count(b"CASCADE Topology") != 1 or b"\x00" in data
             or not re.match(rb"(?:DBRep_DrawableShape\s+)?\s*CASCADE Topology V[123],", data[:256])
             or not re.search(rb"\*\s+[+\-]1 [0-9]+\s*\Z", data[-256:])):
@@ -85,7 +96,7 @@ class Target:
     @classmethod
     def specification(cls, path):
         try:
-            raw = _read(path, (".json",), 65536)
+            raw = read_local(path, (".json",), 65536)
             return cls("spec", raw, parse_spec(raw.decode("utf-8-sig")))
         except Exception as exc:
             raise InputError("invalid_spec") from exc

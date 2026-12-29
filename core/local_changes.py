@@ -151,10 +151,19 @@ def compare_changes(before, after, regions=None):
             delta, volume = _difference(base, tool, base.Volume, overlap)
             result[key], result[key + "_volume"] = delta, volume
             if boxes and delta is not None:
-                outside = math.fsum(_outside(s, boxes) for s in delta.Solids)
-                if outside:
-                    raise FeatureError("outside_regions", f"{outside:.8g} mm^3 {key} outside allowed regions.",
-                                       "regions")
+                for solid in delta.Solids:
+                    try:
+                        outside = _outside(solid, boxes)
+                        if outside:
+                            raise FeatureError("outside_regions", f"{outside:.8g} mm^3 {key} outside allowed regions.",
+                                               "regions")
+                    except FeatureError as exc:
+                        # This is the whole connected component implicated in
+                        # a violation, not necessarily the entire excess.
+                        if exc.diagnostic["code"] == "outside_regions":
+                            if locations := delta_locations(solid):
+                                exc.affected_component = dict(direction=key, **locations[0])
+                        raise
         return result
     except FeatureError:
         raise

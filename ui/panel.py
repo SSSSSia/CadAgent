@@ -209,6 +209,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         from core.snapshot import cleanup_all_snapshots, set_snapshot_session_id
         from core.token_budget import reset_provider_usage
         reset_provider_usage()
+        self._review_receipt = None
         clear_persistent_vars()
         set_param_store({})
         set_code_history([])

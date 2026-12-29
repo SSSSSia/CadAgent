@@ -101,6 +101,7 @@ class _PanelParamsMixin:
         else:
             if tracked and not design_target_is_open(state):
                 self._session.design_state = {}
+            self._review_receipt = None
             self._append_system_msg(t("undo_ok", count=snapshot_count()))
             self._save_manual_edit()
             self._update_params_label()
@@ -165,13 +166,14 @@ class _PanelParamsMixin:
             if dialog.exec() != ParamsDialog.DialogCode.Accepted:
                 return
             params = dialog.result_params()
+            approval = vars(dialog).get("accepted_review") if state else None
         finally:
             if state:
                 dialog.clear_preview()
             dialog.deleteLater()
         if not params:
             return
-        self._apply_manual_edit(state, params)
+        self._apply_manual_edit(state, params, approval=approval)
 
     def _local_command(self, text, *, keep_input=False):
         """Handle a whole offline command or leave the input to normal turn handling."""
@@ -298,7 +300,7 @@ class _PanelParamsMixin:
             return
         self._apply_manual_edit(state, params, action.regions)
 
-    def _apply_manual_edit(self, state, params, regions=None):
+    def _apply_manual_edit(self, state, params, regions=None, *, approval=None):
         from agent.tools import rebuild_with_params
         local = self._journal is not None and not getattr(self, "_local_running", False)
         if local:
@@ -309,8 +311,12 @@ class _PanelParamsMixin:
                 result = rebuild_with_params(params)
             else:
                 from ui.panel_document import update_panel_features
-                result = (update_panel_features(state, params) if regions is None else
-                          update_panel_features(state, params, regions=regions))
+                options = {}
+                if regions is not None:
+                    options["regions"] = regions
+                if approval is not None:
+                    options["approval"] = approval
+                result = update_panel_features(state, params, **options)
         except (RuntimeError, ValueError) as exc:
             result = f"ERROR: {exc}"
         finally:
@@ -327,7 +333,14 @@ class _PanelParamsMixin:
         if failed:
             self._append_system_msg(t("feature_rebuild_failed", detail=feature_error_message(result)))
         else:
-            self._append_system_msg(t("rebuild_ok"))
+            if approval is not None and (receipt := getattr(result, "receipt", None)):
+                self._review_receipt = receipt
+                checks = receipt["checks"]
+                self._append_system_msg(t("review_done" if checks else "review_done_preview",
+                    count=len(checks["rows"]) if checks else 0,
+                    add=f"{receipt['added_mm3']:.6f}", remove=f"{receipt['removed_mm3']:.6f}"))
+            else:
+                self._append_system_msg(t("rebuild_ok"))
             if state is None:
                 sync_model_history(self._session)
             else:

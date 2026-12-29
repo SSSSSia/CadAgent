@@ -12,6 +12,31 @@ from ui.feature_preview import ADDED, REMOVED, FeaturePreview
 from ui.parameter_table import ParameterTable, tr
 from ui.panel_params import feature_error_message
 from ui.strings import t
+from ui.theme import get_theme_colors
+
+
+def _editor_style(c):
+    # FreeCAD can leave native child controls on their old light palette
+    # when the application switches themes. Set both sides of each contrast.
+    return (
+        f"QDialog, QLabel {{background:{c.chat_bg}; color:{c.text};}}"
+        f"QTableWidget, QTextBrowser, QLineEdit, QComboBox QAbstractItemView {{color:{c.text};"
+        f"background:{c.input_bg}; alternate-background-color:{c.preview_bg}; border:1px solid {c.border};"
+        f"selection-background-color:{c.selection_bg}; selection-color:{c.selection_text};}}"
+        f"QHeaderView::section {{background:{c.combo_bg}; color:{c.tool_text};"
+        f"padding:4px; border:0; border-bottom:1px solid {c.border};}}"
+        f"QHeaderView, QTabWidget::pane {{background:{c.chat_bg}; border:0;}}"
+        f"QPushButton, QComboBox, QTabBar::tab {{color:{c.text}; background:{c.combo_bg};"
+        f"border:1px solid {c.border}; border-radius:4px; padding:5px 8px;}}"
+        f"QPushButton:disabled, QTabBar::tab:disabled {{color:{c.status_idle};}}"
+        f"QPushButton:hover, QTabBar::tab:selected {{border-color:{c.button_primary}; color:{c.button_primary};}}"
+        f"QPushButton#apply:enabled {{background:{c.button_primary}; color:{c.button_text};}}"
+        f"QLineEdit {{padding:4px;}} QTableWidget QLineEdit {{padding:0;}}"
+        f"QTextBrowser {{padding:4px;}}"
+        f"QMenu {{color:{c.text}; background:{c.combo_bg}; border:1px solid {c.border};}}"
+        f"QMenu::item {{padding:6px 14px;}}"
+        f"QMenu::item:selected {{background:{c.selection_bg}; color:{c.selection_text};}}"
+    )
 
 
 def _parameter_refs(node):
@@ -77,10 +102,14 @@ def _preview_error(error):
 class ParamsDialog(QtWidgets.QDialog):
     """Edit named parameters and trigger a deterministic model rebuild."""
 
+    _review = None
+    accepted_review = None
+
     def __init__(self, parent, params: dict, can_rebuild: bool, *, feature_state=None):
         super().__init__(parent)
         self.setWindowTitle(t("params_title"))
         self.setMinimumWidth(480)
+        self.setStyleSheet(_editor_style(get_theme_colors(self.palette())))
         self._params = dict(params)
         self._can_rebuild = can_rebuild
         self._accepted_params: dict | None = None
@@ -147,8 +176,12 @@ class ParamsDialog(QtWidgets.QDialog):
             self._report.setOpenLinks(False)
             self._report.setMinimumHeight(120)
             self.details.addTab(self._report, tr("预览核对", "Preview checks"))
+            if params:
+                from ui.parameter_review import ReviewControls
+                self._review = ReviewControls(self, feature_state, buttons, layout)
             self.finished.connect(self.clear_preview)
         self._ok_button = buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        self._ok_button.setObjectName("apply")
         self._ok_button.setText(t("rebuild"))
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText(t("cancel"))
         self._ok_button.setEnabled(can_rebuild and bool(params))
@@ -187,6 +220,8 @@ class ParamsDialog(QtWidgets.QDialog):
     def clear_preview(self):
         """Remove the exact old scene node before editing, cancelling or committing."""
         self._watch.stop()
+        if self._review:
+            self._review.invalidate()
         self._overlay.clear()
         self._legend.hide()
         self._report.clear()
@@ -210,7 +245,6 @@ class ParamsDialog(QtWidgets.QDialog):
             return
         try:
             from ui.design_report import render_design_report
-            from ui.theme import get_theme_colors
 
             result = self._preview_provider(changes)
             self._overlay.show(result)
@@ -221,11 +255,14 @@ class ParamsDialog(QtWidgets.QDialog):
                 f'<span style="color:{REMOVED}">■</span> {escape(removed)}'
             )
             self._legend.show()
-            report = render_design_report(result.get("report"), get_theme_colors(self.palette()))
+            colors = get_theme_colors(self.palette())
+            report = render_design_report(result.get("report"), colors)
+            review = self._review.check(result, changes, colors) if self._review else ""
             if getattr(self, "editor", None):
                 self.editor.remind(preview=True, report=result.get("report"))
-            if report:
-                self._report.setHtml(f'<b>{escape(t("feature_preview_report"))}</b>' + report)
+            if report or review:
+                prior = f'<b>{escape(t("feature_preview_report"))}</b>' + report if report else ""
+                self._report.setHtml(review + ("<hr>" if review and prior else "") + prior)
                 if hasattr(self, "details"):
                     self.details.setTabEnabled(1, True)
                     self.details.setCurrentIndex(1)
@@ -297,7 +334,8 @@ class ParamsDialog(QtWidgets.QDialog):
             font.setBold(rebuild)
             cell.setFont(font)
         self.hint.setText(message)
-        self._ok_button.setEnabled(self._can_rebuild and bool(changes))
+        ready = self._can_rebuild and bool(changes)
+        self._ok_button.setEnabled(ready and (self._review is None or self._review.acceptable(changes)))
         return changes
 
     def _on_accept(self):
@@ -305,8 +343,10 @@ class ParamsDialog(QtWidgets.QDialog):
             return
         if self._plan is not None:
             result = self._preview()
-            if not result:
+            if not result or (self._review and not self._review.acceptable(result)):
                 return
+            if self._review is not None:
+                self.accepted_review = self._review.approval
         else:
             try:
                 result = self._values()

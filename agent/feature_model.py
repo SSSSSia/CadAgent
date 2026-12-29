@@ -569,6 +569,8 @@ def preview_changes(state, changes, *, design_state=None):
         raise FeatureError("stale_plan", "Active model changed. Reopen the editor.", "document")
     result = {}
     model = prepare({"changes": changes}, doc, preview=result)
+    from agent.parameter_review import ParameterPreview
+    result["draft"] = ParameterPreview.capture(doc, current, changes, model)
     result["report"] = reassess_change(current, design_state, model.shape)
     return result
 

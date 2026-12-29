@@ -110,7 +110,8 @@ def _compare(reference, shape, change=None):
         delta = compare_changes(reference, shape, change["regions"])
     except FeatureError as exc:
         if exc.diagnostic["code"] == "outside_regions":
-            return dict(kind="change", status="fail", reason="outside_regions")
+            return dict(kind="change", status="fail", reason="outside_regions", operation=change["operation"],
+                        affected_component=getattr(exc, "affected_component", None))
         raise
     added, removed = delta["added_volume"], delta["removed_volume"]
     ok = {"add": added > 0 and removed == 0, "remove": removed > 0 and added == 0,

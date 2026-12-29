@@ -66,12 +66,16 @@ def _fit_changed_views(before: dict[str, dict[str, int]]) -> None:
             log_warning(f"Failed to adjust 3D view for {name}: {exc}")
 
 
-def update_panel_features(state: dict, changes: dict, *, regions=None) -> str:
+def update_panel_features(state: dict, changes: dict, *, regions=None, approval=None) -> str:
     """Apply a manual edit to the model identified when the dialog opened."""
     from agent.tools import update_feature_parameters
     before = _visible_shapes()
-    result = (update_feature_parameters(state, changes) if regions is None else
-              update_feature_parameters(state, changes, regions=regions))
+    options = {}
+    if regions is not None:
+        options["regions"] = regions
+    if approval is not None:
+        options["approval"] = approval
+    result = update_feature_parameters(state, changes, **options)
     if before is not None and result.startswith("OK:") and getattr(result, "edited", True):
         _fit_changed_views(before)
     return result

@@ -546,11 +546,11 @@ def _tool_execute_code(args_json: str, *, _retry=True) -> str:
         return _execute_code_in_edit(args_json, _retry=_retry)
 
 
-def _tool_apply_features(args_json: str, *, regions=None) -> str:
+def _tool_apply_features(args_json: str, *, regions=None, approval=None) -> str:
     """Share the document transaction, validation and undo path, without exec."""
     from core.snapshot import defer_snapshot_cleanup
     with defer_snapshot_cleanup():
-        return _execute_code_in_edit(args_json, _retry=False, structured=True, regions=regions)
+        return _execute_code_in_edit(args_json, _retry=False, structured=True, regions=regions, approval=approval)
 
 
 def get_feature_editor_state() -> dict | None:
@@ -561,7 +561,7 @@ def get_feature_editor_state() -> dict | None:
         raise ValueError("Feature model cannot be read. Reopen or repair the document.") from exc
 
 
-def update_feature_parameters(state: dict, changes: dict, *, regions=None) -> str:
+def update_feature_parameters(state: dict, changes: dict, *, regions=None, approval=None) -> str:
     """Apply the parameter dialog's patch only to its original version and target."""
     try:
         current = get_feature_editor_state()
@@ -578,10 +578,10 @@ def update_feature_parameters(state: dict, changes: dict, *, regions=None) -> st
         payload = json.dumps({"changes": changes, "document": document}, allow_nan=False)
     except (ValueError, TypeError, ReferenceError, RuntimeError, RecursionError) as exc:
         return f"ERROR: Cannot update the active feature model. {exc}"
-    return _tool_apply_features(payload, regions=regions)
+    return _tool_apply_features(payload, regions=regions, approval=approval)
 
 
-def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, regions=None) -> str:
+def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, regions=None, approval=None) -> str:
     global _LAST_MODEL
     intent = current_intent()
     drafts = current_drafts()
@@ -641,6 +641,12 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                 "Use /graph to continue editing a native copy or /assembly update for its links. "
                 "Use verify_geometry for measurements.")
     review = current_review()
+    receipt = None
+    if approval is not None:
+        from agent.parameter_review import ReviewedEdit
+        if (not isinstance(approval, ReviewedEdit) or not structured or request_form != "changes"
+                or review or intent or drafts or regions is not None):
+            return "ERROR: A reviewed edit must be a separate local parameter change."
     creation = bool(review and getattr(review, "creation_record", None))
     if creation:
         from agent.contract_plan import require_original
@@ -716,6 +722,8 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
             model = feature_model.prepare(args, target_doc, _LAST_MODEL, regions=regions,
                                           preserve_bindings=keep_drivers, evaluation=evaluation, requirements=(
                                               review.requirements.rows if review and not review.guarded else ()))
+            if approval is not None:
+                approval.preflight(target_doc, args["changes"], model)
             if local_changes is not None and not review.preview_matches(model.shape):
                 raise feature_model.FeatureError("protected_change", "Local preview did not confirm all "
                                                  "targets and preserved features. No changes made.", "output")
@@ -829,6 +837,8 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         except Exception as e:
             log_warning(f"Snapshot failed, undo unavailable: {e}")
 
+        if approval is not None and not snapshot_path:
+            return "ERROR: No undo snapshot. Reviewed edit was not applied."
         if snapshot_path:
             from core.snapshot import bind_input_state
             bind_input_state(snapshot_path, _undo_inputs())
@@ -966,6 +976,10 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                     if isinstance(exc, feature_model.FeatureError):
                         rejected.diagnostic = exc.diagnostic.copy()
                     return rejected
+            if approval is not None:
+                if not edited or target is not target_doc or edit.assembly:
+                    raise ValueError("Reviewed edit produced no single-document change.")
+                receipt = approval.confirm(target, checks.output)
             edit.commit()
             if measured:
                 intent.committed(measured)
@@ -992,6 +1006,8 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
             checked=checks.specs if header.startswith("OK:") else (),
             target=output_name, warnings=warnings,
         )
+        if receipt is not None:
+            result.receipt = receipt
         tool_name = "apply_features" if model else "execute_code"
         log_info(f"{tool_name} result:\n{result}")
         return result
@@ -1000,6 +1016,9 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         tb = traceback.format_exc()
         rollback_error = rollback()
         log_warning(f"execute_code FAILED: {type(e).__name__}: {e}\n{tb}")
+        if approval is not None:
+            note = rollback_error or "Reviewed parameter edit rolled back."
+            return GeometryResult(f"ERROR: {type(e).__name__}: {e}. {note}")
         if creation:
             # A frozen local graph is data. A script retry must never run it
             # or silently change the user contract after failed publication.

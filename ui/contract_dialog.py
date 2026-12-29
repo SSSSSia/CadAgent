@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6 import QtCore as C, QtWidgets as W
 
-from core.contract_files import InputError, Target
+from core.contract_files import InputError, Target, write_new
 from ui.intent_report import _actual, _number, _point, _target
 from ui.strings import t
 from ui.theme import get_theme_colors
@@ -36,7 +36,22 @@ def _reading(row):
         if "diameter" in spec:
             parts.append("Ø" + _number(spec["diameter"]))
         if "depth" in spec:
-            parts.append("↧" + _number(spec["depth"]))
+            parts.append(t("contract_depth", n=_number(spec["depth"])))
+        if "through" in spec:
+            parts.append(t("contract_through" if spec["through"] else "contract_blind"))
+        if "pcd" in spec:
+            parts.append("PCD " + _number(spec["pcd"]))
+        if "center" in spec:
+            parts.append(_point(spec["center"]))
+        if "positions" in spec:
+            for pos in spec["positions"]:
+                parts.append("(" + ", ".join(k + "=" + _number(pos[k]) for k in sorted(pos)) + ")")
+    if kind == "relation":
+        parts.append(t("intent_" + spec["relation"]))
+    if kind == "end_centers":
+        parts.append(" → ".join(map(_point, spec["points"])))
+    if kind == "face_span":
+        parts.extend((_point(spec["point"]), _number(spec["distance"]), "mm"))
     return " ".join(parts), row["measured"]
 
 
@@ -49,6 +64,9 @@ def _check_html(result, c):
         label, value = _reading(row)
         locations = []
         if status == "fail":
+            if item := row.get("affected_component"):
+                locations.append(t("contract_component_" + item["direction"],
+                                   lo=_point(item["min_mm"]), hi=_point(item["max_mm"])))
             for key in ("missing", "extra", "added", "removed"):
                 if items := row.get("largest_" + key):
                     item = items[0]
@@ -57,17 +75,6 @@ def _check_html(result, c):
         html.append(f'<p><b style="color:{colors[status]}">{escape(t("design_" + status))}</b>'
                     f' &nbsp; <b>{escape(label)}</b><br>{details}</p>')
     return "".join(html)
-
-
-def _write_new(name, ext, data):
-    path = Path(name)
-    if not path.suffix:
-        path = path.with_suffix(ext)
-    if (path.suffix.lower() != ext or path.anchor.startswith(("//", chr(92)*2))
-            or ":" in path.name or not path.is_absolute()):
-        raise ValueError("Local path required")
-    with path.open("xb") as stream:
-        stream.write(data)
 
 
 class ContractDialog(W.QDialog):
@@ -218,7 +225,7 @@ class ContractDialog(W.QDialog):
         try:
             data = (json.dumps(self.result, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode(
                 "utf8") if report else self.target.brep
-            _write_new(name, ext, data)
+            write_new(name, ext, data)
             self.note.setText(t("contract_saved"))
         except Exception:
             self.note.setText(t("contract_save_error"))

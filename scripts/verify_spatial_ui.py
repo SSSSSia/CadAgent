@@ -342,6 +342,14 @@ def verify_spatial_ui(panel, send, preview):
         App.closeDocument(doc.Name)
         doc = App.newDocument("ScopedInputs")
         _verify_numbered_ui(panel, send, doc)
+        switch_test_session()
+        App.closeDocument(doc.Name)
+        doc = App.newDocument("ReviewedEdit")
+        from verify_review_ui import verify_review_ui
+        try:
+            verify_review_ui(panel, doc, preview)
+        finally:
+            doc = App.ActiveDocument
     finally:
         panel.pages.setCurrentIndex(0)
         App.closeDocument(doc.Name)

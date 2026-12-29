@@ -788,6 +788,131 @@
 <!-- key:contract_title -->
 </message>
 <message>
+<source>Review edit</source>
+<translation>修改审查</translation>
+<!-- key:review_menu -->
+</message>
+<message>
+<source>Export current parameter list…</source>
+<translation>导出当前参数清单…</translation>
+<!-- key:review_export -->
+</message>
+<message>
+<source>Import proposed values…</source>
+<translation>载入参数建议…</translation>
+<!-- key:review_import -->
+</message>
+<message>
+<source>Check against final construction…</source>
+<translation>按最终建模原文验收…</translation>
+<!-- key:review_text -->
+</message>
+<message>
+<source>Check against a JSON specification…</source>
+<translation>按 JSON 要求验收…</translation>
+<!-- key:review_spec -->
+</message>
+<message>
+<source>Save previous edit report…</source>
+<translation>保存上次修改报告…</translation>
+<!-- key:review_receipt -->
+</message>
+<message>
+<source>This revision has no reviewed edit report in the current session.</source>
+<translation>本次会话中没有对应当前版本的修改报告。</translation>
+<!-- key:review_no_receipt -->
+</message>
+<message>
+<source>Edit only changes in a copy of this JSON file. The export contains the original parameter values.</source>
+<translation>在 JSON 副本中仅填写 changes 字段。清单记录的是修改前的参数。</translation>
+<!-- key:review_template -->
+</message>
+<message>
+<source>Save to a new JSON file…</source>
+<translation>另存为新的 JSON 文件…</translation>
+<!-- key:review_save -->
+</message>
+<message>
+<source>Unsaved manual values remain. Restore them before importing a different proposal.</source>
+<translation>表格中有尚未应用的手动修改。请先还原，再载入其他建议。</translation>
+<!-- key:review_existing -->
+</message>
+<message>
+<source>Invalid proposal. Supply only new values for existing parameters in changes.</source>
+<translation>参数建议无效。请仅在 changes 中填写已有参数的新数值。</translation>
+<!-- key:review_bad -->
+</message>
+<message>
+<source>The document, version or parameter list differs. Export a fresh copy for this version.</source>
+<translation>文档、版本或参数清单不一致，请重新导出当前版本。</translation>
+<!-- key:review_stale -->
+</message>
+<message>
+<source>Review the 3D difference before applying. No independent checks selected.</source>
+<translation>应用前请预览三维差异。尚未指定独立验收条件。</translation>
+<!-- key:review_required -->
+</message>
+<message>
+<source>{source} · Preview to check the proposed change against the original solid.</source>
+<translation>{source} · 请预览三维差异，按原实体核对修改。</translation>
+<!-- key:review_goal -->
+</message>
+<message>
+<source>Preview matched. Only declared checks apply.</source>
+<translation>预览符合所列要求。结论仅覆盖这些条件。</translation>
+<!-- key:review_scope -->
+</message>
+<message>
+<source>The model is unchanged. Correct the proposal or the acceptance conditions.</source>
+<translation>模型未修改，请检查参数建议与验收条件。</translation>
+<!-- key:review_off -->
+</message>
+<message>
+<source>Reviewing a draft · No changes applied</source>
+<translation>正在审查候选 · 尚未应用修改</translation>
+<!-- key:review_draft -->
+</message>
+<message>
+<source>Only the displayed geometry will be applied. No independent checks selected.</source>
+<translation>仅对照当前预览，未指定独立验收条件。</translation>
+<!-- key:review_visual -->
+</message>
+<message>
+<source>Apply reviewed edit</source>
+<translation>应用已审查修改</translation>
+<!-- key:review_apply -->
+</message>
+<message>
+<source>Matched the preview and {count} declared checks. Added {add} mm³, removed {remove} mm³. Undo is available.</source>
+<translation>实际实体与预览一致，所列 {count} 项实测符合。新增 {add} mm³，移除 {remove} mm³。可撤销。</translation>
+<!-- key:review_done -->
+</message>
+<message>
+<source>Matched the preview. Added {add} mm³, removed {remove} mm³. No independent checks. Undo is available.</source>
+<translation>实际实体与预览一致。新增 {add} mm³，移除 {remove} mm³。未指定独立验收条件，可撤销。</translation>
+<!-- key:review_done_preview -->
+</message>
+<message>
+<source>Through</source>
+<translation>贯穿</translation>
+<!-- key:contract_through -->
+</message>
+<message>
+<source>Blind</source>
+<translation>盲孔</translation>
+<!-- key:contract_blind -->
+</message>
+<message>
+<source>Depth {n} mm</source>
+<translation>深 {n} mm</translation>
+<!-- key:contract_depth -->
+</message>
+<message>
+<source>Reload valid input or reopen the parameter dialog.</source>
+<translation>请重新载入有效输入或重新打开参数窗口。</translation>
+<!-- key:review_retry -->
+</message>
+<message>
 <source>Checking the solid in a separate local process…</source>
 <translation>正在独立进程中核对实体…</translation>
 <!-- key:contract_running -->
@@ -946,6 +1071,16 @@
 <source>Material changed outside the permitted regions.</source>
 <translation>允许范围外的材料发生了变化。</translation>
 <!-- key:contract_outside -->
+</message>
+<message>
+<source>Affected addition, bounds {lo} → {hi} mm</source>
+<translation>涉及的增材区边界  {lo} → {hi} mm</translation>
+<!-- key:contract_component_added -->
+</message>
+<message>
+<source>Affected removal, bounds {lo} → {hi} mm</source>
+<translation>涉及的减材区边界  {lo} → {hi} mm</translation>
+<!-- key:contract_component_removed -->
 </message>
 <message>
 <source>This is the current export. Choose an independent reference.</source>
