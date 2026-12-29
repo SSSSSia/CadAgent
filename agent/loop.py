@@ -235,7 +235,14 @@ class AgentLoop:
             return
         numeric = self.review and any(row.get("kind") != "unknown" for row in self.review.requirements.rows)
         if needs_intent(self._request, dimensional=bool(numeric)):
-            self.intent = IntentReview(self._request)
+            if self.review and requests_edit(self._request) and classify_revision(self._request) == "replace":
+                if self.review.assign_spatial_points(self._request) and not self.review.requirements.rows:
+                    # All numeric tokens belong to mandatory spatial checks.
+                    # An empty dimension review issues an unrelated unknown.
+                    self.review = None
+            fixed = self.review and any(r.get("kind") not in ("unknown", "solid_count")
+                                        for r in self.review.requirements.rows)
+            self.intent = IntentReview(self._request, dimensional=bool(fixed))
 
     @property
     def verification_notice(self):
@@ -608,6 +615,8 @@ class AgentLoop:
             enabled, bounded=self._bounded, detailed=self._repair_tool == "apply_features",
             creating=self._creating_graph(), repair=bool(self.drafts.base), repair_op=self.drafts.operation,
             intent=bool(self.intent and not self.intent.brief), scoped=bool(self.drafts.focus),
+            automatic=bool(self.intent and self.intent.automatic),
+            anchored=bool(self.intent and self.intent.anchors),
             brief_only=self.drafts.brief_pending)
         messages = self._controller.session.get_messages()
         boundary = self._turn_start

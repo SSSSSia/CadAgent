@@ -1210,6 +1210,31 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_pending -->
 </message>
 <message>
+<source>Auto point</source>
+<translation>自动选点</translation>
+<!-- key:intent_sample -->
+</message>
+<message>
+<source>Later material occupies {volume} mm³ of the region removed by {source}. Review this overlap.</source>
+<translation>后续特征在 {source} 的原切除区内回填了 {volume} mm³，请核对设计意图。</translation>
+<!-- key:intent_refill -->
+</message>
+<message>
+<source>Straight exits</source>
+<translation>直通方向</translation>
+<!-- key:intent_exits -->
+</message>
+<message>
+<source>Could not identify a unique interior point before modeling</source>
+<translation>建模前未能确定可靠的内部测量点</translation>
+<!-- key:intent_unlocated -->
+</message>
+<message>
+<source>The plan places material at a requested air point. Check the placement.</source>
+<translation>方案预计在指定的空区位置留有材料，需核对特征位置。</translation>
+<!-- key:intent_anchor_conflict -->
+</message>
+<message>
 <source>Local correction</source>
 <translation>局部修复</translation>
 <!-- key:intent_repair -->

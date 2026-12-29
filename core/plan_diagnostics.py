@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from itertools import islice
 
+from core.feature_dimensions import dimension_slots, parse_dimension, scalar_slots
 from core.feature_plan import _FIELDS, _finite, FeatureError
 
 
@@ -34,40 +35,18 @@ def _edges(node, fields):
             yield "reference.node", ref.get("node")
         else:
             yield "reference", None
-
-
-def _vector(path, value, size=3):
-    if isinstance(value, list) and len(value) == size:
-        for i, item in enumerate(value):
-            yield f"{path}[{i}]", item
-
-
-def _scalars(node, fields):
-    # Walk declared scalar slots only, never arbitrary dictionaries, operation
-    # names, selector labels, offsets of affine expressions or their factors.
-    for key in sorted(fields):
-        value = node.get(key)
-        if key in ("radius", "height", "angle", "count", "distance"):
-            yield key, value
-        elif key in ("size", "origin", "start", "end", "offset", "step", "anchor"):
-            if key != "anchor" or node["op"] == "attach":
-                yield from _vector(key, value)
-        elif key == "profile" and isinstance(value, list) and 3 <= len(value) <= 129:
-            for i, point in enumerate(value):
-                yield from _vector(f"profile[{i}]", point, 2)
-        elif key == "reference" and isinstance(value, dict):
-            yield from _vector("reference.position", value.get("position"))
-            yield "reference.distance", value.get("distance")
-            yield "reference.radius", value.get("radius")
-            adjacent = value.get("adjacent")
-            if isinstance(adjacent, dict):
-                yield "reference.adjacent.radius", adjacent.get("radius")
+    for path, token in dimension_slots(node, fields):
+        parsed = parse_dimension(token)
+        if parsed:
+            yield f"{path}.{token}", parsed[0]
 
 
 def _numeric_issue(value):
     if value is None:
         return ""  # also used for absent optional fields
     if isinstance(value, str):
+        if value.startswith("@"):
+            return "" if parse_dimension(value) else "invalid_dimension"
         if value.startswith("$") and _identifier(value[1:]):
             return ""
         return "formula_string" if any(x in value for x in "$*/+-()") else "string"
@@ -76,6 +55,8 @@ def _numeric_issue(value):
         if (value.keys() - {"terms", "offset"} or not isinstance(terms, dict)
                 or not 1 <= len(terms) <= 128):
             return "invalid_terms"
+        if any(isinstance(k, str) and k.startswith("@") and not parse_dimension(k) for k in terms):
+            return "invalid_dimension"
         numbers = [*terms.values(), value.get("offset", 0)]
     else:
         numbers = [value]
@@ -99,7 +80,7 @@ def invalid_inputs(plan, *, limit=12):
         if not isinstance(node, dict) or not isinstance(node.get("op"), str) or node["op"] not in _FIELDS:
             continue
         label = _label(node.get("id")) or f"nodes[{i}]"
-        for path, value in _scalars(node, _FIELDS[node["op"]]):
+        for path, value in scalar_slots(node, _FIELDS[node["op"]]):
             issue = _numeric_issue(value)
             if issue:
                 findings.append(dict(path=label + "." + path, issue=issue))
@@ -109,13 +90,14 @@ def invalid_inputs(plan, *, limit=12):
 
 
 def _parameters(node, fields):
-    for path, value in _scalars(node, fields):
+    for path, value in scalar_slots(node, fields):
         if isinstance(value, str) and value.startswith("$"):
             yield path, value[1:]
         elif isinstance(value, dict) and isinstance(value.get("terms"), dict):
             # Even a zero coefficient requires a declared parameter.
             for key in islice(value["terms"], 129):
-                yield path + ".terms", key
+                if not isinstance(key, str) or not key.startswith("@"):
+                    yield path + ".terms", key
 
 
 def _reachable(graph, root):

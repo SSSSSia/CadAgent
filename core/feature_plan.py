@@ -4,7 +4,8 @@ Origins are world-space millimetres. Profiles are local UV millimetres.
 Revolution angles are signed degrees. Anchors and directed spans are
 resolved before the kernel is called. Legacy origins remain unchanged.
 Scalars accept "$name" or a linear combination of named parameters and a
-constant offset. Neither document text nor tool arguments contain executable expressions.
+constant offset. Lengths also accept @node.min.X, max, center or size.
+Neither document text nor tool arguments contain executable expressions.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from collections.abc import Iterable
 from graphlib import CycleError, TopologicalSorter
 
 from core.coordinates import AXES, BOX_ANCHORS, PLANE_NORMAL, center_offset, span
+from core.feature_dimensions import dimension_slots, parse_dimension, quantity
 from core.planar_profile import validate_profile
 
 PATTERN_OPS = frozenset(("linear_pattern", "polar_pattern"))
@@ -125,14 +127,19 @@ def resolve_reference(raw, name, scalar, xyz, *, require_node=True):
     return ref
 
 
-def _resolve_node(node: dict, params: dict[str, float]) -> tuple[dict, set[str]]:
-    """Return a detached node and its direct parameter dependencies."""
+def _header(node):
     name = _name(node.get("id"), "Node id")
     op = node.get("op")
     if not isinstance(op, str) or op not in _FIELDS:
         raise FeatureError("unsupported_operation", f"Unsupported operation for {name}. "
                            f"Choose from {', '.join(_FIELDS)}.", f"{name}.op")
     _check_keys(node, {"id", "op"} | _FIELDS[op], name)
+    return name, op
+
+
+def _resolve_node(node, params, dimensions):
+    """Return detached numeric geometry and its direct parameter dependencies."""
+    name, op = node["id"], node["op"]
     used = set()
 
     def scalar(value, field: str, positive: bool = False) -> float:
@@ -144,6 +151,8 @@ def _resolve_node(node: dict, params: dict[str, float]) -> tuple[dict, set[str]]
                                    "Define it in params or use a number.", path)
             used.add(key)
             number = params[key]
+        elif isinstance(value, str) and value in dimensions:
+            number = dimensions[value]
         elif isinstance(value, dict):
             _check_keys(value, {"terms", "offset"}, path)
             terms = value.get("terms")
@@ -152,6 +161,12 @@ def _resolve_node(node: dict, params: dict[str, float]) -> tuple[dict, set[str]]
                                    f"{path}.terms")
             number = _finite(value.get("offset", 0), path)
             for key, coefficient in terms.items():
+                if key in dimensions:
+                    factor = _finite(coefficient, path)
+                    if not factor:
+                        raise FeatureError("invalid_value", "Omit zero-weight dimension references.", path)
+                    number += factor * dimensions[key]
+                    continue
                 if key not in params:
                     raise FeatureError("missing_parameter", f"Unknown parameter {key!r} in {path}.",
                                        f"{path}.terms")
@@ -189,6 +204,8 @@ def _resolve_node(node: dict, params: dict[str, float]) -> tuple[dict, set[str]]
         return axis
 
     resolved = {"id": name, "op": op}
+    if dimensions:
+        resolved["dimensions"] = dimensions
     if op == "box":
         size = vector("size", positive=True)
         anchor = node.get("anchor", "min")
@@ -275,6 +292,42 @@ def _resolve_node(node: dict, params: dict[str, float]) -> tuple[dict, set[str]]
     return resolved, used
 
 
+def _dependencies(node, params):
+    """Index dimensions before resolving any length, including forward references."""
+    name, op = _header(node)
+    fields = _FIELDS[op]
+    refs = {}
+    for path, token in dimension_slots(node, fields):
+        parsed = parse_dimension(token)
+        if not parsed or path in ("angle", "count"):
+            raise FeatureError("invalid_value", "Use @node.min.X, max, center or size with X, Y or Z "
+                               "only for lengths and coordinates.", f"{name}.{path}")
+        source, field, axis = parsed
+        refs[token] = (source, field, axis, path)
+    # Keep legacy validation and diagnostic order for non-dependent inputs.
+    prepared = None if refs else _resolve_node(node, params, {})
+    edges = {k: _name(node.get(k), f"{name}.{k}") for k in ("input", "left", "right") if k in fields}
+    if op == "attach":
+        ref = node.get("reference")
+        if not isinstance(ref, dict):
+            raise FeatureError("invalid_value", "Describe a reference face or edge.", f"{name}.reference")
+        edges["reference.node"] = _name(ref.get("node"), f"{name}.reference.node")
+    return edges, refs, prepared
+
+
+def _solve(node, refs, known):
+    values = {}
+    for token, (source, field, axis, path) in refs.items():
+        bounds = known[source]
+        where = f"{node['id']}.{path}"
+        if not bounds or not bounds.tight[axis]:
+            raise FeatureError("unresolved_dimension", f"No exact world bounds for {token}. "
+                               "Reference an earlier feature with proven extrema or declare a parameter.",
+                               where)
+        values[token] = _finite(quantity(bounds.lo, bounds.hi, field, axis), where)
+    return values
+
+
 def _compile(plan: dict, changed: Iterable[str]) -> tuple[list[dict], list[str]]:
     if not isinstance(plan, dict):
         raise ValueError("Plan must be an object.")
@@ -303,12 +356,16 @@ def _compile(plan: dict, changed: Iterable[str]) -> tuple[list[dict], list[str]]
     by_id = {}
     inputs = {}
     affected = set()
+    references = {}
+    resolved = {}
     instances = 0
     for index, raw in enumerate(nodes):
         if not isinstance(raw, dict):
             raise FeatureError("invalid_plan", "Each node must be an object.", f"nodes[{index}]")
         try:
-            node, used = _resolve_node(raw, params)
+            edges, refs, prepared = _dependencies(raw, params)
+            if prepared:
+                resolved[raw["id"]] = prepared
         except FeatureError as exc:
             key, op = raw.get("id"), raw.get("op")
             if isinstance(key, str) and key.isidentifier():
@@ -318,21 +375,15 @@ def _compile(plan: dict, changed: Iterable[str]) -> tuple[list[dict], list[str]]
             if isinstance(op, str) and op in _FIELDS:
                 exc.diagnostic["operation"] = op
             raise
-        name = node["id"]
-        if node["op"] in PATTERN_OPS:
-            instances += node["count"]
-            if instances > MAX_PATTERN_INSTANCES:
-                raise FeatureError("limit", "Pattern instance budget exceeded.", f"{name}.count",
-                                   node=name, operation=node["op"])
+        name = raw["id"]
         if name in by_id:
             raise FeatureError("duplicate_node", f"Duplicate node id {name!r}.", f"nodes[{index}].id",
-                               node=name, operation=node["op"])
-        by_id[name] = node
-        inputs[name] = {k: node[k] for k in ("input", "left", "right") if k in node}
-        if node["op"] == "attach":
-            inputs[name]["reference.node"] = node["reference"]["node"]
-        if used & dirty:
-            affected.add(name)
+                               node=name, operation=raw["op"])
+        by_id[name] = raw
+        references[name] = refs
+        for token, (source, _, _, path) in refs.items():
+            edges[f"{path}.{token}"] = source
+        inputs[name] = edges
 
     if output not in by_id:
         raise FeatureError("missing_node", f"Unknown output node {output!r}.", "output")
@@ -360,15 +411,41 @@ def _compile(plan: dict, changed: Iterable[str]) -> tuple[list[dict], list[str]]
                            "nodes", node=unused[0])
 
     patterns = set()
+    # Only compute envelopes in the source subgraphs of actual dimension links.
+    # Existing plans without links keep the ordinary preflight boundary.
+    sources = {ref[0] for values in references.values() for ref in values.values()}
+    for name in reversed(order):
+        if name in sources:
+            sources.update(inputs[name].values())
+    known = {}
     for name in order:
-        node = by_id[name]
+        raw = by_id[name]
+        try:
+            if name in resolved:
+                node, used = resolved[name]
+            else:
+                dimensions = _solve(raw, references[name], known)
+                node, used = _resolve_node(raw, params, dimensions)
+        except FeatureError as exc:
+            exc.diagnostic.update(node=name, operation=raw["op"])
+            raise
+        by_id[name] = node
+        if used & dirty:
+            affected.add(name)
         if node["op"] in PATTERN_OPS:
+            instances += node["count"]
+            if instances > MAX_PATTERN_INSTANCES:
+                raise FeatureError("limit", "Pattern instance budget exceeded.", f"{name}.count",
+                                   node=name, operation=node["op"])
             if node["input"] in patterns:
                 raise FeatureError("invalid_solid", "Use a single solid as a pattern seed.",
                                    f"{name}.input", node=name, operation=node["op"])
             patterns.add(name)
         elif node["op"] in ("translate", "attach") and node["input"] in patterns:
             patterns.add(name)
+        if name in sources:
+            from core.plan_preflight import envelope_for
+            known[name] = envelope_for(node, known)
         if any(dep in affected for dep in inputs[name].values()):
             affected.add(name)
     return [by_id[name] for name in order], [name for name in order if name in affected]

@@ -32,10 +32,12 @@ def test_pattern_schemas_expose_parameterized_fields_and_only_valid_modes():
         assert props[field]["items"] == scalar
         literal, *references = props["count"]["anyOf"]
         assert literal == {"type": "integer", "minimum": 2, "maximum": 64}
-        assert references == scalar["anyOf"][1:]
+        assert references[1:] == scalar["anyOf"][2:]
+        assert references[0]["pattern"] == r"^\$.+$"
+        assert scalar["anyOf"][1]["pattern"] == r"^[$@].+$"
     polar = by_op["polar_pattern"]["properties"]
     assert polar["angle"]["default"] == 360
-    assert polar["angle"]["anyOf"] == scalar["anyOf"]
+    assert polar["angle"]["anyOf"] == [{"type": "number"}, *references]
     assert polar["axis"]["default"] == "Z"
     assert set(polar["axis"]["enum"]) == {"X", "Y", "Z", "-X", "-Y", "-Z"}
 

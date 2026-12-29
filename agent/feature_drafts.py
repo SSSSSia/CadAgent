@@ -95,7 +95,8 @@ class DraftStore:
             self._document = doc
             self._encoded = encoded
             self._evaluation = evaluation
-            self.brief_pending = diagnostic.get("code") == "invalid_intent"
+            self.brief_pending = (diagnostic.get("code") == "invalid_intent"
+                                  and not diagnostic.get("anchor_conflicts"))
             self.passed = passed
             self.focus = tuple(diagnostic.get("focus", ()))
             if self.focus and not self.local_fields():

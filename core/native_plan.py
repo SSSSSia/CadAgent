@@ -126,6 +126,10 @@ def native_steps(plan):
     """Map a left-to-right additive/subtractive tree. Never silently flatten a BREP."""
     nodes = compile_plan(plan)
     preflight(nodes)
+    for node in nodes:
+        if node.get("dimensions"):
+            unsupported(node, "Native conversion cannot preserve feature dimension links. "
+                        "Keep the editable feature plan.")
     raw = {n["id"]: n for n in plan["nodes"]}
     numeric = {n["id"]: n for n in nodes}
     steps = []

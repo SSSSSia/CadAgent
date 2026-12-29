@@ -32,7 +32,8 @@ _PARAMETER_VALUES = [
     # compile_plan checks exact keys, finite coefficients and references.
     {"type": "object", "required": ["terms"]},
 ]
-_SCALAR = {"anyOf": [{"type": "number"}, *_PARAMETER_VALUES]}
+_ANGLE = {"anyOf": [{"type": "number"}, *_PARAMETER_VALUES]}
+_SCALAR = {"anyOf": [{"type": "number"}, {"type": "string", "pattern": r"^[$@].+$"}, _PARAMETER_VALUES[1]]}
 _VECTOR = {**_XYZ, "items": _SCALAR}
 _SELECTOR = {
     "kind": {"type": "string", "enum": ["plane", "cylinder", "line", "circle"]},
@@ -93,7 +94,8 @@ _PLAN = {
         "Complete single-output graph. Use identifiers for parameter names and unique node ids. "
         "All nodes must contribute to output. Lengths are in mm. Numeric fields accept a number, "
         "'$name', or a weighted sum of parameters plus optional offset, e.g. "
-        '{"terms":{"width":-0.5},"offset":0}. Set the world XYZ origin directly to the given '
+        '{"terms":{"width":-0.5},"offset":0}. Lengths also accept @node.center.X (min/max/center/size, '
+        'X/Y/Z) directly or in terms. Set the world XYZ origin directly to the given '
         "anchor point (default [0,0,0] for primitives). Box min=minimum corner (default), base=bottom center, "
         "center=volume center. Cylinder base=start center (default), center=midpoint. "
         "Use a signed axis and positive height or give start and end plane centers directly. "
@@ -126,7 +128,7 @@ _PLAN = {
                     "profile": _PROFILE,
                     "axis": {"type": "string", "enum": ["U", "V"],
                              "description": "Local in-plane axis through origin. Keep the profile on one side."},
-                    "angle": {**_SCALAR, "default": 360,
+                    "angle": {**_ANGLE, "default": 360,
                               "description": "Signed right-hand rotation in degrees. 0 < abs(angle) <= 360."},
                     "plane": {"type": "string", "enum": ["XY", "XZ", "YZ"], "default": "XY"},
                     "origin": {**_VECTOR, "default": [0, 0, 0]},
@@ -142,7 +144,7 @@ _PLAN = {
                     **_PATTERN,
                     "origin": {**_VECTOR, "description": "World XYZ point on the rotation axis."},
                     "axis": _SIGNED_AXIS,
-                    "angle": {**_SCALAR, "default": 360, "description": (
+                    "angle": {**_ANGLE, "default": 360, "description": (
                         "Signed total angle, 0 < abs(angle) <= 360 degrees. Rotate the seed rigidly "
                         "by the right-hand rule. Partial turns include both ends. A full turn omits "
                         "the duplicate endpoint."

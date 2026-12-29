@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 
+from core.feature_dimensions import parent_edges, parse_dimension
 from core.feature_plan import FeatureError, _finite, compile_plan
 
 
@@ -21,6 +22,8 @@ def _scalars(value, path=""):
                 yield from _scalars(item, f"{path}.{key}" if path else key)
     elif isinstance(value, str) and value.startswith("$"):
         yield path, {value[1:]: 1.0}, 0.0
+    elif isinstance(value, str) and value.startswith("@"):
+        yield path, {value: 1.0}, 0.0
     elif type(value) in (int, float):
         yield path, {}, float(value)
 
@@ -36,7 +39,7 @@ def _drivers(plan):
     """Canonical affine inputs, including the offset, on a validated graph."""
     fields = {(node["id"], node["op"], path): (factors, offset)
               for node in plan["nodes"] for path, factors, offset in _scalars(node) if factors}
-    return fields, {key for factors, _ in fields.values() for key in factors}
+    return fields, {key for factors, _ in fields.values() for key in factors if not key.startswith("@")}
 
 
 def compile_submission(plan, *, preserve=None):
@@ -79,17 +82,21 @@ def bindings(plan: dict) -> list[dict]:
     fields = []
     for node in nodes:
         name = node["id"]
-        parents = [node[k] for k in ("input", "left", "right") if k in node]
-        if node["op"] == "attach":
-            parents.append(node["reference"]["node"])
-        used = set().union(*(dependencies[parent] for parent in parents))
+        used = set().union(*(dependencies[p] for _, p in parent_edges(node)))
+        values = {**params, **node.get("dimensions", {})}
         for path, factors, offset in _scalars(raw[name]):
-            used.update(factors)
-            driver = next(iter(factors)) if len(factors) == 1 else None
-            row = dict(node=name, op=node["op"], path=path, value=_resolve(factors, offset, params),
+            links = [key for key in factors if key.startswith("@")]
+            keys = set(factors).difference(links)
+            for token in links:
+                keys.update(dependencies[parse_dimension(token)[0]])
+            used.update(keys)
+            driver = next(iter(factors)) if len(factors) == 1 and not links else None
+            row = dict(node=name, op=node["op"], path=path, value=_resolve(factors, offset, values),
                        driver=driver, coefficient=factors.get(driver) if factors else 0.0,
-                       offset=offset if len(factors) <= 1 else None)
-            fields.append((row, factors))
+                       offset=offset if len(factors) <= 1 and not links else None)
+            if links:
+                row["formula"] = dict(terms=factors, offset=offset)
+            fields.append((row, keys))
         dependencies[name] = used
 
     # A shared parameter can affect an independent branch *before* this node.
@@ -105,14 +112,22 @@ def bindings(plan: dict) -> list[dict]:
 
 def solve_binding(plan: dict, node: str, path: str, value, *, isolated=False) -> dict:
     """Validate the graph. A single-field command also forbids shared drivers."""
-    field = next((r for r in bindings(plan) if r["node"] == node and r["path"] == path), None)
+    rows = bindings(plan)
+    field = next((r for r in rows if r["node"] == node and r["path"] == path), None)
     if field is None:
         raise FeatureError("unknown_field", "Unknown node or scalar input path.", "changes")
     driver = field["driver"]
     if driver is None:
+        if "formula" in field:
+            raise FeatureError("ambiguous_binding", "Change the upstream feature or a named parameter. "
+                               "A dimension reference cannot be inverted independently.", "changes")
         if field["coefficient"] is None:
             raise FeatureError("ambiguous_binding", "Multiple parameters drive this field.", "changes")
         raise FeatureError("constant_field", "This field is constant.", "changes")
+    if isolated and any(r["node"] in field["affected"] and "formula" in r
+                        and any(k.startswith("@") and parse_dimension(k)[0] in field["affected"]
+                                for k in r["formula"]["terms"]) for r in rows):
+        raise FeatureError("shared_driver", "Other inputs depend on this feature's dimensions.", "changes")
     if isolated and any(driver in terms and (n["id"], key) != (node, path)
                         for n in plan["nodes"] for key, terms, _ in _scalars(n)):
         raise FeatureError("shared_driver", "This parameter also drives other input fields.", "changes")
@@ -131,6 +146,8 @@ def solve_binding(plan: dict, node: str, path: str, value, *, isolated=False) ->
 
 
 def _formula(row):
+    if "formula" in row:
+        return json.dumps(row["formula"], ensure_ascii=False, separators=(",", ":"))
     if row["driver"] is None:
         return "multiple drivers"
     text = "$" + row["driver"]
@@ -146,9 +163,12 @@ def binding_summary(plan):
     rows = bindings(plan)
     header = f"Stored plan (not measurements), {len(plan['nodes'])} nodes."
     if not plan.get("params"):
-        return header + " No named parameters. Fields are constant."
-    params = json.dumps(plan["params"], ensure_ascii=False)
-    result = header + f" Use apply_features changes with parameters {params}"
+        if not any("formula" in row for row in rows):
+            return header + " No named parameters. Fields are constant."
+        result = header + " No named parameters. Dependent dimensions follow their sources."
+    else:
+        params = json.dumps(plan["params"], ensure_ascii=False)
+        result = header + f" Use apply_features changes with parameters {params}"
     if len(result) > 1650:
         return header + " Large parameter set. Inspect the stored plan before editing."
     driven = [r for r in rows if r["coefficient"] != 0]

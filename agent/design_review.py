@@ -70,6 +70,7 @@ class DesignReview:
         self.edit_regions = None
         self.edit_record = None
         self.local_changes = None
+        self._spatial_points = ()
         self._original = None
         mode = classify_revision(text) if not inspection else "other"
         if mode in ("edit", "preserve") and (previous or mode == "preserve"):
@@ -158,6 +159,20 @@ class DesignReview:
                 # silently substituted with the post-edit document.
                 self._original = False
 
+    def assign_spatial_points(self, request) -> bool:
+        """Avoid extracting already required spatial coordinates as unrelated lengths."""
+        if (not self.collecting or self._spatial_points or self.text != request or self.inspection
+                or self.baseline or self.live or self.inherited or self.preserve or self.conflict):
+            return False
+        from core.design_intent import spatial_point_spans
+
+        self._spatial_points = spatial_point_spans(request)
+        if self._spatial_points:
+            proposed = ground_requirements(request, spatial_points=self._spatial_points)
+            self.collecting = proposed.incomplete
+            self._set_targets(proposed)
+        return bool(self._spatial_points)
+
     def extraction_messages(self):
         return [
             {"role": "system", "content": EXTRACTION_PROMPT},
@@ -167,7 +182,7 @@ class DesignReview:
     def accept_proposal(self, reply):
         if not self.collecting:
             return
-        self._set_targets(ground_requirements(self.text, reply))
+        self._set_targets(ground_requirements(self.text, reply, spatial_points=self._spatial_points))
         self.collecting = False
 
     def steer(self, text):
@@ -184,6 +199,7 @@ class DesignReview:
                 self.baseline = self.live
                 self.preserve = classify_revision(text) == "preserve"
         self.text = text
+        self._spatial_points = ()
         proposed = ground_requirements(text)
         self.collecting = proposed.incomplete
         self._set_targets(proposed)

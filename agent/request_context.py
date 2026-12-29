@@ -145,7 +145,7 @@ def _compact_inputs(schema):
     if isinstance(schema, dict):
         options = schema.get("anyOf", [])
         if len(options) == 3 and options[0].get("type") in ("number", "integer") and (
-                options[1].get("pattern") == r"^\$.+$" and options[2].get("required") == ["terms"]):
+                options[1].get("pattern") in (r"^\$.+$", r"^[$@].+$") and options[2].get("required") == ["terms"]):
             return {**options[0], "type": [options[0]["type"], "string", "object"]}
         return {k: _compact_inputs(v) for k, v in schema.items() if k not in ("default", "description")}
     return schema
@@ -196,7 +196,7 @@ def _repair_schema(tool, creating):
 
 
 def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=False, repair_op="",
-               intent=False, scoped=False, brief_only=False):
+               intent=False, scoped=False, brief_only=False, automatic=False, anchored=False):
     """Build the native tool list in stable order, without mutating the catalog."""
     result = []
     for tool in TOOL_DEFINITIONS:
@@ -238,7 +238,10 @@ def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=F
             from core.design_intent import intent_schema
             fn = tool["function"]
             params = fn["parameters"]
-            fields = {"intent": intent_schema(), **params["properties"]}
+            brief = intent_schema(features=name == "apply_features", automatic=automatic)
+            if anchored and name == "apply_features":
+                brief["required"].remove("checks")
+            fields = {"intent": brief, **params["properties"]}
             tool = {**tool, "function": {**fn, "parameters": {
                 **params, "properties": fields, "required": ["intent", *params.get("required", [])]}}}
         result.append(tool)

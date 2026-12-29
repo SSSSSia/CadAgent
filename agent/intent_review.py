@@ -5,7 +5,10 @@ import json
 import re
 
 from agent.design_state import capture_design, current_shape, same_output
-from core.design_intent import DesignBrief, GUIDE, explicit_relations, explicit_solid_count
+from core.design_intent import (
+    CHECK_GUIDE, GUIDE, MAX_CHECKS, POINT_GUIDE, RELATION_GUIDE,
+    DesignBrief, distinct_requirements, explicit_solid_count,
+)
 from core.feature_plan import FeatureError
 from core.spatial_checks import failure_deltas, measure_spatial
 
@@ -43,13 +46,32 @@ def _preflight_reference(proposed, rows):
         raise issue
 
 
+def _anchor_conflicts(request, plan):
+    explicit = [p for p in distinct_requirements(request) if "at" in p]
+    if not explicit or not plan:
+        return []
+    from core.witness_regions import Regions
+    try:
+        return Regions(plan).anchor_conflicts(explicit)
+    except (ArithmeticError, ValueError, TypeError, RecursionError):
+        return []  # Do not infer a plan fault from an ambiguous or invalid graph.
+
+
 class IntentReview:
     """Only the synchronous host can bind, measure and publish these hypotheses."""
 
-    def __init__(self, request):
+    def __init__(self, request, *, dimensional=False):
         self.request = request
+        requirements = list(distinct_requirements(request))
+        self.anchors = (requirements if 0 < len(requirements) <= MAX_CHECKS and all(
+            p.get("kind") == "opening" and "at" in p and "axis" in p for p in requirements) else [])
+        # Keep literal fields available for user coordinates, image/selection
+        # references and dimensions even if extraction only covered part of them.
+        self._prefer_automatic = not dimensional and not re.search(r"\d|\[(?:mark|image)\b", request, re.I)
         self.brief = self.live = None
+        self._proposal = None
         self.readings = []
+        self.refills = []
         self.stage = "pending"
         self.failures = 0
         self.adjustments = []
@@ -59,7 +81,14 @@ class IntentReview:
         self.invalid_issue = ""
         self.invalid_witnesses = []
         self.reference_conflicts = []
+        self.anchor_conflicts = []
         self.reasons = []
+
+    @property
+    def automatic(self):
+        # If the analytic selector is unavailable, a second declaration for
+        # the same unbuilt graph may use literal points. Never after locking.
+        return self._prefer_automatic and self.invalid_issue != "witness"
 
     def needs_reply(self):
         """Leave non-geometric deliverables to the model, never assume they are done."""
@@ -74,10 +103,17 @@ class IntentReview:
 
     def context(self, *, brief_only=False):
         if not self.brief:
-            required = [spec for _, spec in explicit_relations(self.request)]
+            required = list(distinct_requirements(self.request))
             if count := explicit_solid_count(self.request):
                 required.append({"solids": count["value"]})
             guide = GUIDE.partition("\n")[2] if brief_only else GUIDE
+            if self.anchors:
+                guide += ("\nFor apply_features the host supplies the explicit checks below. "
+                          "Omit checks unless adding further requirements. If provided, include the explicit "
+                          "checks too. Keep every fixed point clear.")
+            else:
+                guide += "\n" + (RELATION_GUIDE if self.automatic else POINT_GUIDE)
+            guide += "\n" + CHECK_GUIDE
             return "\n" + guide + ("\nExplicit relations: " + json.dumps(required) if required else "")
         action = ("Already measured on the document. Do not rebuild. Report the assumptions and limits."
                   if self.live else "Repair the geometry only. Omit intent. The original checks still apply.")
@@ -90,7 +126,18 @@ class IntentReview:
         if "intent" in args or not self.brief:
             try:
                 rows = review.requirements.rows if review else []
-                proposed = DesignBrief.freeze(self.request, rows, args.pop("intent", None))
+                payload = args.pop("intent", None)
+                if (self.anchors and "code" not in args and "plan" in args and isinstance(payload, dict)
+                        and payload.keys() == {"assumptions", "solids"}):
+                    payload = dict(payload, checks=self.anchors)
+                if self.brief and self.brief.witnesses:
+                    # Never resample after a repair, even when the original
+                    # symbolic declaration is repeated alongside a new graph.
+                    if payload == self._proposal or payload == self.brief.data:
+                        return
+                    raise FeatureError("frozen_intent", "Omit intent. Original sample points are locked.", "intent")
+                plan = args.get("plan") if "code" not in args and not self.brief else None
+                proposed = DesignBrief.freeze(self.request, rows, payload, plan=plan)
                 if not self.brief:
                     _preflight_reference(proposed, rows)
             except FeatureError as exc:
@@ -98,6 +145,11 @@ class IntentReview:
                     self.invalid_issue = exc.diagnostic.get("intent_issue", "format")
                     self.invalid_witnesses = exc.diagnostic.get("witness_bounds", [])
                     self.reference_conflicts = exc.diagnostic.get("reference_conflicts", [])
+                    self.anchor_conflicts = []
+                    if exc.diagnostic["code"] == "invalid_intent":
+                        self.anchor_conflicts = _anchor_conflicts(self.request, plan)
+                        if self.anchor_conflicts:
+                            exc.diagnostic["anchor_conflicts"] = self.anchor_conflicts
                 self.failures += 1
                 raise
             if self.brief and proposed != self.brief:
@@ -106,12 +158,18 @@ class IntentReview:
                                    "intent")
             self.invalid_witnesses = []
             self.reference_conflicts = []
+            self.anchor_conflicts = []
             self.invalid_issue = ""
+            if proposed.witnesses:
+                from copy import deepcopy
+                self._proposal = deepcopy(payload)
             self.brief = proposed
 
-    def check(self, shape):
+    def check(self, shape, model=None):
         """Check a candidate before graph publication or transaction commit."""
         self.readings = measure_spatial(shape, self.brief)
+        from agent.cut_review import refilled_regions
+        self.refills = refilled_regions(model, shape, self.brief)
         self.stage = "candidate"
         return [r for r in self.readings if r["status"] != "pass"]
 
@@ -121,6 +179,7 @@ class IntentReview:
             actual = failure["measured"]
             mode = ("uncertain" if failure["status"] == "unknown" else
                     "outside" if "location" in actual else "direction" if actual.get("conflicts") else
+                    "unsealed" if actual.get("sealed") is False else
                     "wall" if actual.get("missing_walls") else
                     "obstruction" if "path_clearance" in actual else "coverage" if "clearance" in actual
                     else "other")
@@ -128,6 +187,9 @@ class IntentReview:
         # All conditions are already in the locked context. Return a compact
         # measured delta for each failure, without repeating the whole brief.
         detail = json.dumps(failure_deltas(self.readings), ensure_ascii=False, separators=(",", ":"))
+        if self.refills:
+            detail += " Later material inside an earlier removal (informational, mm3): " + json.dumps(
+                self.refills, separators=(",", ":"))
         node = focus[0] if focus else ""
         error = FeatureError("spatial_mismatch",
                              "Spatial checks failed or were inconclusive (world mm). "
@@ -166,7 +228,7 @@ class IntentReview:
                                      "in memory and publish only the complete result.")
         if review:
             check_targets(shape, review, name)
-        failures = self.check(shape)
+        failures = self.check(shape, model)
         if failures:
             raise self.rejection(failures)
         live = capture_design(label)
@@ -201,12 +263,14 @@ class IntentReview:
         if not self.brief:
             report["intent"] = {"stage": "pending", "issue": self.invalid_issue,
                                 "witness_bounds": self.invalid_witnesses,
-                                "reference_conflicts": self.reference_conflicts}
+                                "reference_conflicts": self.reference_conflicts,
+                                "anchor_conflicts": self.anchor_conflicts}
         else:
             report["intent"] = {
                 "stage": self.stage, "sources": list(self.brief.sources),
                 "assumptions": self.brief.data["assumptions"], "readings": self.readings,
-                "adjustments": self.adjustments.copy(),
+                "adjustments": self.adjustments.copy(), "refills": [dict(r) for r in self.refills],
+                "witnesses": [dict(index=i, field=k, source=value) for i, k, value in self.brief.witnesses],
             }
         if self.restoration_failed:
             report["restore_failed"] = True

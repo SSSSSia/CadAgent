@@ -10,6 +10,7 @@ from copy import deepcopy
 import json
 import re
 
+from core.feature_dimensions import parent_edges
 from core.feature_plan import FeatureError, _FIELDS, _finite, _name
 
 _MAX_FIELDS = 32
@@ -129,9 +130,7 @@ def changed_nodes(previous, current):
     changed = set()
     for node in current:
         name = node["id"]
-        deps = [node[key] for key in ("left", "right", "input") if key in node]
-        if node["op"] == "attach":
-            deps.append(node["reference"]["node"])
+        deps = (source for _, source in parent_edges(node))
         if old.get(name) != node or changed.intersection(deps):
             changed.add(name)
     return changed

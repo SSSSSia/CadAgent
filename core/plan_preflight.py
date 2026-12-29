@@ -256,6 +256,14 @@ def _passage(nodes, known, rows):
                     "Check start, end or axial height.")
 
 
+def envelope_for(node, known):
+    """Only tight axes may serve as dimension drivers. Never extrapolate a loose bound."""
+    box = _propagate(node, known)
+    if box and not all(map(math.isfinite, (*box.lo, *box.hi))):
+        _reject(node, "invalid_value", "Non-finite world coordinates. Check dimensions and offsets.")
+    return box
+
+
 def preflight(nodes, requirements=()):
     """Accept compiled nodes only. Return conservative bounds for diagnostics and tests."""
     # Count pattern applications before inspecting placements. The same
@@ -274,10 +282,7 @@ def preflight(nodes, requirements=()):
                                    node=node["id"], operation="cut")
     known = {}
     for node in nodes:
-        box = _propagate(node, known)
-        if box and not all(map(math.isfinite, (*box.lo, *box.hi))):
-            _reject(node, "invalid_value", "Non-finite world coordinates. Check dimensions and offsets.")
-        known[node["id"]] = box
+        known[node["id"]] = envelope_for(node, known)
     last = nodes[-1]
     final = known[last["id"]]
     if final is not None and requirements:

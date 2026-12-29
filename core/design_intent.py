@@ -75,8 +75,8 @@ def _signed_axis(raw):
     return "".join(raw.upper().split()).translate(str.maketrans("−＋－", "-+-"))
 
 
-def explicit_relations(text):
-    """Only literal positive clauses. Bind an explicit start point if supplied."""
+def _relations(text):
+    """Keep exact point offsets so that the same XYZ cannot double as other dimensions."""
     scale = global_length_scale(text)
     relations = []
     openings = []
@@ -89,26 +89,50 @@ def explicit_relations(text):
             # Replace only a unique direction. Preserve the original point
             # and independent relationships when the user corrects one axis.
             i = openings[0]
-            relations[i] = clause.strip(), dict(relations[i][1], axis=_signed_axis(redirect["axis"]))
+            _, previous, point_span = relations[i]
+            relations[i] = clause.strip(), dict(previous, axis=_signed_axis(redirect["axis"])), point_span
             continue
         for match in _OPENING.finditer(clause):
             raw = match["before"] or match["after"]
             required = {"kind": "opening"}
             if raw:
                 required["axis"] = _signed_axis(raw)
+            point_span = None
             start = _START.search(clause[:match.start()])
             if start and scale and not re.search(r"局部|相对|偏移|local|relative", clause, re.I):
                 point = _values(start["point"], scale) or [0.0, 0.0, 0.0]
                 if len(point) == 3 and all(abs(x) <= MAX_LENGTH for x in point):
                     required["at"] = point
+                    if re.search(r"\d", start["point"]):
+                        point_span = tuple(item.start() + i for i in start.span("point"))
             source = clause[start.start():match.end()] if "at" in required else match.group()
             openings.append(len(relations))
-            relations.append((source, required))
+            relations.append((source, required, point_span))
         for kind, pattern in _RELATIONS.items():
             match = pattern.search(clause)
             if match:
-                relations.append((match.group(), {"kind": kind}))
+                relations.append((match.group(), {"kind": kind}, None))
     yield from relations
+
+
+def explicit_relations(text):
+    """Only literal positive clauses. Bind an explicit start point if supplied."""
+    for source, spec, _ in _relations(text):
+        yield source, spec
+
+
+def spatial_point_spans(text):
+    return tuple(span for _, spec, span in _relations(text) if span and "axis" in spec)
+
+
+def distinct_requirements(text):
+    """Merge repeated requirements without losing their original evidence in the brief."""
+    seen = set()
+    for _, spec in explicit_relations(text):
+        key = (spec["kind"], spec.get("axis"), tuple(spec.get("at", ())))
+        if key not in seen:
+            seen.add(key)
+            yield spec
 
 
 def _invalid(message, path="intent", reason="format"):
@@ -131,12 +155,16 @@ def _vector(value, path):
     return [_number(v, path) for v in value]
 
 
-def _probe(raw, index):
+def _probe(raw, index, locate, *, automatic=False):
     path = f"intent.checks[{index}]"
     kind = raw.get("kind") if isinstance(raw, dict) else None
     if not isinstance(kind, str) or kind not in _FIELDS:
         _invalid("Use one of " + ", ".join(_FIELDS) + ".", path, "kind")
     fields = _FIELDS[kind]
+    if automatic:
+        # Missing locations request host sampling. A supplied value (even
+        # null or an invalid array) must pass validation without substitution.
+        raw = {**dict.fromkeys({"at", "to"} & fields, "auto"), **raw}
     given = raw.keys() - {"kind", "node"}
     if given - fields or fields - {"radius"} - given:
         required = ", ".join(sorted(fields - {"radius"}))
@@ -159,6 +187,10 @@ def _probe(raw, index):
             if raw[key] not in AXES:
                 _invalid("Specify a signed world axis such as +Z.", path, "axis")
             result[key] = raw[key]
+        elif key in {"at", "to"} and isinstance(raw[key], str):
+            if len(raw[key]) > 80 or not (raw[key] == "auto" or raw[key].startswith("@")):
+                _invalid("Use auto, @feature or world XYZ.", path, "witness")
+            result[key] = raw[key]
         elif key in {"radius", "gap"}:
             result[key] = _number(raw[key], path, positive=True)
         else:
@@ -168,6 +200,9 @@ def _probe(raw, index):
         _invalid("Select at least one direction. Each ray must be either clear or cross material.", path, "axis")
     if kind == "bounds" and any(b-a < MIN_RADIUS for a, b in zip(result["min"], result["max"])):
         _invalid("max must exceed min in all three directions.", path, "bounds")
+    for field in ("at", "to"):
+        if isinstance(result.get(field), str):
+            result[field] = locate(result, field, index)
     if "to" in fields and math.dist(result["at"], result["to"]) <= 2 * result.get("radius", 0):
         _invalid("Use two distinct, non-overlapping witness balls.", path, "overlap")
     return result
@@ -203,8 +238,10 @@ def _validate_layout(checks, solids):
         if "at" not in probe:
             continue
         kind, radius = probe["kind"], probe.get("radius", 2e-6)
-        if kind in ("opening", "sections"):
-            if kind == "opening":
+        if kind in ("opening", "sections", "sealed_void"):
+            if kind == "sealed_void":
+                directions = dict.fromkeys(AXES, True)
+            elif kind == "opening":
                 axis = probe["axis"]
                 directions = {d: d != axis for d in AXES if d == axis or d[1] != axis[1]}
             else:
@@ -262,9 +299,10 @@ class DesignBrief:
     request: str
     sources: tuple[str, ...]
     encoded: str
+    witnesses: tuple[tuple[int, str, str], ...] = ()
 
     @classmethod
-    def freeze(cls, request, rows, payload):
+    def freeze(cls, request, rows, payload, *, plan=None):
         if not isinstance(payload, dict) or payload.keys() != {"assumptions", "solids", "checks"}:
             _invalid("Supply intent with assumptions, solids and checks before building.")
         notes = payload["assumptions"]
@@ -282,12 +320,36 @@ class DesignBrief:
                      "intent.solids", "count")
         if not isinstance(probes, list) or not 1 <= len(probes) <= MAX_CHECKS:
             _invalid("Supply 1 to 12 geometric checks.", "intent.checks")
-        checks = [_probe(raw, i) for i, raw in enumerate(probes)]
+        relations = list(explicit_relations(request))
+        regions = None
+        witnesses = []
+
+        def locate(spec, field, index):
+            nonlocal regions
+            from core.witness_regions import Regions, Unavailable
+            path = f"intent.checks[{index}].{field}"
+            token = spec[field]
+            if plan is not None and token == "auto" and field == "at" and spec["kind"] == "opening":
+                anchors = {tuple(p["at"]) for _, p in relations if p.get("kind") == "opening"
+                           and "at" in p and p.get("axis", spec["axis"]) == spec["axis"]}
+                if len(anchors) == 1:
+                    return _vector(list(next(iter(anchors))), path)
+            try:
+                if regions is None:
+                    regions = Regions(plan)
+                point, source = regions.resolve(token, spec, field)
+                if field == "to" and witnesses and witnesses[-1][:2] == (index, "at"):
+                    regions.check_pair(witnesses[-1][2], source, spec["kind"])
+            except (Unavailable, ArithmeticError) as exc:
+                _invalid(f"Cannot locate {field} before building. {exc}", path, "witness")
+            witnesses.append((index, field, source))
+            return _vector(point, path)
+
+        checks = [_probe(raw, i, locate, automatic=plan is not None) for i, raw in enumerate(probes)]
         unique = {json.dumps({k: v for k, v in c.items() if k != "node"}, sort_keys=True) for c in checks}
         if len(unique) != len(checks):
             _invalid("Duplicate spatial check.", "intent.checks", "duplicate")
         _validate_layout(checks, count)
-        relations = list(explicit_relations(request))
         for _, required in relations:
             if not any(_matches(p, required) for p in checks):
                 _invalid("Missing requested relationship: " + json.dumps(required) + ". Supply a matching check.",
@@ -302,7 +364,8 @@ class DesignBrief:
             sources += (requested_count["source"],)
         sources = tuple(dict.fromkeys((*sources, *(source for source, _ in relations))))
         data = dict(assumptions=[s.strip() for s in notes], solids=count, checks=checks)
-        return cls(request, sources, json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False))
+        return cls(request, sources, json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False),
+                   tuple(witnesses))
 
     @property
     def data(self):
@@ -317,27 +380,37 @@ class DesignBrief:
         return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
-def intent_schema():
+def intent_schema(*, features=False, automatic=False):
     """Compact wire grammar shared by graph and Python. The host checks each variant."""
     vector = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+    automatic = automatic and features
+    point = {**vector, "type": ["array", "string"]} if features else vector
+    if automatic:
+        point = {"type": "string", "pattern": "^(auto|@.+)$"}
     positive = {"type": "number", "minimum": MIN_RADIUS}
     directions = {"type": "array", "items": {"type": "string", "enum": list(AXES)}, "maxItems": len(AXES)}
     fields = {
         "material": directions, "clear": directions,
-        "at": vector, "to": vector, "min": vector, "max": vector,
+        "at": point, "to": point, "min": vector, "max": vector,
         "axis": {"type": "string", "enum": list(AXES)}, "radius": positive, "gap": positive,
     }
     # Keep the creation schema small. Several probes have identical inputs.
     groups = {}
     for kind, keys in _FIELDS.items():
+        if automatic:
+            if kind == "bounds":
+                continue
+            keys = keys - {"radius"}
         groups.setdefault(tuple(sorted(keys)), []).append(kind)
     variants = []
     for allowed, kinds in groups.items():
-        required = [k for k in allowed if k != "radius"]
+        optional = {"at", "to"} if automatic else {"radius"}
+        required = [k for k in allowed if k not in optional]
+        extra = {} if automatic else {"node": {"type": "string", "maxLength": 64}}
         variants.append({
             "type": "object", "required": ["kind", *required], "additionalProperties": False,
             "properties": {"kind": {"type": "string", "enum": kinds},
-                           **{k: fields[k] for k in allowed}, "node": {"type": "string", "maxLength": 64}},
+                           **{k: fields[k] for k in allowed}, **extra},
         })
     return {"type": "object", "required": ["assumptions", "solids", "checks"], "additionalProperties": False,
             "properties": {
@@ -352,17 +425,23 @@ def intent_schema():
 GUIDE = """Before building, include top-level intent alongside plan or code in the SAME first call.
 intent={assumptions:[short design decisions in the user's language, especially unspecified dimensions],
 solids:final connected solid count after all Booleans,checks:[...]} is frozen before geometry.
-Cover the functional structure, not just overall size. Count material solids, not nodes or voids.
-Choose reasonable optional sizes as assumptions. Ask only if missing essential information blocks a design.
-Use literal world mm independent of graph variables. For qualitative checks use interior points,
-never boundary points. Omit radius unless a specific clearance is needed. Adding a radius requires
-the WHOLE ball to fit its region. Use the following check kinds:
-bounds(min,max) XYZ corners; filled/void(at) point in material/empty space within overall bounds;
-sealed_void(at) completely isolated from exterior air; opening(at,axis) interior point with four transverse walls and
-straight clearance to the exterior on +X,-X,+Y,-Y,+Z or -Z.
-sections(at,material,clear) lists signed axes from an empty interior point that cross material
-or remain unobstructed. Use [] for an unused list. This checks direction only.
-connected(at,to) two interior points in one solid; separated(at,to,gap) in different solids at
-the specified minimum gap. at,to are XYZ. Optional node identifies the responsible
-graph input for local repair. Include 1-12 checks. Never change criteria to match an error.
-These hypotheses do not prove the whole user request. Publish one complete result."""
+Cover functional structure. Choose reasonable optional sizes as assumptions.
+Use 1-12 checks. Only count material solids. Never change criteria after building.
+Publish one complete result. Checks cover only the listed relations."""
+
+RELATION_GUIDE = """For apply_features declare relationships only. Omit at and to for host sampling
+before building. Example checks: [{"kind":"filled"},{"kind":"connected"}].
+Optionally select a specific region with at or to: "@id" for a retained feature or cutting tool,
+"@id[0]" for an instance or "@id.min.Z" for a retained end (min/max and X/Y/Z).
+No XYZ, bounds or radii in these graph checks. Keep chosen sizes in the plan and assumptions."""
+
+POINT_GUIDE = """In apply_features, at and to may use "auto" or "@id" for host sampling from the original
+retained feature or cutting tool. Use literal world XYZ mm for explicit locations.
+bounds(min,max) uses literal corners. Only add a radius when required. The entire ball must fit."""
+
+CHECK_GUIDE = """Check kinds: filled or void for material or air, sealed_void for an isolated cavity,
+opening with signed axis for an interior point with four transverse walls and an exit path,
+sections with material and clear signed axis lists ([] if unused) for rays starting in air,
+connected for two regions of one solid, separated with gap for separate solids.
+Signed axes are +X,-X,+Y,-Y,+Z,-Z. execute_code checks require literal interior XYZ in at
+and also to for pairs. No automatic sampling in Python."""

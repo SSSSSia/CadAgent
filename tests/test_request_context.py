@@ -65,7 +65,7 @@ def test_negated_or_informational_export(text):
 
 def test_repair_details_load_only_for_the_failing_interface():
     loop, first = start("做一个实体")
-    full = wire_tools(names(first), detailed=True, creating=True, intent=True)
+    full = wire_tools(names(first), detailed=True, creating=True, intent=True, automatic=True)
     original = json.dumps(TOOL_DEFINITIONS)
     assert estimate_tokens(json.dumps(first.tools)) < estimate_tokens(json.dumps(full))
     assert first.token_used < estimate_tokens(system_prompt()) + estimate_tokens(original)

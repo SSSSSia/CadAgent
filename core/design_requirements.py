@@ -674,7 +674,8 @@ def _normalized_token(token, kind, scale):
     return value * (scale**3 if kind == "volume" else scale)
 
 
-def ground_requirements(text, reply=""):
+def ground_requirements(text, reply="", *, spatial_points=()):
+    """Bind numeric targets. Only an active spatial review may reserve its own point spans."""
     scale = global_length_scale(text)
     if scale is None:
         return DesignRequirements(json.dumps([dict(kind="unknown", source=text[:300])], ensure_ascii=False))
@@ -692,7 +693,9 @@ def ground_requirements(text, reply=""):
         return any(start <= index < end for start, end in spans)
 
     rows = []
-    covered = set()
+    # Exact character spans, never numeric equality. A separately stated
+    # length with the same value still needs its own target or unknown row.
+    covered = {a for a, b, *_ in tokens if any(lo <= a and b <= hi for lo, hi in spatial_points)}
     groups = []
     unknown = []
     fixed = {}

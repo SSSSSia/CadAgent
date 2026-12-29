@@ -110,7 +110,9 @@ def test_revolve_schema_uses_in_plane_axis_and_parameterized_angle():
     assert set(node["required"]) == {"id", "op", "axis", "profile"}
     fields = node["properties"]
     assert fields["axis"]["enum"] == ["U", "V"] and fields["angle"]["default"] == 360
-    assert fields["angle"]["anyOf"] == fields["origin"]["items"]["anyOf"]
+    number, param, terms = fields["angle"]["anyOf"]
+    assert param["pattern"] == r"^\$.+$"
+    assert fields["origin"]["items"]["anyOf"] == [number, {"type": "string", "pattern": r"^[$@].+$"}, terms]
     for prompt in (REACT_SYSTEM_PROMPT, AGENT_SYSTEM_PROMPT):
         assert "revolve uses the same profile" in prompt
 

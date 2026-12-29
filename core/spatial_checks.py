@@ -168,6 +168,18 @@ class _Spatial:
             return _row(spec, False, **first)
         if kind == "sealed_void":
             sealed = self._sealed(at)
+            if not sealed:
+                # Isolation is decided by complement topology. A straight exit
+                # is supplemental evidence only. A winding exit has no axial ray.
+                exits = []
+                for axis in ("+X", "-X", "+Y", "-Y", "+Z", "-Z"):
+                    try:
+                        if _distance(self.surface, self._ray(at, axis)) > self.tol:
+                            exits.append(axis)
+                    except Exception:
+                        continue
+                if exits:
+                    first["clear_exits"] = exits
             return _row(spec, sealed, sealed=sealed, **first)
         if kind == "opening":
             axis = spec["axis"]

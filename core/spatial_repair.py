@@ -5,15 +5,13 @@ import math
 
 from core.coordinates import AXES, PLANE_NORMAL
 from core.feature_bindings import _scalars, bindings, compile_submission, solve_binding
+from core.feature_dimensions import parent_edges
 from core.feature_plan import FeatureError, compile_plan
 from core.spatial_checks import EPS
 
 
 def _parents(node):
-    refs = [node[k] for k in ("input", "left", "right") if k in node]
-    if node["op"] == "attach":
-        refs.append(node["reference"]["node"])
-    return refs
+    return [name for _, name in parent_edges(node)]
 
 
 def repair_focus(plan, failures):
@@ -50,7 +48,7 @@ def _same_structure(a, b):
 def outside_drivers(plan, focus):
     """Include every non-zero dependency even if terms cancel numerically."""
     return {key for n in plan["nodes"] if n["id"] not in focus
-            for _, terms, _ in _scalars(n) for key in terms}
+            for _, terms, _ in _scalars(n) for key in terms if not key.startswith("@")}
 
 
 def check_patch(before, after, focus):

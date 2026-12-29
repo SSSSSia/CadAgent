@@ -6,6 +6,7 @@ import math
 
 from PySide6 import QtCore, QtWidgets
 
+from core.feature_dimensions import parent_edges
 from core.feature_plan import MAX_PATTERN_INSTANCES, PATTERN_OPS, compile_plan, impacted
 from ui.feature_preview import ADDED, REMOVED, FeaturePreview
 from ui.parameter_table import ParameterTable, tr
@@ -25,7 +26,7 @@ def _parameter_refs(node):
             names.add(value)
         elif isinstance(value, dict):
             if "terms" in value:
-                names.update("$" + k for k, factor in value["terms"].items() if factor)
+                names.update("$" + k for k, factor in value["terms"].items() if factor and not k.startswith("@"))
             else:
                 pending.extend(value.values())
     return sorted(names)
@@ -35,9 +36,7 @@ def _feature_rows(plan):
     """Topological rows with direct input IDs and parameter references."""
     originals = {node["id"]: node for node in plan["nodes"]}
     for node in compile_plan(plan):
-        inputs = [node[k] for k in ("input", "left", "right") if k in node]
-        if node["op"] == "attach":
-            inputs.append(node["reference"]["node"])
+        inputs = list(dict.fromkeys(p for _, p in parent_edges(node)))
         names = _parameter_refs(originals[node["id"]])
         yield node["id"], node["op"], ", ".join(inputs + names)
 

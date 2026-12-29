@@ -80,7 +80,13 @@ Use "$name" for its value, bare names for terms keys, and bare node ids for grap
 Never leave a declared parameter unused. Use only fields of the selected op.
 """
 
-_P_GRAPH = """\
+_P_LINKS = """\
+Prefer feature links over hand-calculated coordinates. For lengths use "@id.center.X" \
+(min/max/center/size, X/Y/Z) or {"terms":{"@id.size.Z":1,"t":-1},"offset":1}. \
+Use exact upstream world bounds, typically before cuts. No cycles or arithmetic strings.
+"""
+
+_P_GRAPH = _P_LINKS + """\
 - For a complete design send one plan with numeric params, an array of nodes \
 (up to 128 parameters and 128 nodes) and a single output node id. Every node has a unique id and an op. Use \
 identifiers for ids and parameter names. All nodes must feed the output without cycles.
@@ -121,7 +127,7 @@ _P_FEATURES = _P_FEATURE_EDIT + _P_GRAPH
 
 # Native tool schemas already specify keys, mandatory inputs and enum values.
 # ReAct has no schema and keeps the full reference.
-_P_GRAPH_WIRE = """\
+_P_GRAPH_WIRE = _P_LINKS + """\
 One connected acyclic graph, valid unique ids, output id, up to 128 nodes and params. \
 Numeric inputs accept numbers, "$name" or {"terms":{"name":0.5},"offset":1} for half plus one. \
 All weights and offset are literal numbers. Use bare ids for edges. World XYZ mm. Default origin zero. \

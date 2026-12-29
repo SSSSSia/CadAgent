@@ -40,12 +40,18 @@ class Rejection(str):
             invalid = invalid_inputs(plan)
             if invalid:
                 message += ("\nFix all invalid numeric slots together. No arithmetic strings. "
-                            'Use a number, "$name" or {"terms":{"name":-0.5},"offset":1}. '
+                            'Use a number, "$name", {"terms":{"name":-0.5},"offset":1} '
+                            'or @id.center.X for a length. '
                             + json.dumps(invalid, ensure_ascii=False, separators=(",", ":")))
             if issues:
                 message += "\nRepair all listed references together. Node ids are bare. Declare "
                 message += "numeric params before using $name or bare keys in terms.\n"
                 message += json.dumps(issues, ensure_ascii=False, separators=(",", ":"))
+        if conflicts := details.get("anchor_conflicts"):
+            message += ("\nThe unbuilt graph also places material at requested air coordinates "
+                        + json.dumps(conflicts, separators=(",", ":"))
+                        + ". This is a plan prediction. Repair the graph and intent together. "
+                        "Keep the user's point and direction fixed. Check cutter bounds and anchor offsets.")
         if delta := details.get("preview_failures"):
             message += ("\nThe rejected graph also has spatial conflicts (private preview, world mm). "
                         "Index 0 is solid count, checks begin at 1. Fix inputs and bindings together. "
@@ -292,8 +298,10 @@ def driver_guard(doc, live):
     """Remember the specific parameterized output before a Python extension runs."""
     from agent.verification import _output
     state = editor_state(doc)
-    if (not state or not state["plan"].get("params") or state["identity"] != live["identity"]
-            or state["target"] != live["target"]):
+    if not state or state["identity"] != live["identity"] or state["target"] != live["target"]:
+        return None
+    plan = state["plan"]
+    if not plan.get("params") and not any(node.get("dimensions") for node in compile_plan(plan)):
         return None
     return state, _output(doc, state["target"].partition(".")[2])[1].copy()
 
@@ -337,6 +345,27 @@ def check_targets(shape, review, output):
                            "output", node=output)
 
 
+def _check_dimensions(node, shapes, measured):
+    """Verify links against upstream world geometry, including reused private shapes."""
+    if not node.get("dimensions"):
+        return
+    from core.feature_dimensions import parse_dimension, quantity
+    from core.spatial_checks import _bounds
+    for token, target in node["dimensions"].items():
+        source, field, axis = parse_dimension(token)
+        try:
+            if source not in measured:
+                measured[source] = _bounds(shapes[source])
+            actual = quantity(*measured[source], field, axis)
+        except Exception as exc:
+            raise FeatureError("unresolved_dimension", f"Cannot measure {token} on its source.",
+                               f"{node['id']}.{token}") from exc
+        if not math.isclose(actual, target, abs_tol=1e-5, rel_tol=0):
+            raise FeatureError("dimension_mismatch", f"{token} expected {target:.9g} mm, "
+                               f"measured {actual:.9g} mm on its source. Check the source geometry.",
+                               f"{node['id']}.{token}")
+
+
 def _build(plan, previous=None, dirty=None, *, submitted=False, preserve=None, requirements=(), evaluation=None):
     from core.feature_bindings import compile_submission
     from core.plan_preflight import preflight
@@ -350,10 +379,12 @@ def _build(plan, previous=None, dirty=None, *, submitted=False, preserve=None, r
     if evaluation is not None:
         cache = evaluation.start(nodes)
     rebuilt = []
+    measured = {}
     cut_instances = 0
     for node in nodes:
         name = node["id"]
         try:
+            _check_dimensions(node, cache, measured)
             # Count all uses, even when only part of the graph is dirty. A
             # saved edit must remain rebuildable without the in-memory cache.
             if node["op"] == "cut":

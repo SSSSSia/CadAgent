@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from core.feature_bindings import _scalars
+from core.feature_dimensions import parent_edges
 from core.feature_plan import compile_plan
 
 
@@ -53,12 +54,11 @@ def parameter_index(params, plan):
     influences = {}
     for node in compile_plan(plan):
         name = node["id"]
-        parents = [node[k] for k in ("input", "left", "right") if k in node]
-        if node["op"] == "attach":
-            parents.append(node["reference"]["node"])
-        used = set().union(*(influences[parent] for parent in parents))
+        used = set().union(*(influences[parent] for _, parent in parent_edges(node)))
         for path, terms, offset in _scalars(raw[name]):
             for key, factor in terms.items():
+                if key.startswith("@"):
+                    continue
                 fields[key].append(f"{name}.{path}")
                 dimensions[key].add(_dimension(path))
                 # An arbitrary coefficient can map a scalar to any unit. Require

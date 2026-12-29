@@ -43,7 +43,7 @@ def _target(spec):
         parts.append(str(spec["axis"]))
     if "radius" in spec:
         parts.extend([t("intent_radius"), _number(spec["radius"]), "mm"])
-    else:
+    elif kind in ("filled", "void"):
         parts.append(t("intent_point_only"))
     if "gap" in spec:
         parts.extend([t("intent_gap"), _number(spec["gap"]), "mm"])
@@ -77,6 +77,8 @@ def _actual(data):
     parts = []
     if "sealed" in data:
         parts.append(t("intent_sealed_void" if data["sealed"] else "intent_unsealed"))
+        if exits := _items(data, "clear_exits"):
+            parts.append(t("intent_exits") + " " + ", ".join(exits))
     if "path_clearance" in data:
         parts.append(t("intent_path") + " " + _number(data["path_clearance"]) + " mm")
     elif "material" in data and not parts:
@@ -116,6 +118,14 @@ def render_intent(data, colors, *, past=False):
     title = {"candidate": "intent_candidate", "document": "intent_live", "stale": "gap_stale"}
     muted = colors.status_idle
     html = []
+    if stage == "pending" and (issues := _items(data, "anchor_conflicts")):
+        html.append("<p><b>" + t("intent_anchor_conflict") + "</b><br>" + t("intent_pending") + "</p>")
+        for issue in issues[:4]:
+            try:
+                html.append("<p>" + _point(issue["at"]) + " mm " + escape(issue["axis"]) + "</p>")
+            except (TypeError, KeyError, ValueError, AttributeError, OverflowError):
+                continue
+        return "".join(html)
     if stage == "pending" and (issues := _items(data, "reference_conflicts")):
         html.append("<p><b>" + t("intent_reference_conflict") + "</b><br>" + t("intent_reference_only") + "</p>")
         for issue in issues[:13]:
@@ -141,7 +151,8 @@ def render_intent(data, colors, *, past=False):
     if stage == "pending" and data.get("issue"):
         issue = data.get("issue")
         key = ("intent_conflicting" if issue in ("overlap", "gap", "duplicate", "count") else
-               "intent_relation_missing" if issue == "missing_relation" else "intent_format")
+               "intent_relation_missing" if issue == "missing_relation" else
+               "intent_unlocated" if issue == "witness" else "intent_format")
         return "<p><b>" + t(key) + "</b><br>" + t("intent_pending") + "</p>"
     sources = [escape(s) for s in _items(data, "sources") if isinstance(s, str)]
     if sources:
@@ -152,6 +163,12 @@ def render_intent(data, colors, *, past=False):
             html.append("<br>• " + escape(note))
     html.append(f'<br><span style="color:{muted}">{t("intent_scope")}</span></p>')
     html.append("<p><b>" + t(title.get(str(stage), "intent_pending")) + "</b></p>")
+    for row in _items(data, "refills")[:3]:
+        try:
+            text = t("intent_refill", source=row["source"], volume=_number(row["refilled_mm3"]))
+            html.append("<p>" + escape(text) + "</p>")
+        except (TypeError, ValueError, KeyError, OverflowError):
+            continue
     for event in _items(data, "adjustments"):
         if not isinstance(event, dict):
             continue
@@ -163,11 +180,20 @@ def render_intent(data, colors, *, past=False):
         except (ValueError, OverflowError, KeyError, TypeError):
             continue
     html.append('<table width="100%" cellspacing="0" cellpadding="5">')
-    rows = [r for r in _items(data, "readings") if isinstance(r, dict)]
-    rows.sort(key=lambda r: r.get("status") == "pass")
-    for i, row in enumerate(rows):
+    sources = {}
+    for item in _items(data, "witnesses")[:24]:
+        if (isinstance(item, dict) and type(item.get("index")) is int
+                and item.get("field") in ("at", "to") and isinstance(item.get("source"), str)):
+            sources.setdefault(item["index"], {})[item["field"]] = item["source"][:80]
+    rows = [(i-1, r) for i, r in enumerate(_items(data, "readings")) if isinstance(r, dict)]
+    rows.sort(key=lambda pair: pair[1].get("status") == "pass")
+    for i, (index, row) in enumerate(rows):
         try:
             expected = escape(_target(row["spec"]))
+            if index in sources:
+                labels = " → ".join(escape(sources[index].get(k, "XYZ"))
+                                    for k in ("at", "to") if k in row["spec"])
+                expected += f'<br><span style="color:{muted}">{t("intent_sample")} · {labels}</span>'
             actual = escape(_actual(row["measured"]))
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             expected, actual = "—", t("intent_unknown")

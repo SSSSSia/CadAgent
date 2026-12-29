@@ -642,12 +642,14 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                 "Use verify_geometry for measurements.")
     review = current_review()
     deferred = None
-    if intent and drafts and drafts.brief_pending:
+    if intent and drafts and (drafts.brief_pending or
+                              (not intent.brief and structured and request_form == "repair")):
         if not structured or request_form != "repair":
             return feature_model.Rejection(feature_model.FeatureError(
                 "repair_scope", "The previous graph is cached. Only correct intent.", "repair"), drafts=drafts)
         try:
             deferred = drafts.resume(args.pop("repair"), target_doc)
+            args["plan"] = deferred[0]
         except feature_model.FeatureError as exc:
             return feature_model.Rejection(exc, drafts=drafts)
     if intent:
@@ -655,7 +657,7 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         try:
             intent.bind(args, review)
         except feature_model.FeatureError as exc:
-            if (supplied and not intent.brief and drafts and not deferred and structured
+            if (supplied and not intent.brief and drafts and (not deferred or not drafts.brief_pending) and structured
                     and "plan" in args and target_doc is FreeCAD.ActiveDocument):
                 drafts.reject(args["plan"], target_doc, Evaluation(), exc.diagnostic)
             return feature_model.Rejection(exc, drafts=drafts)

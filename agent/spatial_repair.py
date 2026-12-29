@@ -144,7 +144,7 @@ def _locate_failures(model, failures):
 
 
 def check_private(intent, model, args, evaluation, review):
-    failures = intent.check(model.shape)
+    failures = intent.check(model.shape, model)
     if not failures:
         return model
     focus = _locate_failures(model, failures)

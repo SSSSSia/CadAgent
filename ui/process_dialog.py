@@ -19,7 +19,7 @@ def _label(op):
     labels = dict(box="长方体", cylinder="圆柱体", extrude="拉伸", revolve="旋转",
                   linear_pattern="线性阵列", polar_pattern="环形阵列", translate="平移", attach="附着",
                   cut="差集", union="并集", intersect="交集", input="输入", reference="参照",
-                  left="左输入", right="右输入")
+                  left="左输入", right="右输入", dimension="尺寸引用")
     return _tr(labels.get(op, op), op.replace("_", " ").title())
 
 
@@ -50,7 +50,17 @@ class ProcessDialog(W.QDialog):
         super().__init__(parent)
         self.setWindowTitle(t("process_map"))
         self.resize(900, 588)
-        self.colors = get_theme_colors()
+        self.colors = c = get_theme_colors()
+        self.setStyleSheet(
+            f"QDialog {{background:{c.chat_bg}; color:{c.text};}}"
+            f"QLabel {{color:{c.text};}}"
+            f"QTextBrowser {{background:{c.chat_bg}; color:{c.text}; padding:5px;}}"
+            f"QComboBox, QPushButton, QTabBar::tab {{background:{c.combo_bg}; color:{c.text};"
+            f"border:1px solid {c.border}; border-radius:4px; padding:4px 8px;}}"
+            f"QComboBox QAbstractItemView {{background:{c.chat_bg}; color:{c.text};}}"
+            f"QTabWidget::pane {{border:1px solid {c.border};}}"
+            f"QTabBar::tab:selected, QPushButton:hover {{color:{c.button_primary};"
+            f"border-color:{c.button_primary};}}")
         self.features = features(state["plan"]) if state else {}
         self.params = state["plan"].get("params", {}) if state else {}
         self.focus_name = ""
@@ -93,8 +103,8 @@ class ProcessDialog(W.QDialog):
         caption.setTextFormat(C.Qt.PlainText)
         caption.setWordWrap(True)
         caption.setStyleSheet(f"color:{self.colors.status_idle}")
-        caption.setText(_tr("当前对象的已存设计图。箭头指向下游，蓝色为选中项。参数值不代表实测。",
-                            "Saved design graph. Arrows point downstream. Blue marks the selection. Values are design inputs.")
+        caption.setText(_tr("箭头指向下游，虚线表示尺寸引用。图中数值为设计输入。",
+                            "Arrows point downstream. Dashed lines show dimension links. Values are design inputs.")
                         if state else _tr("当前对象没有可读取的结构化图，无法从脚本或外部实体推断依赖。",
                                           "No saved graph for the active object. Dependencies cannot be inferred from scripts or imported solids."))
         layout.addWidget(caption)
@@ -113,7 +123,7 @@ class ProcessDialog(W.QDialog):
         split = W.QSplitter(C.Qt.Vertical)
         split.addWidget(self.view)
         split.addWidget(self.tabs)
-        split.setSizes([320, 180])
+        split.setSizes([270, 230] if any(f.links for f in self.features.values()) else [320, 180])
         split.setChildrenCollapsible(False)
         layout.addWidget(split, 1)
         self._attempt_history()
@@ -158,10 +168,10 @@ class ProcessDialog(W.QDialog):
             self.scene.addItem(block)
         for target, f in self.features.items():
             end = self.nodes[target].pos()
-            for i, (_, source) in enumerate(f.parents):
+            for i, (role, source) in enumerate(f.parents):
                 start = self.nodes[source].pos()
                 x, y = start.x()+172, start.y()+32
-                u, v = end.x(), end.y()+(32 if len(f.parents) == 1 else 20+24*i)
+                u, v = end.x(), end.y() + 8 + 48*(i+1)/(len(f.parents)+1)
                 path = G.QPainterPath(C.QPointF(x, y))
                 if f.layer == self.features[source].layer + 1:
                     path.cubicTo(x+44, y, u-44, v, u, v)
@@ -176,6 +186,7 @@ class ProcessDialog(W.QDialog):
                 path.lineTo(u, v)
                 path.lineTo(u-8, v+5)
                 edge = self.scene.addPath(path)
+                edge.setData(0, role)
                 edge.setZValue(-1)
                 self.paths.append((source, target, edge))
         self.scene.setSceneRect(self.scene.itemsBoundingRect().adjusted(-20, -20, 20, 20))
@@ -209,7 +220,10 @@ class ProcessDialog(W.QDialog):
             item.top.setBrush(G.QColor(c.button_text if active else c.status_idle))
             item.title.setBrush(G.QColor(c.button_text if active else c.agent_bubble_text))
         for start, end, edge in self.paths:
-            edge.setPen(G.QPen(G.QColor(c.button_primary if name in (start, end) else c.status_idle), 1.75))
+            pen = G.QPen(G.QColor(c.button_primary if name in (start, end) else c.status_idle), 1.75)
+            if edge.data(0) == "dimension":
+                pen.setStyle(C.Qt.DashLine)
+            edge.setPen(pen)
         if focus:
             self.view.ensureVisible(self.nodes[name])
         parents = "　".join(_label(role) + " " + self._link(p) for role, p in f.parents)
@@ -217,13 +231,15 @@ class ProcessDialog(W.QDialog):
         children = "　".join(self._link(p) for p in downstream)
         drivers = "　".join(f"{escape(k)} = {self.params[k]:.9g}" for k in f.drivers)
         values = "　".join(escape(k + " " + v) for k, v in f.values)
+        links = "<br>".join(escape(link) for link in f.links)
         html = [f"<p><b>{escape(name)}　·　{_label(f.operation)}</b></p>"]
         for label, text in ((_tr("依赖", "Depends on"), parents),
                             (_tr("下游影响", "Downstream"), children),
                             (_tr("直接驱动", "Direct drivers"), drivers),
+                            (_tr("联动公式", "Linked inputs"), links),
                             (_tr("解析值", "Resolved inputs"), values)):
             if text:
-                html.append(f'<p><span style="color:{c.status_idle}">{label}　</span>{text}</p>')
+                html.append(f'<p style="margin:4px 0"><span style="color:{c.status_idle}">{label}　</span>{text}</p>')
         if not f.children:
             html.append(f'<b style="color:{c.button_primary}">' + _tr("最终输出", "Output") + '</b>')
         self.detail.setHtml("".join(html))
