@@ -284,6 +284,33 @@ def _source(raw, audit):
     return json.loads(raw.decode("utf-8-sig")) if isinstance(raw, bytes) else raw
 
 
+def _directional_requirements(report, rows):
+    """Only a known directional task may substitute rays for a reference solid."""
+    if report.get("suite") != "spatial":
+        return {}
+    if __package__:
+        from .benchmark_cad import _suite_info
+        from .cad_benchmark_cases import SPATIAL_CASES
+    else:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from benchmark_cad import _suite_info
+        from cad_benchmark_cases import SPATIAL_CASES
+    expected = _suite_info("spatial", SPATIAL_CASES)
+    schedule = {(c["id"], i): t["expected"].get("from_origin")
+                for c in SPATIAL_CASES for i, t in enumerate(c["turns"], 1)}
+    _require(report["cases_id"] == expected["cases_id"] and
+             [(r.get("id"), r.get("turn")) if isinstance(r, dict) else None for r in rows] == list(schedule),
+             "material_roster")
+    return {k: v for k, v in schedule.items() if v}
+
+
+def _check_rays(evidence, directions):
+    spans = evidence.get("material_lengths_mm")
+    _require(isinstance(spans, dict) and set(spans) == {directions["clear"], *directions["walls"]}
+             and all(map(_duration, spans.values())) and spans[directions["clear"]] == 0
+             and all(spans[key] > 1e-6 for key in directions["walls"]), "directional_evidence")
+
+
 def _material(audit, report, order):
     if audit is None:
         return None
@@ -297,6 +324,7 @@ def _material(audit, report, order):
              and all(c in "0123456789abcdef" for c in reference)
              and isinstance(rows, list) and len(rows) == n
              and _duration(tolerance) and tolerance > 0, "material_protocol")
+    directional = _directional_requirements(report, rows)
     counts = {"first": Counter(), "final": Counter()}
     for i, row in enumerate(rows):
         _require(isinstance(row, dict) and isinstance(row.get("id"), str)
@@ -316,19 +344,29 @@ def _material(audit, report, order):
                     source.get("first_outcome") not in ("matched", "mismatch", "unmeasurable")):
                 _require(status == "not_committed", "material_status")
             else:
-                _require(status in _MATERIAL, "material_status")
+                sample = source[stage + "_match"] is True
+                if key in directional:
+                    _require(status in ("relations_match", "relations_mismatch", "unknown",
+                                        "missing_evidence", "digest_mismatch"), "directional_status")
+                    if status == "relations_match":
+                        _check_rays(evidence, directional[key])
+                else:
+                    _require(status in _MATERIAL, "material_status")
                 if status in ("match", "mismatch"):
                     volumes = [evidence.get(k) for k in ("missing_mm3", "extra_mm3")]
-                    sample = source[stage + "_match"] is True
                     _require(all(map(_duration, volumes)) and (status != "match" or sum(volumes) <= tolerance)
                              and evidence.get("sample_matched") is sample, "material_evidence")
-                    if sample and status == "mismatch":
-                        tally["spot_check_false_positive"] += 1
+                if sample and status in ("mismatch", "relations_mismatch"):
+                    tally["spot_check_false_positive"] += 1
+                if sample and status in ("match", "relations_match"):
+                    tally["agreed"] += 1
             tally[status] += 1
     _ordered(order)
     _require(len(set(order)) == n and sum(t > 1 for _, t in order) == report["expected_preserve_edits"],
              "material_roster")
     return {stage: {**tally, "match": tally["match"], "mismatch": tally["mismatch"],
+                    "material_scheduled": n - len(directional), "relations_scheduled": len(directional),
+                    "agreed": tally["agreed"], "agreed_rate": tally["agreed"] / n,
                     "rate_over_scheduled": tally["match"] / n}
             for stage, tally in counts.items()}
 

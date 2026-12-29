@@ -99,14 +99,28 @@ def _pairs():
     yield "enclosed_subtraction", 1, enclosed(0), enclosed(.002), 14*12*.002
     yield "joined_regions", 1, connected(0), connected(.002), 20*8*.002
 
+    def attached(length, dy):
+        stock = Part.makeBox(24, 18, 12, Vector(9, -21, 3))
+        return stock.fuse(Part.makeBox(length, 8, 4, Vector(33, -16+dy, 7)))
+
+    def vented(dy):
+        stock = Part.makeBox(34, 24, 28, Vector(-12, 4, -6))
+        core = Part.makeBox(16, 12, 14, Vector(-5, 10, 0))
+        duct = Part.makeBox(15, 4, 3, Vector(9, 13+dy, 10))
+        return stock.cut(core).cut(duct)
+
+    for turn, length in enumerate((6, 10), 1):
+        yield "attached_end_revision", turn, attached(length, 0), attached(length, .002), length*4*.002
+    yield "offset_vent", 1, vented(0), vented(.002), 11*3*.002
+
 
 def verify(check_material):
     import Part
     from FreeCAD import Vector
     from benchmark_material import check_sections
-    from cad_benchmark_cases import FRESH_CASES, HOLDOUT_CASES, TRANSFER_CASES, SPATIAL_CASES, assess
+    from cad_benchmark_cases import FRESH_CASES, HOLDOUT_CASES, TRANSFER_CASES, SPATIAL_CASES, RELATION_CASES, assess
 
-    cases = (*HOLDOUT_CASES, *FRESH_CASES, *TRANSFER_CASES, *SPATIAL_CASES)
+    cases = (*HOLDOUT_CASES, *FRESH_CASES, *TRANSFER_CASES, *SPATIAL_CASES, *RELATION_CASES)
     targets = {(case["id"], index): turn["expected"] for case in cases
                for index, turn in enumerate(case["turns"], 1) if "from_origin" not in turn["expected"]}
     directional, = [t["expected"] for c in cases for t in c["turns"] if "from_origin" in t["expected"]]

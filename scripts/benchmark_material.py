@@ -13,6 +13,7 @@ _TURNS = {
     "deepen_eccentric_bore": 2, "offset_pair_revision": 2, "reversed_section": 1,
     "side_depth_revision": 2, "additive_span": 1,
     "enclosed_subtraction": 1, "joined_regions": 1,
+    "attached_end_revision": 2, "offset_vent": 1,
 }
 
 
@@ -88,6 +89,24 @@ def _reference(case_id, turn):
         for z in (1, 16):
             full = full.cut(Part.makeBox(20, 10, 7, Vector(-10, -5, z)))
         return full, 2*12*28*20 + 20*8*8
+
+    if case_id == "attached_end_revision":
+        length = (6, 10)[turn-1]
+        # Start with the full envelope. Trim four margins away at the end.
+        full = Part.makeBox(24+length, 18, 12, Vector(9, -21, 3))
+        for y in (-22, -8):
+            full = full.cut(Part.makeBox(length+1, 6, 14, Vector(33, y, 2)))
+        for z in (2, 11):
+            full = full.cut(Part.makeBox(length+1, 10, 5, Vector(33, -17, z)))
+        return full, 24*18*12 + length*8*4
+
+    if case_id == "offset_vent":
+        # Sweep a single connected negative volume from the far side.
+        shell = Part.makeBox(34, 24, 28, Vector(-12, 4, -6))
+        core = Part.makeBox(16, 12, 14, Vector(-5, 10, 0))
+        corners = [Vector(23, y, z) for y, z in ((13, 10), (17, 10), (17, 13), (13, 13), (13, 10))]
+        exit_tool = Part.Face(Part.makePolygon(corners)).extrude(Vector(-12, 0, 0))
+        return shell.cut(core.fuse(exit_tool)), 34*24*28 - 16*12*14 - 11*4*3
 
     raise ValueError("No independent reference")
 

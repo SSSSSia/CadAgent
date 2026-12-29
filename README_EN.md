@@ -118,6 +118,12 @@ The top strip shows the current verification state. A verified result covers the
 - `clear_path` and `material_path` test the entire segment between `at` and `to`. An optional `radius` includes the end balls. For an automatically sampled clear path, select two ends, for example `@tool.min.Y` and `@tool.max.Y`.
 - Set `keep_clear: true` on a cut only when its removed region must remain empty. Each rebuild measures the actual removed material with the current parameters and follows its placements, including pattern copies. Inconclusive results block publication. The check supports up to eight cuts and 32 placed regions with unique paths to the output. Ordinary cuts allow later additions. Native conversion declines graphs with this protection.
 
+### Protected edits
+
+The repair tool lists local parameters and literal numeric fields separately. Existing formulas, shared drivers and frozen criteria stay protected. A preflight error during sampling leaves the brief open for correction along with the graph.
+
+For a request such as “Change the projection along -Y from 7 mm to 11 mm, keep everything else unchanged”, the host locates a unique supporting shoulder and end face. It tests the entire original section before proposing a local parameter change. A unique driver and independent bidirectional material agreement are required. A taper, step, multiple tips, an ambiguous direction or an inconsistent starting length prevents automatic editing.
+
 ### Automatic sampling and linked dimensions
 
 For feature plans, the host can choose interior points before constructing a solid. **Checks** shows the source and coordinates of each automatic sample. Samples come from retained material, the overlap of a tool and its stock, or two distinct branches. Candidate measurements never guide the search. Retries keep the original world points. Measure again after a parameter edit.
@@ -257,6 +263,7 @@ CadAgent/
 - **Thread Safety** — LLM API calls run in a background QThread; FreeCAD API operations (tool execution) return to the main thread via Signal/Slot
 - **Standard Library Only** — HTTP requests use `urllib` — no external Python package dependencies (CadQuery not installed)
 - **Compatibility** — Automatically detects whether the model supports Tool Calling, falls back to ReAct XML tag mode; error hints support both CQ-style and native FreeCAD API patterns
+- **Placement and revision benchmark** — Use `--suite relations` with the benchmark and audit commands to test a face placement, its revision and an offset passage. The report counts actual final graph relationships in `published_links`. Paired reporting keeps directional evidence separate from full material comparisons. The `agreed` metric requires both the analytic check and the appropriate independent audit.
 - **Spatial benchmark** — With FreeCAD Python, run `-I -B -X utf8 scripts/benchmark_cad.py --suite spatial --output trial.json --geometry-dir trial-brep` for fixed responses. Adding `--online` uses the configured service and may incur charges. Run `-I -B -X utf8 scripts/audit_cad_geometry.py --report trial.json --geometry-dir trial-brep --output audit.json` separately with fresh output paths. The audit checks both material differences for fixed references and only the specified ray relations for the undimensioned task. Use `--intent-only` with the workbench script for an offline GUI check.
 - **Regression tests** — Run `python -m pytest tests` for logic tests. Use FreeCAD's Python for the offline [kernel](scripts/verify_freecad_behavior.py) and [workbench](scripts/verify_workbench.py) checks. For independent material checks and repeated trials see the [geometry audit](scripts/audit_cad_geometry.py) and [trial summary](scripts/summarize_cad_repeats.py).
 

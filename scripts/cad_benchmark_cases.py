@@ -627,6 +627,65 @@ SPATIAL_CASES = (
 )
 
 
+def _attached_end(span):
+    return _expected(
+        [9, -21, 3, 33+span, -3, 15], 24*18*12 + span*8*4,
+        2*(24*18 + 24*12 + 18*12) + 2*span*(8+4),
+        [[9.2, -20.8, 3.2], [32.99, -12, 9], [33.01, -15.99, 7.01], [32.99+span, -8.01, 10.99]],
+        [[33.01, -16.01, 9], [33.01, -12, 11.01], [33.01+span, -12, 9], [34, -7.99, 10]])
+
+
+# Held-out dimensions and geometry are used only by the offline fixture
+# and independent score. Online input receives just the current user prompt.
+RELATION_CASES = (
+    {
+        "id": "attached_end_revision",
+        "turns": [{
+            "prompt": "单位毫米。创建最小角点 (9,-21,3)、沿 XYZ 正方向尺寸为 24×18×12 的长方体。"
+                      "在它的 +X 端面正中心增加一个长方体凸台，沿 +X 向外伸出 6，"
+                      "沿 Y 宽 8、沿 Z 高 4，根部贴合端面。两者连成一体。",
+            "fixture": {"intent": {"solids": 1, "assumptions": [], "checks": [
+                dict(kind="connected", at=[21, -12, 9], to=[36, -12, 9]),
+                dict(kind="material_path", at=[22, -12, 9], to=[37, -12, 9], radius=1.5)]},
+                "plan": {"params": {"span": 6}, "nodes": [
+                    dict(id="stock", op="box", size=[24, 18, 12], origin=[9, -21, 3]),
+                    dict(id="seed", op="box", size=[4, 8, "$span"], origin=[-30, 24, -17]),
+                    dict(id="placed", op="attach", input="seed", align="mate",
+                         source=dict(kind="plane", direction="-Z"),
+                         reference=dict(node="stock", kind="plane", direction="X")),
+                    dict(id="end", op="union", left="stock", right="placed")], "output": "end"}},
+            "expected": _attached_end(6),
+        }, {
+            "prompt": "只把凸台沿 +X 的伸出长度从 6 mm 改为 10 mm，保持根部位置、截面和原主体不变。",
+            "fixture": {"changes": {"span": 10}},
+            "expected": _attached_end(10),
+        }],
+    },
+    {
+        "id": "offset_vent",
+        "turns": [{
+            "prompt": "以下长方体用最小角点和沿 XYZ 正方向的尺寸表示，单位毫米。"
+                      "从 (-12,4,-6)、34×24×28 的实体先切去 (-5,10,0)、16×12×14 的长方体，"
+                      "再切去 (9,13,10)、15×4×3 的长方体。要求内腔与外界连通，保留单一实体。",
+            "fixture": {"intent": {"solids": 1, "assumptions": [], "checks": [
+                dict(kind="open_void", at="@inside"),
+                dict(kind="clear_path", at=[10, 15, 11.5], to=[21, 15, 11.5], radius=.8)]},
+                "plan": {"nodes": [
+                    dict(id="stock", op="box", origin=[-12, 4, -6], size=[34, 24, 28]),
+                    dict(id="inside", op="box", origin=[-5, 10, 0], size=[16, 12, 14]),
+                    dict(id="empty", op="cut", left="stock", right="inside", keep_clear=True),
+                    dict(id="exit", op="box", origin=[9, 13, 10], size=[15, 4, 3]),
+                    dict(id="body", op="cut", left="empty", right="exit")], "output": "body"}},
+            "expected": _expected(
+                [-12, 4, -6, 22, 28, 22], 34*24*28 - 16*12*14 - 11*4*3,
+                2*(34*24 + 34*28 + 24*28 + 16*12 + 16*14 + 12*14 + 11*(4+3) - 4*3),
+                [[-5.01, 16, 7], [11.01, 16, 7], [14, 12.99, 11], [14, 17.01, 11], [21.99, 15, 9.99]],
+                [[-4.99, 16, 7], [10.99, 16, 7], [14, 13.01, 11], [14, 16.99, 11], [21.99, 15, 10.01]]),
+        }],
+    },
+)
+
+
 def assess_directions(shape, expected):
     """Independent ray intersections for a request without prescribed lengths."""
     import FreeCAD

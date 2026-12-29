@@ -16,14 +16,15 @@ import sys
 if __package__:
     from . import compare_cad_runs as audit_runs
     from .benchmark_cad import _suite_info
-    from .cad_benchmark_cases import FRESH_CASES, HOLDOUT_CASES, TRANSFER_CASES
+    from .cad_benchmark_cases import FRESH_CASES, HOLDOUT_CASES, TRANSFER_CASES, RELATION_CASES, SPATIAL_CASES
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import compare_cad_runs as audit_runs
     from benchmark_cad import _suite_info
-    from cad_benchmark_cases import FRESH_CASES, HOLDOUT_CASES, TRANSFER_CASES
+    from cad_benchmark_cases import FRESH_CASES, HOLDOUT_CASES, TRANSFER_CASES, RELATION_CASES, SPATIAL_CASES
 
-_SUITES = {"holdout": HOLDOUT_CASES, "fresh": FRESH_CASES, "transfer": TRANSFER_CASES}
+_SUITES = {"holdout": HOLDOUT_CASES, "fresh": FRESH_CASES, "transfer": TRANSFER_CASES,
+           "spatial": SPATIAL_CASES, "relations": RELATION_CASES}
 _PROTOCOL = ("report_version", "max_calls_per_turn", "freecad", "python",
              "backend_id", "instructions_id", "evaluator_id")
 _require = audit_runs._require
@@ -90,7 +91,7 @@ def _combined(row, audit, stage):
     # The material oracle supplements rather than replaces validity, topology
     # and analytic checks. Neither a missing sample nor a skip is a success.
     return bool(row and not row.get("skipped") and row.get(stage+"_match") is True
-                and audit[stage]["status"] == "match")
+                and audit[stage]["status"] in ("match", "relations_match"))
 
 
 def _signals(row, audit):
@@ -159,8 +160,8 @@ def _aggregate(samples):
         ]),
         "material": {stage: dict(Counter(a[stage]["status"] for _, a in pairs)) for stage in ("first", "final")},
         "measured_mismatch": sum(bool(r and "measured_finish" in r.get("events", ())
-                                      and a["final"]["status"] == "mismatch") for r, a in pairs),
-        "spot_check_only": sum(bool(r and r.get("final_match") and a["final"]["status"] != "match")
+                                      and a["final"]["status"] in ("mismatch", "relations_mismatch")) for r, a in pairs),
+        "spot_check_only": sum(bool(r and r.get("final_match") and not _combined(r, a, "final"))
                                for r, a in pairs),
         "attempts": sum(r["attempts"] for r in started),
         "extra_attempts": sum(max(0, r["attempts"]-1) for r in started),
@@ -202,7 +203,8 @@ def summarize(samples):
     all_samples = [pair for trials in groups.values() for pair in trials]
     return {
         "protocol": protocol, "repetitions": min(sizes),
-        "metric": "analytic_and_material", "overall": _aggregate(all_samples),
+        "metric": "analytic_and_audit" if "spatial" in groups else "analytic_and_material",
+        "overall": _aggregate(all_samples),
         "suites": {name: {"combined": _aggregate(items), "trials": [_aggregate([s]) for s in items],
                           "tasks": [{"ordinal": i+1, "revision": a["turn"] > 1,
                                      "trials": [_signals(r["rows"][i] if i < len(r["rows"]) else None,

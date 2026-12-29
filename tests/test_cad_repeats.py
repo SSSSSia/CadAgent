@@ -37,6 +37,20 @@ def sample(index=0, suite="transfer"):
     return run, audit
 
 
+def test_repeated_checks_distinguish_rays_from_bidirectional_material():
+    trials = []
+    for index in range(2):
+        run, audit = sample(index, "spatial")
+        reading = dict(status="relations_match", material_lengths_mm={
+            "+X": 4, "-X": 2, "-Y": 0, "+Y": 5, "+Z": 3, "-Z": 3})
+        audit["rows"][0].update(first=reading, final=reading)
+        trials.append(encode(run, audit))
+    result = reports.summarize(trials)
+    assert result["overall"]["final"] == 6 and result["overall"]["spot_check_only"] == 0
+    assert result["overall"]["material"]["final"] == {"match": 4, "relations_match": 2}
+    assert result["metric"] == "analytic_and_audit"
+
+
 def test_analytic_material_and_actual_measurement_are_distinct():
     run, audit = sample(1)
     audit["rows"][2]["final"].update(status="mismatch", missing_mm3=2)

@@ -57,7 +57,7 @@ def audit(report, folder, cases, load_shape, check, tolerance):
         from benchmark_cad import _suite_info
     suite = report.get("suite")
     info = _suite_info(suite, cases)
-    if (suite not in ("fresh", "holdout", "transfer", "spatial") or report.get("mode") not in ("scripted", "online")
+    if (suite not in ("fresh", "holdout", "transfer", "spatial", "relations") or report.get("mode") not in ("scripted", "online")
             or report.get("report_version") != 3 or any(info[k] != report.get(k)
                 for k in ("cases_id", "cases_id_version", "expected_turns", "expected_preserve_edits"))):
         raise ValueError("Unrecognized reference set")
@@ -90,7 +90,7 @@ def main():
     if args.output.exists() or not args.output.parent.is_dir():
         parser.error("Choose a new output file in an existing folder.")
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from cad_benchmark_cases import FRESH_CASES, HOLDOUT_CASES, TRANSFER_CASES, SPATIAL_CASES
+    from cad_benchmark_cases import FRESH_CASES, HOLDOUT_CASES, TRANSFER_CASES, SPATIAL_CASES, RELATION_CASES
     from benchmark_material import MATERIAL_TOLERANCE_MM3, check_material
     report = json.loads(args.report.read_text(encoding="utf8"))
     with tempfile.TemporaryDirectory(prefix="cadagent_evidence_", ignore_cleanup_errors=True) as root:
@@ -107,7 +107,8 @@ def main():
             return shape
 
         cases = {"holdout": HOLDOUT_CASES, "fresh": FRESH_CASES,
-                 "transfer": TRANSFER_CASES, "spatial": SPATIAL_CASES}.get(report.get("suite"), ())
+                 "transfer": TRANSFER_CASES, "spatial": SPATIAL_CASES,
+                 "relations": RELATION_CASES}.get(report.get("suite"), ())
         result = audit(report, args.geometry_dir, cases, load_shape, check_material, MATERIAL_TOLERANCE_MM3)
         result["freecad"] = list(FreeCAD.Version()[:3])
         result["reference_sha256"] = hashlib.sha256(Path(__file__).with_name("benchmark_material.py").read_bytes()).hexdigest()

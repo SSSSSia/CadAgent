@@ -3,7 +3,7 @@
 Offline by default. --online uses the plugin's installed text client, in a
 separate process. Results never include messages, generated source, provider
 details or raw errors. No user documents, chat sessions or images are used.
-Run with bin/python.exe -I -B -X utf8 scripts/benchmark_cad.py [--suite holdout|profile|pattern|fresh|transfer|spatial] [--online].
+Run with bin/python.exe -I -B -X utf8 scripts/benchmark_cad.py [--suite holdout|profile|pattern|fresh|transfer|spatial|relations] [--online].
 """
 from __future__ import annotations
 
@@ -87,6 +87,26 @@ def _fault_slot(result):
     return field if field in keys else ""
 
 
+def _published_links(doc):
+    """Count features on the final saved graph only, independently of proposal counts."""
+    from agent.feature_model import editor_state
+    from core.feature_plan import compile_plan
+    try:
+        state = editor_state(doc)
+        if not state:
+            return {}
+        nodes = compile_plan(state["plan"])
+        return dict(
+            dimension_links=sum(len(n.get("dimensions", {})) for n in nodes),
+            align_mate=sum(n.get("align") == "mate" for n in nodes),
+            align_coaxial=sum(n.get("align") == "coaxial" for n in nodes),
+            paired_selectors=sum("source" in n for n in nodes if n["op"] == "attach"),
+            protected_cuts=sum(n.get("keep_clear") is True for n in nodes),
+        )
+    except Exception:
+        return {}  # Unavailable evidence is omitted, never inferred from a request.
+
+
 def _graph_observation(raw, result):
     """Record the envelope and dependency counts, never argument strings, ids or coordinates."""
     from core.feature_request import decode_request
@@ -111,6 +131,9 @@ def _graph_observation(raw, result):
     # Counts are sufficient to audit diagnostic batching. Never export
     # proposed coordinates, node names, or individual reference readings.
     if type(diagnostic) is dict:
+        scope = diagnostic.get("scope_issue")
+        if type(scope) is str and scope in {"structure", "keys", "shared", "outside", "dependent", "unchanged"}:
+            entry["scope_issue"] = scope
         for key in ("preview_failures", "reference_conflicts", "anchor_conflicts"):
             details = diagnostic.get(key)
             if type(details) is list and 0 < len(details) <= 13:
@@ -610,6 +633,8 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
             row["bounds_mm"] = [round(getattr(bounds, k), 6)
                                 for k in ("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax")]
             row["volume_mm3"] = round(final.Volume, 6)
+            if links := _published_links(doc):
+                row["published_links"] = links
     report = loop.design_report
     if report:
         gaps = report.get("gaps")
@@ -636,6 +661,8 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
             "assumptions": len(intent.brief.data["assumptions"]) if intent.brief else 0,
             "automatic_points": len(intent.brief.witnesses) if intent.brief else 0,
             "corrections": len(intent.adjustments),
+            "backed": sum(r["spec"].get("backed") is True for r in intent.readings),
+            "protected_instances": len(intent.clearances),
             "readings": [{"kind": r["spec"]["kind"], "status": r["status"]} for r in intent.readings],
             "failure_modes": dict(Counter(why for why in intent.reasons)),
         }
@@ -701,7 +728,7 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
     from core.session import ChatSession
     from core import logger
     from cad_benchmark_cases import (
-        CASES, HOLDOUT_CASES, PROFILE_CASES, PATTERN_CASES, FRESH_CASES, TRANSFER_CASES, SPATIAL_CASES,
+        CASES, HOLDOUT_CASES, PROFILE_CASES, PATTERN_CASES, FRESH_CASES, TRANSFER_CASES, SPATIAL_CASES, RELATION_CASES,
     )
     from core.design_intent import CHECK_GUIDE, GUIDE, POINT_GUIDE, RELATION_GUIDE
     logger.log_info = logger.log_error = logger.log_warning = logger.log_quiet = lambda *_a, **_kw: None
@@ -735,13 +762,14 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
     }, sort_keys=True)
     cases = {"baseline": CASES, "holdout": HOLDOUT_CASES, "profile": PROFILE_CASES,
              "pattern": PATTERN_CASES, "fresh": FRESH_CASES, "transfer": TRANSFER_CASES,
-             "spatial": SPATIAL_CASES}[suite]
+             "spatial": SPATIAL_CASES, "relations": RELATION_CASES}[suite]
     evaluator = _source_id(ROOT / "scripts", (
         "benchmark_cad.py", "benchmark_subset.py", "cad_benchmark_cases.py",
     ))
     backend = _source_id(temp / "src", (
         "agent/loop.py", "agent/completion.py", "agent/tools.py", "agent/cq.py", "agent/feature_model.py",
         "agent/semantic_edit.py", "agent/bore_drivers.py", "core/feature_bindings.py",
+        "agent/projection_edit.py", "core/projection_edit.py",
         "core/feature_request.py", "core/plan_diagnostics.py", "core/plan_preflight.py",
         "core/feature_repair.py", "agent/feature_drafts.py", "agent/document_edit.py",
         "core/assembly_plan.py", "agent/assembly.py", "agent/assembly_constraints.py",
@@ -800,7 +828,7 @@ def main():
         raise SystemExit("Run with FreeCAD's python.exe -I -B -X utf8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--online", action="store_true")
-    parser.add_argument("--suite", choices=("baseline", "holdout", "profile", "pattern", "fresh", "transfer", "spatial"),
+    parser.add_argument("--suite", choices=("baseline", "holdout", "profile", "pattern", "fresh", "transfer", "spatial", "relations"),
                         default="baseline",
                         help="Select one independent suite. Defaults to the original four tasks.")
     parser.add_argument("--provider", action="store_true", help=argparse.SUPPRESS)
