@@ -32,7 +32,7 @@ def _extent_patch(plan, snapshot, change):
     return solve_binding(plan, node["id"], path, change["value"])
 
 
-def protected_patch(review, plan):
+def protected_patch(review, plan, *, preview=None):
     """Return a unique candidate only. Publication requires independent shape checks."""
     if (not review.preserve or not review.guarded or not review.baseline or review.conflict
             or review.collecting or review.operation != "modify" or len(review.changes) != 1
@@ -45,7 +45,7 @@ def protected_patch(review, plan):
     change = review.changes[0]
     if projection := getattr(review, "projection", None):
         if current[0] == dict(projection.target(), source=review.text):
-            return projection.patch(plan)
+            return projection.patch(plan, preview=preview)
         return None
     snapshot = review.baseline["snapshot"]
     if snapshot.get("unsupported") != [] or snapshot.get("solid_count") != 1:
@@ -78,12 +78,14 @@ def resolve_protected_edit(review):
         if (not state or state["target"] != label or state["identity"] != review.baseline["identity"]
                 or review.edit_record and review.edit_record != state["record"]):
             return None
-        patch = protected_patch(review, state["plan"])
+        def preview(changes):
+            from agent.feature_model import prepare
+            return prepare({"changes": changes}, doc).shape
+
+        patch = protected_patch(review, state["plan"], preview=preview)
         if patch:
-            if getattr(review, "projection", None):
-                from agent.feature_model import prepare
-                if not review.preview_matches(prepare({"changes": patch}, doc).shape):
-                    return None
+            if getattr(review, "projection", None) and not review.preview_matches(preview(patch)):
+                return None
             review.edit_record = state["record"]
             review.local_changes = patch.copy()
             return patch

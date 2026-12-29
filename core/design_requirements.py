@@ -249,6 +249,9 @@ def supported_requirement(spec, source=None):
         return False
     if kind == "material":
         return source is None and valid_material(spec)
+    if kind == "relation":
+        return (source is None and set(spec) == {"kind", "relation"}
+                and spec["relation"] in ("open_void", "sealed_void", "connected"))
     if kind == "face_span":
         return (set(spec) == {"kind", "axis", "point", "distance", "circular"}
                 and isinstance(spec["point"], list) and len(spec["point"]) == 3

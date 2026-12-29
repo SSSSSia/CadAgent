@@ -70,6 +70,8 @@ class DesignReview:
         self.edit_regions = None
         self.edit_record = None
         self.local_changes = None
+        self.creation_record = None
+        self.creation_uid = None
         self._spatial_points = ()
         self._original = None
         mode = classify_revision(text) if not inspection else "other"
@@ -121,10 +123,11 @@ class DesignReview:
         self.bore_resize = None
         revision = projection_change(self.text) if self.preserve and self.baseline and not self.conflict else None
         if revision:
-            from agent.projection_edit import reference
+            from agent.projection_edit import reference, updated_material
             try:
                 original = current_shape(self.baseline["target"])[2]
                 self.projection = reference(original, revision)
+                self.inherited = updated_material(self.inherited, original, self.projection, self.text)
                 target = self.projection.target()
             except Exception:
                 # Never reinterpret a failed local reference as a request

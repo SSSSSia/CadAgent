@@ -50,6 +50,11 @@ def _valid_region(r):
                 and ("operation" not in r or r["operation"] == "cut")
                 and _xyz(r["low"]) and _xyz(r["high"])
                 and all(x < y for x, y in zip(r["low"], r["high"])))
+    if kind == "cylinder":
+        return (set(r) - {"operation"} == {"type", "start", "end", "radius"}
+                and ("operation" not in r or r["operation"] == "cut")
+                and _xyz(r["start"]) and _xyz(r["end"]) and _length(r["radius"])
+                and r["radius"] > 0 and math.dist(r["start"], r["end"]) > 1e-5)
     if r.get("axis") not in tuple(_AXES):
         return False
     a = r["axis"]
@@ -96,7 +101,7 @@ def valid_material(spec):
             or not all(map(_valid_region, regions))):
         return False
     # Face-relative features currently require one unambiguous reference block.
-    bases = [r for r in regions if r["type"] in _BASES]
+    bases = [r for r in regions if r["type"] in _BASES or r["type"] == "cylinder"]
     if not bases or regions[0] != bases[0] or "operation" in regions[0]:
         return False
     if len(bases) == len(regions):

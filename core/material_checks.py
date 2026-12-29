@@ -65,6 +65,10 @@ def _stock(regions):
             face = Part.Face(Part.makePolygon([*points, points[0]]))
             feature = (_revolve(face, r) if op == "revolution"
                        else face.extrude(_direction(r["axis"], r["distance"])))
+        elif op == "cylinder":
+            origin = Vector(*r["start"])
+            delta = Vector(*r["end"]) - origin
+            feature = Part.makeCylinder(r["radius"], delta.Length, origin, delta)
         elif op == "box":
             feature = _box(r["low"], r["high"])
         else:
@@ -121,16 +125,6 @@ def _drill(stock, groups):
     return stock
 
 
-def _difference(shape, tool):
-    cut = shape.cut(tool)
-    if cut.isNull() or not cut.isValid():
-        raise ValueError("Invalid difference")
-    volume = math.fsum(abs(s.Volume) for s in cut.Solids)
-    if not math.isfinite(volume):
-        raise ValueError("Invalid volume")
-    return volume
-
-
 def material_reference(spec, bores):
     """A private shape for fully located literal material. Never infer missing data."""
     if not valid_material({k: v for k, v in spec.items() if k not in ("source", "inherited")}):
@@ -142,17 +136,18 @@ def measure_material(shape, spec, bores):
     """Do not infer intended hole positions or sizes from the candidate."""
     try:
         reference = material_reference(spec, bores)
-        _solid(shape)
+        from core.local_changes import compare_changes
+        changes = compare_changes(reference, shape)
         if len(shape.Solids) != len(reference.Solids):
             return dict(status="fail", measured=f"预期 {len(reference.Solids)} 个实体，实测 {len(shape.Solids)} 个")
-        missing = _difference(reference, shape)
-        extra = _difference(shape, reference)
+        missing = changes["removed_volume"]
+        extra = changes["added_volume"]
         error = abs(reference.Volume - shape.Volume)
         if abs(missing - extra - (reference.Volume - shape.Volume)) > _VOLUME_TOL:
             return dict(status="unknown", measured="材料差集与实体体积差不一致")
         ok = max(missing + extra, error) <= _VOLUME_TOL
-        return dict(status="pass" if ok else "fail",
-                    measured=f"缺料 {missing:.6f} mm³，多料 {extra:.6f} mm³，实测体积 {shape.Volume:.6f} mm³")
+        return dict(status="pass" if ok else "fail", missing_mm3=missing, extra_mm3=extra,
+                    volume_mm3=shape.Volume, measured=f"缺料 {missing:.6f} mm³，多料 {extra:.6f} mm³，实测体积 {shape.Volume:.6f} mm³")
     except (KeyError, ValueError, TypeError):
         return dict(status="unknown", measured="无法独立确定完整材料、切削位置或有效差集")
     except Exception as exc:

@@ -9,7 +9,7 @@ from ui.strings import current_lang
 
 MEASUREMENT_KINDS = frozenset({
     "extent", "min", "max", "center", "volume", "solid_count",
-    "outer_diameter", "bore_group", "end_centers", "face_span", "material",
+    "outer_diameter", "bore_group", "end_centers", "face_span", "material", "relation",
 })
 
 

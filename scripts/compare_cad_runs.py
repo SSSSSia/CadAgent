@@ -89,7 +89,7 @@ def _ordered(keys):
 
 def _editor(row, version):
     events = row.get("events", [])
-    if "local_edit" in events:
+    if "local_edit" in events or "local_creation" in events:
         return "local"
     if not row["attempts"]:
         return "none"

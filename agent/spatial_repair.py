@@ -54,33 +54,42 @@ def _expected(shape, spec):
 def _try_one(intent, model, evaluation, review, focus, failures):
     from core.design_intent import explicit_relations
 
+    from agent.termination import resolve_exit
+
     plan = decode(model.record)
+    extension = None
     if len(failures) == 1 and focus:
         row = failures[0]
-        correction = propose(plan, row, focus, _bounds(model.shape))
+        extension = resolve_exit(intent, plan, model, row, focus, review)
+        if not extension:
+            correction = propose(plan, row, focus, _bounds(model.shape))
     elif any("at" in requirement for _, requirement in explicit_relations(intent.request)):
         correction = align_output(plan, failures)
         row = next((r for r in failures if r["spec"]["kind"] == "bounds"), None)
     else:
         return None
-    if not correction:
-        return None
-    revised, adjustment = correction
+    if extension:
+        revised, adjustments, expected = extension
+    else:
+        if not correction:
+            return None
+        revised, adjustment = correction
+        adjustments = [adjustment]
+        expected = _expected(model.shape, row["spec"])
     # A failed trial must not overwrite the original cached subgraphs.
     trial = evaluation.fork()
     targets = review.requirements.rows if review else ()
     candidate = feature_model._build(revised, submitted=True, evaluation=trial, requirements=targets)
-    feature_model._confirm_geometry(candidate.shape, _expected(model.shape, row["spec"]))
+    feature_model._confirm_geometry(candidate.shape, expected)
     if review:
         feature_model.check_candidate(candidate, review)
     readings = measure_spatial(candidate.shape, intent.brief)
     if any(r["status"] != "pass" for r in readings):
         return None
     intent.readings = readings
-    intent.adjustments.append(adjustment)
-    candidate.local_summary = (f"Local correction {adjustment['node']}.{adjustment['path']} "
-                               f"{adjustment['before']} -> {adjustment['after']} mm. "
-                               "All spatial checks repeated.")
+    intent.adjustments.extend(adjustments)
+    summary = ", ".join(f"{a['node']}.{a['path']} {a['before']} -> {a['after']} mm" for a in adjustments)
+    candidate.local_summary = f"Local correction {summary}. All spatial checks repeated."
     return candidate
 
 

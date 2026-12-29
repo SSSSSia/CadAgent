@@ -641,6 +641,15 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                 "Use /graph to continue editing a native copy or /assembly update for its links. "
                 "Use verify_geometry for measurements.")
     review = current_review()
+    creation = bool(review and getattr(review, "creation_record", None))
+    if creation:
+        from agent.contract_plan import require_original
+        try:
+            if not structured or args.keys() != {"plan"} or target_doc is not FreeCAD.ActiveDocument:
+                raise ValueError("Wrong creation target")
+            require_original(review, args["plan"])
+        except (AttributeError, ValueError, TypeError, RuntimeError, ReferenceError):
+            return "ERROR: Local creation inputs or document changed. No geometry was changed."
     deferred = None
     if intent and drafts and (drafts.brief_pending or
                               (not intent.brief and structured and request_form == "repair")):
@@ -799,6 +808,8 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         except Exception as exc:
             if intent:
                 intent.restoration_failed = True
+            if creation:
+                review.restoration_failed = True
             log_warning(f"Could not roll back CAD edit: {exc}")
             if snapshot_path:
                 _note_undo_frame(False)
@@ -934,6 +945,13 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                         review.rolled_back(rejected, "Graph not restored")
                     return GeometryResult.protected_rejection(rejected["rows"], review.restoration_failed)
             measured = None
+            if creation:
+                from agent.verification import _output
+                if not edited or not target or len(target.Objects) != 1:
+                    raise ValueError("Expected exactly one published result in the empty document")
+                output_name, live_shape = _output(target, checks.output)
+                feature_model._confirm_geometry(live_shape, model.shape)
+                feature_model.check_targets(live_shape, review, checks.output, require_material=True)
             if edited and intent:
                 try:
                     if any(key not in edit.before and doc is not target
@@ -982,6 +1000,14 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         tb = traceback.format_exc()
         rollback_error = rollback()
         log_warning(f"execute_code FAILED: {type(e).__name__}: {e}\n{tb}")
+        if creation:
+            # A frozen local graph is data. A script retry must never run it
+            # or silently change the user contract after failed publication.
+            note = rollback_error or "Local creation rolled back."
+            result = GeometryResult(f"ERROR: {type(e).__name__}: {e}. {note}")
+            if isinstance(e, feature_model.FeatureError):
+                result.diagnostic = e.diagnostic.copy()
+            return result
         hint, fixed_code = error_hint(e, code)
 
         # The failed edit was aborted in place. Never restore an unrelated

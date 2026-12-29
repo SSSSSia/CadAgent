@@ -212,6 +212,12 @@ def _gaps(text, spans, stock):
 
 def creation_coverage(text, rows, snapshot):
     """Return uncovered ranges, unbound row indices and sufficient geometric scope."""
+    from core.operation_contract import construction
+    contract = construction(text)
+    if contract and rows == contract.rows:
+        # Exact local roles and quotes, including relational obligations.
+        # completion_coverage still requires a fresh pass on every row.
+        return [], [], True
     scale = global_length_scale(text)
     spans, unbound = [], []
     stock = stock_kind(snapshot)

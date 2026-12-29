@@ -52,16 +52,75 @@ class Projection:
                 result.update(status="fail", measured="实际材料与保留原截面后生成的参考体不符")
         return result
 
-    def patch(self, plan):
-        """A unique numeric candidate is just a proposal. The preview proves its geometry."""
+    def patch(self, plan, *, preview=None):
+        """Equal values are not equal roles. Only a unique physical effect wins."""
         change = self.change
         candidates = [row for row in bindings(plan) if row["driver"] and (
             row["path"].startswith("size[") or row["path"] in ("height", "distance"))
             and _near(abs(row["value"]), change.old)]
-        if len(candidates) == 1:
-            row, = candidates
-            return solve_binding(plan, row["node"], row["path"],
-                                 math.copysign(change.new, row["value"]), isolated=True)
+        if not candidates or len(candidates) > 6 or len(candidates) > 1 and preview is None:
+            return None
+        match = None
+        for row in candidates:
+            patch = solve_binding(plan, row["node"], row["path"],
+                                  math.copysign(change.new, row["value"]), isolated=True)
+            if len(candidates) == 1:
+                return patch
+            # An unavailable comparison leaves the choice unresolved. A failed
+            # rebuild cannot silently narrow the field of eligible parameters.
+            status = self.evidence(preview(patch))["status"]
+            if status == "fail":
+                continue
+            if status != "pass" or match is not None:
+                return None
+            match = patch
+        return match
+
+
+def updated_material(rows, original, projection, request):
+    """Advance exactly one inherited endpoint after independent before/after proofs.
+
+    Do not clear a stale material target to permit an edit. Both reconstructed
+    revisions must match the original solid and its independently swept delta.
+    """
+    from copy import deepcopy
+    from agent.feature_model import _confirm_geometry
+    from core.material_checks import material_reference
+
+    records = [r for r in rows if r["kind"] == "material"]
+    if len(records) != 1:
+        return rows
+    previous, = records
+    bores = [r for r in rows if r["kind"] == "bore_group"]
+    spec, root = projection.change, projection.root
+    index = "XYZ".index(spec.axis)
+    old = root + spec.sign * spec.old
+    new = root + spec.sign * spec.new
+    proposals = []
+    try:
+        _confirm_geometry(original, material_reference(previous, bores))
+        for i, region in enumerate(previous["regions"]):
+            if region.get("operation") == "cut":
+                continue
+            if region["type"] == "box":
+                source, tip = ("low", "high") if spec.sign > 0 else ("high", "low")
+            elif region["type"] == "cylinder":
+                if any(not _near(a, b) for j, (a, b) in enumerate(zip(region["start"], region["end"]))
+                       if j != index):
+                    continue
+                source, tip = (("start", "end") if _near(region["start"][index], root) else ("end", "start"))
+            else:
+                continue
+            if _near(region[source][index], root) and _near(region[tip][index], old):
+                proposals.append((i, tip))
+        (i, tip), = proposals
+        revised = deepcopy(previous)
+        revised["regions"][i][tip][index] = new
+        _confirm_geometry(projection.expected, material_reference(revised, bores))
+    except (ValueError, TypeError, KeyError, RuntimeError, ArithmeticError, IndexError):
+        return rows
+    revised["source"] = request
+    return [revised if r is previous else r for r in rows]
 
 
 def reference(shape, change):

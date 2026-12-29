@@ -205,6 +205,12 @@ def _depth_patches(plan, fields, tool, bore, depth):
         if not row or not weight:
             continue
         if row["coefficient"] is None:
+            terms = row.get("formula", {}).get("terms")
+            if terms and all(k.startswith("@") for k in terms):
+                # The entry plane can follow upstream stock dimensions. It
+                # contributes no candidate driver of its own. _valid_patch
+                # re-resolves the entire graph and rejects any upstream change.
+                continue
             return
         if driver := row["driver"]:
             rates[driver] = rates.get(driver, 0) + weight * row["coefficient"]

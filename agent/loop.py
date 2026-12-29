@@ -188,6 +188,7 @@ class AgentLoop:
         self.intent = None
         self._checks = VerificationProgress()
         self.local_edit = False
+        self.local_creation = False
         self._last_incomplete = None
         self._unchanged_edits = 0
         self._clean_edit_target = ""
@@ -450,17 +451,24 @@ class AgentLoop:
             available = self._available_tools
             allowed = {"apply_features", "verify_geometry", "set_view"}
             self._available_tools = allowed if available is None else available & allowed
-        self._plan_creation()
+        plan = None
+        if (self.review and not self._bounded and not self._read_only and not self._missing_outputs()
+                and not self.tool_restriction("apply_features", "{}")):
+            from agent.contract_plan import prepare_creation
+            plan = prepare_creation(self.review)
+        if plan is None:
+            self._plan_creation()
         self._refresh_system_prompt()
         self._turn_start = self._controller.session.message_count()
         self._controller.session.add_user_message(original)
         log_info(f"Agent loop started: mode=auto, context={len(self._context)} chars")
         if (self.review and not self._read_only and not self._missing_outputs()
                 and not self.tool_restriction("apply_features", "{}")):
-            patch = resolve_protected_edit(self.review)
-            if patch:
+            patch = None if plan is not None else resolve_protected_edit(self.review)
+            if plan is not None or patch:
                 self.local_edit = True
-                args = json.dumps({"changes": patch}, allow_nan=False)
+                self.local_creation = plan is not None
+                args = json.dumps({"plan": plan} if self.local_creation else {"changes": patch}, allow_nan=False)
                 return LoopAction(kind=LoopActionKind.EXECUTE_TOOLS, tool_calls=[{
                     "id": "local", "type": "function",
                     "function": {"name": "apply_features", "arguments": args},
@@ -963,7 +971,8 @@ class AgentLoop:
             if conclusion:
                 return conclusion
         if self.local_edit:
-            summary = ("design_restored" if self.review.rejected else
+            summary = ("design_restore_failed" if self.review.restoration_failed else
+                       "design_restored" if self.review.rejected else
                        "design_superseded" if self._steering else "design_local_unconfirmed")
             return self._finish_action(success=False, summary=summary)
         return self.prepare_llm_call()

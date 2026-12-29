@@ -265,6 +265,7 @@ def _summary(report):
         "measured_completions": sum("measured_finish" in r["events"] for r in started),
         "assumption_summaries": sum("plan_review_finish" in r["events"] for r in started),
         "local_edits": sum("local_edit" in r["events"] for r in started),
+        "local_creations": sum("local_creation" in r["events"] for r in started),
         "additional_attempts": sum(max(0, r.get("attempts", 0) - 1) for r in started),
         "requests_after_last_commit": sum(r.get("requests_after_last_commit") or 0 for r in started),
         "stops": dict(Counter(r.get("stop_reason", "unreported") for r in started)),
@@ -481,7 +482,9 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
     loop = AgentLoop(AgentController(session), analyze_document(doc), session.last_mode,
                      available_tools=HEADLESS_TOOLS)
     action = loop.start(turn["prompt"])
-    if loop.local_edit:
+    if loop.local_creation:
+        row["events"].append("local_creation")
+    elif loop.local_edit:
         row["events"].append("local_edit")
     while True:
         if action.kind == LoopActionKind.FINISH:
@@ -772,6 +775,7 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
         "agent/loop.py", "agent/completion.py", "agent/tools.py", "agent/cq.py", "agent/feature_model.py",
         "agent/semantic_edit.py", "agent/bore_drivers.py", "core/feature_bindings.py",
         "agent/projection_edit.py", "core/projection_edit.py",
+        "agent/contract_plan.py", "core/operation_contract.py", "agent/termination.py", "core/termination.py",
         "core/feature_request.py", "core/plan_diagnostics.py", "core/plan_preflight.py",
         "core/feature_repair.py", "agent/feature_drafts.py", "agent/document_edit.py",
         "core/assembly_plan.py", "agent/assembly.py", "agent/assembly_constraints.py",

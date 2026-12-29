@@ -103,7 +103,8 @@ def design_target_is_open(state: dict) -> bool:
 def dispatch_panel_tool(loop, name: str, args: str) -> str:
     """Frame each successful edit immediately and refresh context before the next call."""
     editing = name in GEOMETRY_EDIT_TOOLS
-    if editing and getattr(loop, "local_edit", False) is True:
+    if (editing and getattr(loop, "local_edit", False) is True
+            and getattr(loop, "local_creation", False) is not True):
         from ui.panel_params import _active_target
         try:
             _active_target()

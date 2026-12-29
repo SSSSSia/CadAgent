@@ -554,7 +554,9 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
                 self._status_set("executing_tool", tool_name)
 
                 desc = edit_description(tool_name, tool_args)
-                if self._loop.local_edit:
+                if getattr(self._loop, "local_creation", False) is True:
+                    desc = t("local_construction")
+                elif self._loop.local_edit:
                     changes = self._loop.review.local_changes
                     fields = ", ".join(f"{k}={v:.10g}" for k, v in list(changes.items())[:4])
                     desc = fields + (" …" if len(changes) > 4 else "")

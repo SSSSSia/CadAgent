@@ -336,7 +336,8 @@ def check_candidate(model, review):
     A partial or unknown measurement never becomes a pass. The normal post-edit
     review of the actual document remains authoritative.
     """
-    check_targets(model.shape, review, decode(model.record)["output"])
+    check_targets(model.shape, review, decode(model.record)["output"],
+                  require_material=bool(getattr(review, "creation_record", None)))
 
 
 def check_targets(shape, review, output, *, require_material=False):
@@ -344,15 +345,16 @@ def check_targets(shape, review, output, *, require_material=False):
 
     specs = [{k: v for k, v in row.items() if k not in ("source", "inherited")}
              for row in review.requirements.rows if row["kind"] != "unknown"]
-    if require_material and sum(target["kind"] == "material" for target in specs) != 1:
+    if require_material and (sum(target["kind"] == "material" for target in specs) != 1
+                             or len(specs) != len(review.requirements.rows)):
         raise FeatureError("measurement_unavailable", "Missing material reference.", "output", node=output)
     if not specs:
         return
     failures = []
     for target, measured in zip(specs, measure_requirements(shape, specs), strict=True):
-        if require_material and target["kind"] == "material" and measured["status"] != "pass":
+        if require_material and (measured["status"] != "pass" or not measured.get("measured")):
             raise FeatureError("target_mismatch" if measured["status"] == "fail" else "measurement_unavailable",
-                               "The full material reference must be confirmed before publication. "
+                               f"Confirm {target['kind']} against the reference before publication. "
                                + measured["measured"], "output", node=output)
         if measured["status"] == "fail":
             failures.append(f"Expected {json.dumps(target, ensure_ascii=False)}, measured {measured['measured']}")

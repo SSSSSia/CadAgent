@@ -1018,6 +1018,11 @@
 <!-- key:assembly_inputs -->
 </message>
 <message>
+<source>Build from explicit dimensions and check the result</source>
+<translation>按明确尺寸建模并核对实体</translation>
+<!-- key:local_construction -->
+</message>
+<message>
 <source>Local · 0 model requests</source>
 <translation>本地执行 · 0 次模型请求</translation>
 <!-- key:local_usage -->
@@ -1558,6 +1563,11 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <source>Outer diameter</source>
 <translation>外径</translation>
 <!-- key:design_outer_diameter -->
+</message>
+<message>
+<source>Spatial relationship</source>
+<translation>空间关系</translation>
+<!-- key:design_relation -->
 </message>
 <message>
 <source>Bores</source>

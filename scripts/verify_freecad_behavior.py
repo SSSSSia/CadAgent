@@ -1863,6 +1863,10 @@ def main():
         run_projections(_report)
         from verify_reference_points import run_reference_points
         run_reference_points(_report)
+        from verify_contracts import run_contracts
+        run_contracts(_report)
+        from verify_contract_cli import verify_cli
+        verify_cli(_report)
     finally:
         _close_all_documents()
         logging.shutdown()  # release the temporary log file before Windows deletes it

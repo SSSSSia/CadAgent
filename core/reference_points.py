@@ -34,6 +34,58 @@ def _select(space, kind):
     raise ValueError("No unique, well-separated interior evidence")
 
 
+def _removed_point(space, material, bores):
+    """Pick a strict interior point in one connected removal, in the original frame.
+
+    External air alone is not a witness for the requested cavity. Require
+    a positive volume from the original stock, not a free spot near the exit.
+    """
+    from core.local_changes import _volume
+
+    base, *rest = material["regions"]
+    if bores or not rest or any(r.get("operation") != "cut" for r in rest):
+        raise ValueError("No unique cut-only stock")
+    stock = material_reference({"kind": "material", "regions": [base]}, [])
+    removed = stock.cut(space.shape)
+    if not math.isclose(_volume(removed) + _volume(space.shape), _volume(stock),
+                        rel_tol=1e-9, abs_tol=1e-6):
+        raise ValueError("Uncertain removed material")
+    region, = removed.Solids
+    occupied = _Spatial(region)
+    margin = max(.001, 20 * max(space.tol, occupied.tol))
+    for p in _samples(region):
+        if occupied._ball(p, margin, True)[0] and space._ball(p, margin, False)[0]:
+            return p
+    raise ValueError("No independent interior witness")
+
+
+def measure_relation(shape, relation, specs):
+    """Check one literal requirement separately from total material equivalence."""
+    material, = [r for r in specs if r["kind"] == "material"]
+    bores = [r for r in specs if r["kind"] == "bore_group"]
+    original = _Spatial(material_reference(material, bores))
+    if relation in ("open_void", "sealed_void"):
+        probe = dict(kind=relation, at=_removed_point(original, material, bores))
+    elif relation == "connected":
+        probe = _select(original, relation)
+    else:
+        raise ValueError("Unsupported relationship")
+    if original.measure(probe)["status"] != "pass":
+        return dict(status="fail", measured="给定的几何定义与所要求的空间关系冲突")
+    live = _Spatial(shape)
+    reading = live.measure(probe)
+    status = reading["status"]
+    if relation == "connected":
+        if len(live.solids) != 1:
+            status = "fail"
+        text = f"两点位于同一实体，实测 {len(live.solids)} 个实体" if status == "pass" else "无法证实整体连接"
+    else:
+        sealed = reading["measured"].get("sealed")
+        result = "与外界隔绝" if sealed is True else "与外界连通" if sealed is False else "无法定位空区"
+        text = f"参考点 ({', '.join(f'{x:.8g}' for x in probe['at'])}) mm，{result}"
+    return dict(status=status, measured=text, probe=probe)
+
+
 def reference_points(rows, required):
     """All-or-nothing. Missing information falls back to ordinary declarations.
 

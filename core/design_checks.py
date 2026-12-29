@@ -507,6 +507,9 @@ def measure_requirements(shape, specs: list[dict]) -> list[dict]:
                 from core.material_checks import measure_material
                 bores = [s for s in specs if s.get("kind") == "bore_group"]
                 rows[i] = measure_material(shape, specs[i], bores)
+            elif specs[i].get("kind") == "relation":
+                from core.reference_points import measure_relation
+                rows[i] = measure_relation(shape, specs[i]["relation"], specs)
             else:
                 rows[i] = measurements.measure(specs[i])
         except Exception as exc:

@@ -300,7 +300,11 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
             from ui.strings import t
             assert usage.calls == 0 and panel.token_label.text() == t("local_usage")
             history = panel._session.get_messages()[first_message:]
-            assert [m["role"] for m in history] == ["user", "assistant"]
+            if first_message == 0:
+                assert history and history[0]["role"] == "system"
+                history = history[1:]
+            roles = [m["role"] for m in history]
+            assert roles == ["user", "assistant"], (first_message, roles)
             assert history[0]["content"] == request and "tool_calls" not in history[1]
         else:
             assert requests[first_request]["messages"][-1]["content"] == request

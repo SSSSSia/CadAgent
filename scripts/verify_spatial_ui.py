@@ -305,7 +305,11 @@ def verify_spatial_ui(panel, send, preview):
         switch_test_session()
         App.closeDocument(doc.Name)
         doc = App.newDocument("ReferencePoints")
-        _verify_reference_ui(panel, send, doc)
+        # Keep coverage of the model-backed path when the declared input
+        # also qualifies for a fully local build.
+        from unittest.mock import patch
+        with patch("agent.contract_plan.prepare_creation", return_value=None):
+            _verify_reference_ui(panel, send, doc)
 
         switch_test_session()
         App.closeDocument(doc.Name)
@@ -326,6 +330,14 @@ def verify_spatial_ui(panel, send, preview):
         App.closeDocument(doc.Name)
         doc = App.newDocument("LinkedGeometry")
         _verify_linked_ui(panel, send, preview, doc)
+        switch_test_session()
+        App.closeDocument(doc.Name)
+        doc = App.newDocument("DeclaredConstruction")
+        _verify_contract_ui(panel, send, preview, doc)
+        switch_test_session()
+        App.closeDocument(doc.Name)
+        doc = App.newDocument("SignedEndCondition")
+        _verify_termination_ui(panel, send, preview, doc)
     finally:
         panel.pages.setCurrentIndex(0)
         App.closeDocument(doc.Name)
@@ -572,6 +584,88 @@ def _verify_clearance_ui(panel, send, preview, doc):
         process.close()
         process.deleteLater()
     print("PASS retained cut recovered from 112 mm3 refill with live rear and segment measurements", flush=True)
+
+
+def _verify_termination_ui(panel, send, preview, doc):
+    import Part
+    from FreeCAD import Vector
+    from PySide6.QtWidgets import QApplication
+    from agent.feature_model import _confirm_geometry
+    from core.feature_plan import decode
+    from core.snapshot import snapshot_count
+    from ui.strings import t
+    from verify_panel_ui import capture
+
+    def short_tool(payload):
+        return "apply_features", dict(
+            intent=dict(assumptions=["截面为偏置矩形。"], solids=1),
+            plan=dict(params={"length": 16}, output="result", nodes=[
+                dict(id="stock", op="box", origin=[2, -8, -7], size=[40, 23, 19]),
+                dict(id="relief", op="box", size=["$length", 9, 7], origin=[8, -4, -5]),
+                dict(id="result", op="cut", left="stock", right="relief")]))
+
+    start = snapshot_count()
+    send("新建一个中空实体，从 (14,1,-2) 沿 -X 开口，反向有底。", [short_tool], planned=True)
+    obj, = doc.Objects
+    assert panel._loop.budget.calls == 1 and panel._loop.intent.fresh()
+    assert len(panel._session.code_history) == 1 and snapshot_count() == start + 1
+    assert len(panel._loop.intent.adjustments) == 2
+    plan = decode(obj.CadAgentPlan)
+    assert plan["params"]["length"] == 22 and plan["nodes"][1]["origin"] == [2, -4, -5]
+    desired = Part.makeBox(40, 23, 19, Vector(2, -8, -7)).cut(Part.makeBox(22, 9, 7, Vector(2, -4, -5)))
+    _confirm_geometry(obj.Shape, desired)
+    panel.pages.setCurrentIndex(1)
+    QApplication.processEvents()
+    page = panel.check_display
+    assert all(s in page.toPlainText() for s in ("relief.size[0]", "relief.origin[0]", t("intent_repair")))
+    assert not page.horizontalScrollBar().maximum()
+    capture(panel, preview, "termination")
+    print("PASS signed end condition from actual profile, two inputs, one simulated response and undo", flush=True)
+
+
+def _verify_contract_ui(panel, send, preview, doc):
+    import Part
+    import FreeCADGui as Gui
+    from FreeCAD import Vector
+    from PySide6.QtWidgets import QApplication
+    from agent.feature_model import _confirm_geometry, editor_state
+    from verify_panel_ui import capture
+
+    panel.pages.setCurrentIndex(0)
+    text = ("单位毫米。新建方块，最小角点(-8,9,4)，按 ZYX 的尺寸为 22×18×30。"
+            "在 -Y 端面中心增加矩形凸台，沿 X 宽 8、沿 -Y 伸出 5、沿 Z 高 6，两者连成一体。")
+    send(text, [], measured=True, local_edit=True)
+    assert panel._loop.local_creation and not panel._loop.intent
+    obj, = doc.Objects
+    assert len(panel._session.code_history) == 1 and obj.Visibility
+    initial = editor_state(doc)
+    first = obj.Shape.copy()
+    stock = Part.makeBox(30, 18, 22, Vector(-8, 9, 4))
+    _confirm_geometry(first, stock.fuse(Part.makeBox(8, 5, 6, Vector(3, 4, 12))))
+    for _ in range(15):
+        QApplication.processEvents()
+        time.sleep(.02)
+    view = Gui.activeDocument().activeView()
+    w, h = view.getSize()
+    points = [view.getPointOnScreen(v) for v in first.tessellate(.03)[0]]
+    assert all(0 <= x < w and 0 <= y < h for x, y in points)
+    assert max(x for x, _ in points) - min(x for x, _ in points) > .1*w
+    capture(panel, preview, "contract")
+    # A new length can collide with an unrelated cross-section dimension.
+    for previous, reach in ((5, 6), (6, 3)):
+        send(f"只把沿 -Y 的伸出长度从 {previous} mm 改为 {reach} mm，其他保持不变。",
+             [], measured=True, local_edit=True)
+        obj, = doc.Objects
+        current = editor_state(doc)
+        assert current["identity"] == initial["identity"] and not panel._loop.local_creation
+        assert current["plan"]["nodes"] == initial["plan"]["nodes"]
+        _confirm_geometry(obj.Shape, stock.fuse(Part.makeBox(8, reach, 6, Vector(3, 9-reach, 12))))
+        assert abs(obj.Shape.Volume - first.Volume - 48*(reach-5)) < 1e-6
+    assert len(panel._session.code_history) == 3
+    panel.pages.setCurrentIndex(1)
+    assert not panel.check_display.horizontalScrollBar().maximum()
+    capture(panel, preview, "contract-revision")
+    print("PASS local contract, fitting, two signed revisions, unchanged body, zero model calls", flush=True)
 
 
 def _verify_linked_ui(panel, send, preview, doc):

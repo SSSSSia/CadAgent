@@ -47,3 +47,17 @@ def test_projection_is_independent_of_parameter_names_and_refuses_shared_or_ambi
     plan["nodes"][0]["size"][1] = "$t"
     with pytest.raises(FeatureError, match="also drives"):
         target.patch(plan)
+
+
+@pytest.mark.parametrize("statuses,expected", [
+    (("pass", "fail"), {"x": 11}), (("fail", "pass"), {"z": 11}),
+    (("pass", "pass"), None), (("unknown", "pass"), None),
+    (("pass", "unknown"), None), (("fail", "fail"), None),
+])
+def test_equal_numbers_require_one_proven_effect(monkeypatch, statuses, expected):
+    projection = Projection(ProjectionChange("Z", 1, 6, 11), 5, None)
+    plan = dict(output="a", params=dict(x=6, z=6), nodes=[dict(id="a", op="box", size=["$x", 8, "$z"])])
+    monkeypatch.setattr(Projection, "evidence", lambda self, s: dict(status=statuses[0 if "x" in s else 1]))
+    assert projection.patch(plan) is None
+    assert projection.patch(plan, preview=lambda patch: patch) == expected
+    assert plan["params"] == dict(x=6, z=6)
