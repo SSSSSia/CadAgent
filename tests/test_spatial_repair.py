@@ -137,6 +137,37 @@ def test_private_draft_scope_survives_illegal_patch(monkeypatch):
     assert not store.base and not store.focus
 
 
+def test_local_schema_only_offers_the_retained_ticket_and_editable_numeric_inputs():
+    from agent.request_context import wire_tools
+    draft = plan()
+    draft["nodes"][1]["height"] = dict(terms=dict(h=.5), offset=1)
+    draft["nodes"][1]["origin"][0] = "$w"
+    store = DraftStore()
+    store.reject(draft, None, Evaluation(), {"node": "tool", "focus": ["tool"]})
+    fields = store.local_fields()
+    height, = (r for r in fields if r["path"] == "height")
+    assert height["driver"] == "h" and height["parameter"] == 8 and height["value"] == 5
+    assert height["coefficient"] == .5 and height["offset"] == 1
+    assert not any(r["path"] == "origin[0]" for r in fields)
+    ordinary = wire_tools({"apply_features"}, repair=True)
+    schema = wire_tools({"apply_features"}, repair=True, scoped=True, local_fields=fields,
+                        ticket_id=store.base)[0]["function"]["parameters"]["properties"]["repair"]
+    assert schema["minProperties"] == 2 and not schema["additionalProperties"]
+    props = schema["properties"]
+    assert set(props) == {"base", "params", "edits"} and props["base"]["enum"] == [store.base]
+    assert props["params"]["properties"] == {"h": {"type": "number"}}
+    assert not props["params"]["additionalProperties"]
+    literal = props["edits"]["items"]["properties"]
+    assert literal["node"]["enum"] == ["tool"] and literal["value"]["type"] == "number"
+    assert set(literal["path"]["enum"]) == {"radius", "origin[1]", "origin[2]"}
+    assert wire_tools({"apply_features"}, repair=True) == ordinary
+    with pytest.raises(FeatureError) as err:
+        store.resume({"base": store.base, "edits": [dict(node="tool", path="height", value=9)]}, None)
+    assert err.value.diagnostic["scope_issue"] == "structure"
+    accepted, _ = store.resume({"base": store.base, "params": {"h": 16}}, None)
+    assert accepted["nodes"] == draft["nodes"] and accepted["params"]["h"] == 16
+
+
 def test_preserve_passing_indices_but_accept_progress_and_expire_on_document_change(monkeypatch):
     version = [1]
     monkeypatch.setattr("agent.feature_drafts._scope", lambda doc: version[0])

@@ -72,6 +72,12 @@ def verify_spatial_ui(panel, send, preview):
         assert "execute_code" not in parameters
         graph = parameters["apply_features"]
         assert set(graph["properties"]) == {"repair"} and graph["required"] == ["repair"]
+        fields = graph["properties"]["repair"]["properties"]
+        assert set(fields) == {"base", "params", "edits"}
+        assert list(fields["params"]["properties"]) == ["cutLength"]
+        literal = fields["edits"]["items"]["properties"]
+        assert literal["node"]["enum"] == ["channel"] and "height" not in literal["path"]["enum"]
+        assert literal["value"]["type"] == "number"
         message = payload["messages"][-1]["content"]
         base = re.search(r"Draft ([a-f0-9]+) rejected", message)
         assert base and "spatial_mismatch" in message and "channel" in message
@@ -343,6 +349,9 @@ def _verify_placement_ui(panel, send, preview, doc):
     from verify_placements import linked_plan, check_linked
 
     initial = snapshot_count()
+    original = linked_plan()
+    original["nodes"][4]["size"][2] = "$reach"
+    original["params"]["reach"] = 5
 
     def bad(payload):
         schema = next(f["function"]["parameters"] for f in payload["tools"]
@@ -350,7 +359,8 @@ def _verify_placement_ui(panel, send, preview, doc):
         variants = schema["properties"]["plan"]["properties"]["nodes"]["items"]["anyOf"]
         attach, = [v["properties"] for v in variants if "attach" in v["properties"]["op"]["enum"]]
         assert "source" in attach and "mate" in attach["align"]["enum"]
-        graph = linked_plan()
+        from copy import deepcopy
+        graph = deepcopy(original)
         graph["params"]["lift"] = 40
         return "apply_features", dict(plan=graph, intent=dict(solids=1,
             assumptions=["附加区域与侧面配合。"], checks=[dict(kind="opening", axis="+Z"),
@@ -369,7 +379,7 @@ def _verify_placement_ui(panel, send, preview, doc):
     assert panel._loop.intent.fresh() and panel._loop.budget.calls == 2
     assert len(panel._session.code_history) == 1 and snapshot_count() == initial + 1
     state = editor_state(doc)
-    assert state["plan"] == linked_plan()
+    assert state["plan"] == original
     process = ProcessDialog(panel, state, panel._journal)
     try:
         process.show()
@@ -386,6 +396,13 @@ def _verify_placement_ui(panel, send, preview, doc):
         process.close()
         process.deleteLater()
     print("PASS paired placement rejected before publication and recovered over SSE with one commit", flush=True)
+    send("只将沿 +X 方向的外伸长度从 5 mm 改为 9 mm，其余保持不变。", [], measured=True, local_edit=True)
+    obj, = doc.Objects
+    check_linked(obj.Shape, reach=9)
+    assert editor_state(doc)["plan"]["params"]["reach"] == 9
+    assert snapshot_count() == initial + 2 and len(panel._session.code_history) == 2
+    assert "双向材料差" in panel.check_display.toPlainText()
+    print("PASS local extension edited a rotated attachment with no model calls, section and cut retained", flush=True)
 
 
 def _verify_recovery_ui(panel, send, doc):

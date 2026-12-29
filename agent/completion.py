@@ -19,6 +19,12 @@ def _protected(review, rows, change):
     if (not original or original.get("identity") != review.live["identity"]
             or original.get("target") != review.target or review.operation != "modify"):
         return False
+    if projection := getattr(review, "projection", None):
+        from agent.projection_edit import LABEL
+        from core.projection_edit import projection_change
+        return (projection.change == projection_change(review.text) and change == projection.target()
+                and any(r.get("kind") == "preserve" and r.get("source") == LABEL
+                        and r.get("status") == "pass" and r.get("measured") for r in rows))
     before, after = original["snapshot"], review.live["snapshot"]
     if before.get("unsupported") != [] or after.get("unsupported") != []:
         return False
@@ -100,7 +106,10 @@ def completion_coverage(review, request):
                     or not _protected(review, rows, review.changes[0])):
                 reasons.append("unprotected_edit")
                 return result
-            missing, scope = edit_coverage(request, current[0], review.changes[0], review.baseline["snapshot"])
+            if getattr(review, "projection", None):
+                missing, scope = [], current[0] == dict(review.projection.target(), source=request)
+            else:
+                missing, scope = edit_coverage(request, current[0], review.changes[0], review.baseline["snapshot"])
             if not scope:
                 unconfirmed.extend(indices)
         else:

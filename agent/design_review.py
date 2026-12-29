@@ -116,7 +116,22 @@ class DesignReview:
             return False
 
     def _set_targets(self, proposed):
+        from core.projection_edit import projection_change
+        self.projection = None
         self.bore_resize = None
+        revision = projection_change(self.text) if self.preserve and self.baseline and not self.conflict else None
+        if revision:
+            from agent.projection_edit import reference
+            try:
+                original = current_shape(self.baseline["target"])[2]
+                self.projection = reference(original, revision)
+                target = self.projection.target()
+            except Exception:
+                # Never reinterpret a failed local reference as a request
+                # to resize the whole stock or to move its origin.
+                target = dict(kind="unknown")
+            proposed = DesignRequirements(json.dumps([dict(target, source=self.text)], ensure_ascii=False))
+            self.collecting = False
         if self.preserve and self.baseline:
             group = explicit_group_edit(self.text, self.baseline["snapshot"])
             if group:
@@ -249,7 +264,13 @@ class DesignReview:
         # snapshot yet. Its explicit references must still remain unverified.
         if self.preserve or classify_revision(self.text) == "preserve":
             rows.extend(_baseline_bores(self.text, self.baseline))
-        if self.preserve and self.baseline:
+        if self.projection:
+            try:
+                actual = preview if preview is not None else current_shape(target)[2]
+            except Exception:
+                actual = None
+            rows.append(self.projection.evidence(actual))
+        elif self.preserve and self.baseline:
             from core.design_preservation import compare_bore_material, compare_preserved
             if latest:
                 rows.extend(compare_preserved(self.baseline["snapshot"], latest["snapshot"],

@@ -161,7 +161,12 @@ class DraftStore:
             if row["node"] not in self.focus or row["driver"] in shared:
                 continue
             if row["coefficient"] is not None:
-                candidates.append({k: row[k] for k in ("node", "path", "value", "driver")})
+                item = {k: row[k] for k in ("node", "path", "value", "driver")}
+                if row["driver"]:
+                    item["parameter"] = plan["params"][row["driver"]]
+                    if row["coefficient"] != 1 or row["offset"] != 0:
+                        item.update(coefficient=row["coefficient"], offset=row["offset"])
+                candidates.append(item)
         return candidates[:12]
 
     def hint(self):
@@ -172,13 +177,16 @@ class DraftStore:
                     f'{{"repair":{{"base":"{self.base}"}},"intent":{{...}}}}. '
                     'Send the entire corrected intent only. The graph has not run and will be reused.')
         if self.focus:
-            return (f'\nDraft {self.base} rejected. Use apply_features with '
-                    f'{{"repair":{{"base":"{self.base}","params":{{"DRIVER":0}}}}}} or repair.edits '
-                    'for a literal input. Only change local numeric inputs of: ' + ", ".join(self.focus)
-                    + '. Apply edits to the original rejected inputs, not a failed trial. '
-                    'Keep other branches, parameter links, output and criteria unchanged. '
-                    + 'Resolved inputs (driver=null means literal): '
-                    + json.dumps(self.local_fields(), ensure_ascii=False, separators=(",", ":")))
+            fields = self.local_fields()
+            methods = []
+            if any(r["driver"] for r in fields):
+                methods.append("repair.params changes the listed driver by name, using parameter units")
+            if any(not r["driver"] for r in fields):
+                methods.append("repair.edits changes only driver=null entries by exact node and path")
+            return (f'\nDraft {self.base} rejected. Use apply_features with repair.base={self.base}. '
+                    + ". ".join(methods) + ". Keep other branches, links, output and criteria unchanged. "
+                    "Use the retained values below. A failed trial did not change them. "
+                    + json.dumps(fields, ensure_ascii=False, separators=(",", ":")))
         return (f'\nDraft {self.base} rejected, not committed. Prefer apply_features with '
                 f'{{"repair":{{"base":"{self.base}","edits":[{{"node":"ID","path":"field","value":0}}]}}}}. '
                 'Use real node ids and inputs, e.g. origin[1]. Use repair.params for named values, '

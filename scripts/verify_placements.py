@@ -31,16 +31,16 @@ def linked_plan():
         dict(id="result", op="union", left="cutout", right="joint")])
 
 
-def check_linked(shape, w=30, base=2, lift=1):
+def check_linked(shape, w=30, base=2, lift=1, reach=5):
     import Part
     from FreeCAD import Vector
 
     stock = Part.makeBox(w, 20, 16, Vector(-12, 4, -3))
-    pad = Part.makeBox(5, 8, 6, Vector(w-12, 10, 2+lift))
+    pad = Part.makeBox(reach, 8, 6, Vector(w-12, 10, 2+lift))
     cutter = Part.makeCylinder(3.5, 20, Vector(w/2-12, 14, -3+base))
     equivalent(shape, stock.fuse(pad).cut(cutter))
     assert len(shape.Solids) == 1
-    assert math.isclose(shape.Volume, w*320 + 240 - math.pi*3.5**2*(16-base), abs_tol=1e-6)
+    assert math.isclose(shape.Volume, w*320 + reach*48 - math.pi*3.5**2*(16-base), abs_tol=1e-6)
     for sign in (-1, 1):
         inside = shape.isInside(Vector(w/2-12, 14, -3+base+sign*.01), 1e-7, False)
         assert inside == (sign < 0)

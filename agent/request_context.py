@@ -195,8 +195,36 @@ def _repair_schema(tool, creating):
                                   "parameters": {**params, "properties": fields, "required": []}}}
 
 
+def _local_repair_schema(ticket, fields):
+    """Offer edits to literal inputs or named local drivers, never to their formulas."""
+    props = {"base": {"type": "string", "enum": [ticket]}}
+    if not fields or not ticket:
+        return None
+    drivers = {}
+    literals = {}
+    for field in fields:
+        if field["driver"]:
+            drivers[field["driver"]] = {"type": "number"}
+        else:
+            literals.setdefault(field["node"], []).append(field["path"])
+    if drivers:
+        props["params"] = {"type": "object", "minProperties": 1, "additionalProperties": False,
+                           "properties": drivers}
+    if literals:
+        entries = [{"type": "object", "required": ["node", "path", "value"], "additionalProperties": False,
+                    "properties": {"node": {"type": "string", "enum": [name]},
+                                   "path": {"type": "string", "enum": paths},
+                                   "value": {"type": "number"}}}
+                   for name, paths in literals.items()]
+        props["edits"] = {"type": "array", "minItems": 1, "maxItems": sum(map(len, literals.values())),
+                          "items": entries[0] if len(entries) == 1 else {"anyOf": entries}}
+    return {"type": "object", "properties": props, "required": ["base"], "minProperties": 2,
+            "additionalProperties": False}
+
+
 def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=False, repair_op="",
-               intent=False, scoped=False, brief_only=False, automatic=False, anchored=False):
+               intent=False, scoped=False, brief_only=False, automatic=False, anchored=False,
+               ticket_id="", local_fields=()):
     """Build the native tool list in stable order, without mutating the catalog."""
     result = []
     for tool in TOOL_DEFINITIONS:
@@ -230,7 +258,9 @@ def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=F
                                "properties": {"repair": ticket}}}}
         elif scoped and name == "apply_features":
             fn = tool["function"]
-            repair_input = fn["parameters"]["properties"]["repair"]
+            repair_input = _local_repair_schema(ticket_id, local_fields)
+            if repair_input is None:
+                repair_input = fn["parameters"]["properties"]["repair"]
             tool = {**tool, "function": {**fn, "description": "Repair only the indicated draft inputs.",
                                         "parameters": {"type": "object", "properties": {"repair": repair_input},
                                                        "required": ["repair"], "additionalProperties": False}}}

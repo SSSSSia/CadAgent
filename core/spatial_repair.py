@@ -53,30 +53,32 @@ def outside_drivers(plan, focus):
 
 def check_patch(before, after, focus):
     """No topology, formula, unselected input or shared parameter changes."""
-    def reject():
-        raise FeatureError("repair_scope", "Edit only numeric inputs local to " + ", ".join(focus)
-                           + ". Preserve the output, topology and parameter links.", "repair")
+    def reject(code, detail):
+        error = FeatureError("repair_scope", detail + " Edit only numeric inputs local to " + ", ".join(focus)
+                             + ". Preserve the output, topology and parameter links.", "repair")
+        error.diagnostic["scope_issue"] = code
+        raise error
 
     if before["output"] != after["output"] or before.get("params", {}).keys() != after.get("params", {}).keys():
-        reject()
+        reject("keys", "Keep all declared names and the original output.")
     if not _same_structure(before["nodes"], after["nodes"]):
-        reject()
+        reject("structure", "Use params for a driver. Use edits only for existing literal numbers.")
     old = compile_plan(before)
     new = compile_submission(after, preserve=before)
     if any(before["params"][k] != after["params"][k] for k in outside_drivers(before, focus)):
-        reject()
+        reject("shared", "That parameter affects another branch.")
     edited = False
     for raw, changed in zip(before["nodes"], after["nodes"], strict=True):
         if raw["id"] not in focus and raw != changed:
-            reject()
+            reject("outside", "A different node was edited.")
     for a, b in zip(old, new, strict=True):
         if a != b:
             if (a["id"] not in focus or a["op"] != b["op"] or _parents(a) != _parents(b)
                     or a.keys() != b.keys()):
-                reject()
+                reject("dependent", "A linked input changed outside the allowed scope.")
             edited = True
     if not edited:
-        reject()
+        reject("unchanged", "The patch leaves every resolved value unchanged.")
 
 
 def align_output(plan, failures):

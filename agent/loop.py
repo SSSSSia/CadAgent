@@ -619,6 +619,7 @@ class AgentLoop:
             intent=bool(self.intent and not self.intent.brief), scoped=bool(self.drafts.focus),
             automatic=bool(self.intent and self.intent.automatic),
             anchored=bool(self.intent and self.intent.anchors),
+            ticket_id=self.drafts.base, local_fields=self.drafts.local_fields(),
             brief_only=self.drafts.brief_pending)
         messages = self._controller.session.get_messages()
         boundary = self._turn_start

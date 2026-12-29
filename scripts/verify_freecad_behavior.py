@@ -1859,6 +1859,8 @@ def main():
         run_placements(_report, workdir)
         from verify_functional import run_functional
         run_functional(_report, workdir)
+        from verify_projections import run_projections
+        run_projections(_report)
     finally:
         _close_all_documents()
         logging.shutdown()  # release the temporary log file before Windows deletes it

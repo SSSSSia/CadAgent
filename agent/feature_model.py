@@ -271,7 +271,8 @@ class Model:
         obj.CadAgentPlan = self.record
         obj.setEditorMode(_PROPERTY, 1)
         doc.recompute()
-        self.verify_clearances(obj.Shape)
+        if self.protected:
+            self.verify_clearances(obj.Shape)
         return obj
 
 
@@ -442,7 +443,8 @@ def _build(plan, previous=None, dirty=None, *, submitted=False, preserve=None, r
         _check_body_joins(nodes, cache, plan["output"])
     from agent.cut_review import protected_regions
     model = Model(record, cache, rebuilt, protected=protected_regions(nodes, cache))
-    model.verify_clearances(model.shape)
+    if model.protected:
+        model.verify_clearances(cache[plan["output"]])
     return model
 
 

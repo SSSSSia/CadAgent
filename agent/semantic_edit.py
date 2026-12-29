@@ -43,6 +43,10 @@ def protected_patch(review, plan):
     if len(current) != 1 or any(row["kind"] == "unknown" for row in rows):
         return None
     change = review.changes[0]
+    if projection := getattr(review, "projection", None):
+        if current[0] == dict(projection.target(), source=review.text):
+            return projection.patch(plan)
+        return None
     snapshot = review.baseline["snapshot"]
     if snapshot.get("unsupported") != [] or snapshot.get("solid_count") != 1:
         return None
@@ -76,6 +80,10 @@ def resolve_protected_edit(review):
             return None
         patch = protected_patch(review, state["plan"])
         if patch:
+            if getattr(review, "projection", None):
+                from agent.feature_model import prepare
+                if not review.preview_matches(prepare({"changes": patch}, doc).shape):
+                    return None
             review.edit_record = state["record"]
             review.local_changes = patch.copy()
             return patch
