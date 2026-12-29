@@ -539,6 +539,8 @@ class AgentLoop:
         elif self.drafts.base:
             parts.append("\nOnly the retained draft can be repaired. Its current repair.base is "
                          + self.drafts.base + ". Keep its unaffected nodes and parameter bindings.")
+            if self.intent and not self.intent.brief:
+                parts.append("\nIntent has not been frozen. Include intent together with the repaired graph or patch.")
             if self.drafts.passed:
                 parts.append("\nRetained draft passed spatial indices " + json.dumps(sorted(self.drafts.passed))
                              + ". Count is 0, checks start at 1. Preserve them on the next trial.")
@@ -969,6 +971,8 @@ class AgentLoop:
         if self.intent:
             if self.intent.restoration_failed:
                 return self._finish_action(success=False, summary="design_restore_failed", iterations=self._iteration)
+            if not self.intent.brief and self.intent.preflight_failures >= 3:
+                return self._finish_action(success=False, summary="preflight_limit", iterations=self._iteration)
             if self.intent.failures >= 3 and not self.intent.live:
                 return self._finish_action(success=False, summary="intent_limit", iterations=self._iteration)
             if self.intent.brief and self.intent.live and self._checks.repeats < 2:

@@ -247,6 +247,14 @@ class Model:
     shapes: dict
     rebuilt: list[str]
     local_summary: str = ""
+    protected: tuple = ()
+    clearance_readings: tuple = ()
+
+    def verify_clearances(self, shape):
+        if self.protected:
+            from agent.cut_review import verify_clearances
+            self.clearance_readings = ()
+            self.clearance_readings = tuple(verify_clearances(self.protected, shape))
 
     @property
     def shape(self):
@@ -263,6 +271,7 @@ class Model:
         obj.CadAgentPlan = self.record
         obj.setEditorMode(_PROPERTY, 1)
         doc.recompute()
+        self.verify_clearances(obj.Shape)
         return obj
 
 
@@ -302,7 +311,7 @@ def driver_guard(doc, live):
         return None
     plan = state["plan"]
     if not plan.get("params") and not any(
-            node.get("dimensions") or node["op"] == "attach" for node in compile_plan(plan)):
+            node.get("dimensions") or node.get("keep_clear") or node["op"] == "attach" for node in compile_plan(plan)):
         return None
     return state, _output(doc, state["target"].partition(".")[2])[1].copy()
 
@@ -431,7 +440,10 @@ def _build(plan, previous=None, dirty=None, *, submitted=False, preserve=None, r
         rebuilt.append(name)
     if submitted:
         _check_body_joins(nodes, cache, plan["output"])
-    return Model(record, cache, rebuilt)
+    from agent.cut_review import protected_regions
+    model = Model(record, cache, rebuilt, protected=protected_regions(nodes, cache))
+    model.verify_clearances(model.shape)
+    return model
 
 
 def _confirm_geometry(live, expected):

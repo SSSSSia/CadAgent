@@ -25,7 +25,7 @@ def repair_focus(plan, failures):
         spec = row["spec"]
         name = spec.get("node")
         if not name:
-            if out["op"] == "cut" and spec["kind"] in ("opening", "void", "sealed_void"):
+            if out["op"] == "cut" and spec["kind"] in ("opening", "void", "sealed_void", "open_void", "clear_path"):
                 name = out["right"]
             elif spec["kind"] == "bounds":
                 name = out["id"]

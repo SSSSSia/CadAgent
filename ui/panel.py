@@ -613,6 +613,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             "local_restate": "local_restate",
             "Max iterations reached.": "request_limit",
             "design_stalled": "design_stalled", "intent_limit": "intent_limit",
+            "preflight_limit": "preflight_limit",
             "design_unconfirmed_check": "design_unconfirmed_check",
             "design_local_unconfirmed": "design_local_unconfirmed",
             "design_unknown": "design_unresolved", "design_fail": "design_discrepancy",

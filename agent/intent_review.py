@@ -72,8 +72,10 @@ class IntentReview:
         self._proposal = None
         self.readings = []
         self.refills = []
+        self.clearances = []
         self.stage = "pending"
         self.failures = 0
+        self.preflight_failures = 0
         self.adjustments = []
         self.trial_used = False
         self.preview_used = False
@@ -141,6 +143,15 @@ class IntentReview:
                 if not self.brief:
                     _preflight_reference(proposed, rows)
             except FeatureError as exc:
+                if not self.brief and exc.diagnostic["code"] != "invalid_intent":
+                    # Locating an automatic point can compile the graph.
+                    # A graph fault here did not evaluate a hypothesis.
+                    self.preflight_failures += 1
+                    self.invalid_issue = ""
+                    self.invalid_witnesses = []
+                    self.reference_conflicts = []
+                    self.anchor_conflicts = []
+                    raise
                 if not self.brief:
                     self.invalid_issue = exc.diagnostic.get("intent_issue", "format")
                     self.invalid_witnesses = exc.diagnostic.get("witness_bounds", [])
@@ -170,6 +181,7 @@ class IntentReview:
         self.readings = measure_spatial(shape, self.brief)
         from agent.cut_review import refilled_regions
         self.refills = refilled_regions(model, shape, self.brief)
+        self.clearances = [dict(r) for r in getattr(model, "clearance_readings", ())]
         self.stage = "candidate"
         return [r for r in self.readings if r["status"] != "pass"]
 
@@ -180,6 +192,7 @@ class IntentReview:
             mode = ("uncertain" if failure["status"] == "unknown" else
                     "outside" if "location" in actual else "direction" if actual.get("conflicts") else
                     "unsealed" if actual.get("sealed") is False else
+                    "blocked" if actual.get("sealed") is True else
                     "wall" if actual.get("missing_walls") else
                     "obstruction" if "path_clearance" in actual else "coverage" if "clearance" in actual
                     else "other")
@@ -270,6 +283,7 @@ class IntentReview:
                 "stage": self.stage, "sources": list(self.brief.sources),
                 "assumptions": self.brief.data["assumptions"], "readings": self.readings,
                 "adjustments": self.adjustments.copy(), "refills": [dict(r) for r in self.refills],
+                "clearances": [dict(r) for r in self.clearances],
                 "witnesses": [dict(index=i, field=k, source=value) for i, k, value in self.brief.witnesses],
             }
         if self.restoration_failed:

@@ -48,6 +48,26 @@ def placement_links(plan):
             for n in plan["nodes"] if n["op"] == "attach"}
 
 
+def clearance_links(plan):
+    """Address guarded cuts separately from numeric drivers and non-material links."""
+    return {n["id"]: (n["left"], n["right"]) for n in plan["nodes"]
+            if n.get("op") == "cut" and n.get("keep_clear") is True}
+
+
+def preserve_clearances(plan, required):
+    if not required:
+        return
+    try:
+        actual = clearance_links(plan)
+    except (TypeError, KeyError, AttributeError):
+        actual = {}
+    for key, pair in required.items():
+        if actual.get(key) != pair:
+            raise FeatureError("lost_binding", "Keep the protected cut and both of its inputs. "
+                               "Repair the downstream intrusion instead of disabling keep_clear.",
+                               f"{key}.keep_clear", node=key, operation="cut")
+
+
 def compile_submission(plan, *, preserve=None):
     """Validate new graphs without changing v1 decoding or replay of saved files."""
     nodes = compile_plan(plan)
@@ -55,6 +75,7 @@ def compile_submission(plan, *, preserve=None):
     spare = set(plan.get("params", {})) - used
     if preserve is not None:
         compile_plan(preserve)
+        preserve_clearances(plan, clearance_links(preserve))
         placements = placement_links(plan)
         for key, spec in placement_links(preserve).items():
             if placements.get(key) != spec:

@@ -7,7 +7,8 @@ import math
 from ui.strings import t
 
 
-_KINDS = {"solids", "bounds", "filled", "void", "sealed_void", "opening", "connected", "separated", "sections"}
+_KINDS = {"solids", "bounds", "filled", "void", "sealed_void", "opening", "connected", "separated", "sections",
+          "open_void", "material_path", "clear_path"}
 
 
 def _number(value):
@@ -41,6 +42,8 @@ def _target(spec):
         parts.extend(["→", _point(spec["to"])])
     if "axis" in spec:
         parts.append(str(spec["axis"]))
+    if spec.get("backed"):
+        parts.append(t("intent_backed"))
     if "radius" in spec:
         parts.extend([t("intent_radius"), _number(spec["radius"]), "mm"])
     elif kind in ("filled", "void"):
@@ -51,7 +54,7 @@ def _target(spec):
 
 
 def _actual(data):
-    if "reason" in data:
+    if "reason" in data and data["reason"] != "disjoint_walls":
         return t("intent_unknown")
     if data.get("location") == "outside_bounds":
         return t("intent_outside")
@@ -79,8 +82,15 @@ def _actual(data):
         parts.append(t("intent_sealed_void" if data["sealed"] else "intent_unsealed"))
         if exits := _items(data, "clear_exits"):
             parts.append(t("intent_exits") + " " + ", ".join(exits))
+    if "length" in data:
+        parts.append(t("intent_segment") + " " + _number(data["length"]) + " mm")
+    if "back_material" in data:
+        parts.append(t("intent_rear") + " " + str(data["back_axis"]) + " " + _number(data["back_material"]) + " mm")
+    if data.get("reason") == "disjoint_walls":
+        parts.append(t("intent_disjoint_walls"))
     if "path_clearance" in data:
-        parts.append(t("intent_path") + " " + _number(data["path_clearance"]) + " mm")
+        label = "intent_path_material" if data.get("material") and "length" in data else "intent_path"
+        parts.append(t(label) + " " + _number(data["path_clearance"]) + " mm")
     elif "material" in data and not parts:
         parts.append(t("intent_solid" if data["material"] else "intent_air"))
     if data.get("missing_walls"):
@@ -152,6 +162,7 @@ def render_intent(data, colors, *, past=False):
         issue = data.get("issue")
         key = ("intent_conflicting" if issue in ("overlap", "gap", "duplicate", "count") else
                "intent_relation_missing" if issue == "missing_relation" else
+               "intent_predicted_open" if issue == "predicted_open" else
                "intent_unlocated" if issue == "witness" else "intent_format")
         return "<p><b>" + t(key) + "</b><br>" + t("intent_pending") + "</p>"
     sources = [escape(s) for s in _items(data, "sources") if isinstance(s, str)]
@@ -163,6 +174,13 @@ def render_intent(data, colors, *, past=False):
             html.append("<br>• " + escape(note))
     html.append(f'<br><span style="color:{muted}">{t("intent_scope")}</span></p>')
     html.append("<p><b>" + t(title.get(str(stage), "intent_pending")) + "</b></p>")
+    for row in _items(data, "clearances")[:32]:
+        try:
+            text = t("intent_protected_cut", source=row["source"], index=row["instance"],
+                     removed=_number(row["removed_mm3"]), volume=_number(row["refilled_mm3"]))
+            html.append("<p>" + escape(text) + "</p>")
+        except (TypeError, ValueError, KeyError, OverflowError):
+            continue
     for row in _items(data, "refills")[:3]:
         try:
             text = t("intent_refill", source=row["source"], volume=_number(row["refilled_mm3"]))
@@ -195,6 +213,8 @@ def render_intent(data, colors, *, past=False):
                                     for k in ("at", "to") if k in row["spec"])
                 expected += f'<br><span style="color:{muted}">{t("intent_sample")} · {labels}</span>'
             actual = escape(_actual(row["measured"]))
+            if "back_material" in row["measured"]:
+                actual = actual.replace(" · ", "<br>")
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             expected, actual = "—", t("intent_unknown")
         status = row.get("status")

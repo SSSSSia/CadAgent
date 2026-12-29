@@ -67,6 +67,7 @@ _ISSUES = {
     "rollback_failed": "rollback",
     "invalid_profile": "profile",
     "empty_cut": "empty_cut",
+    "clearance_refilled": "refilled", "unverified_clearance": "uncertain_clearance",
     "disconnected_join": "disconnected_join",
 }
 
@@ -114,6 +115,10 @@ _REMEDIES = {
                 ("Invalid profile", "Check point order, self-intersections, duplicate points and the profile plane.")),
     "disconnected_join": (("合并后仍有分离实体", "后续操作掩盖了间隙。检查切削方向和基准位置，有连接件时先合并连接件。"),
                           ("Disconnected join", "Check cuts and anchors. Join a connecting feature first.")),
+    "refilled": (("切除空间被回填", "检查后续合并或阵列的位置，避开需要保留的空区。"),
+                 ("Cut volume refilled", "Move later joins or instances outside the protected region.")),
+    "uncertain_clearance": (("切除空间无法核实", "检查切除结果到输出的路径及布尔运算。"),
+                             ("Clearance unconfirmed", "Check the material path and Boolean operations.")),
     "empty_cut": (("切除未去除材料", "检查工具体和目标体是否相交，核对起点、切削方向和深度。"),
                   ("Cut removed no material", "Check stock and cutter overlap, start, direction and depth.")),
     "permission": (("操作超出当前要求", "核对最新指令，只执行明确要求的操作。"),

@@ -1857,6 +1857,8 @@ def main():
         run_feature_links(_report, workdir)
         from verify_placements import run_placements
         run_placements(_report, workdir)
+        from verify_functional import run_functional
+        run_functional(_report, workdir)
     finally:
         _close_all_documents()
         logging.shutdown()  # release the temporary log file before Windows deletes it

@@ -156,7 +156,8 @@ _PLAN = {
                         "the duplicate endpoint."
                     )},
                 }, ["input", "count", "origin"]),
-                _node(["cut", "union", "intersect"], {"left": _ID, "right": _ID}, ["left", "right"]),
+                _node(["cut"], {"left": _ID, "right": _ID, "keep_clear": {"type": "boolean"}}, ["left", "right"]),
+                _node(["union", "intersect"], {"left": _ID, "right": _ID}, ["left", "right"]),
             ]},
         },
         "output": _ID,

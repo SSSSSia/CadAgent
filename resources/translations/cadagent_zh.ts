@@ -1215,6 +1215,11 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_sample -->
 </message>
 <message>
+<source>{source} #{index} · Removed {removed} mm³ · Refilled {volume} mm³</source>
+<translation>{source} #{index} · 切除 {removed} mm³ · 回填 {volume} mm³</translation>
+<!-- key:intent_protected_cut -->
+</message>
+<message>
 <source>Later material occupies {volume} mm³ of the region removed by {source}. Review this overlap.</source>
 <translation>后续特征在 {source} 的原切除区内回填了 {volume} mm³，请核对设计意图。</translation>
 <!-- key:intent_refill -->
@@ -1290,6 +1295,51 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_sealed_void -->
 </message>
 <message>
+<source>Air connected to the exterior</source>
+<translation>空区与外界连通</translation>
+<!-- key:intent_open_void -->
+</message>
+<message>
+<source>Continuous material</source>
+<translation>连续材料</translation>
+<!-- key:intent_material_path -->
+</message>
+<message>
+<source>Straight clearance</source>
+<translation>直线净空</translation>
+<!-- key:intent_clear_path -->
+</message>
+<message>
+<source>Minimum distance to surface</source>
+<translation>最小表面距离</translation>
+<!-- key:intent_path_material -->
+</message>
+<message>
+<source>Segment length</source>
+<translation>线段长</translation>
+<!-- key:intent_segment -->
+</message>
+<message>
+<source>with rear material</source>
+<translation>反向留料</translation>
+<!-- key:intent_backed -->
+</message>
+<message>
+<source>The plan appears open. Check the seal assumption before building.</source>
+<translation>方案预判存在出口，请在建模前核对密闭假设</translation>
+<!-- key:intent_predicted_open -->
+</message>
+<message>
+<source>The back and sides cannot be attributed to one solid</source>
+<translation>无法确认底和侧壁属于同一实体</translation>
+<!-- key:intent_disjoint_walls -->
+</message>
+<message>
+<source>Rear material length</source>
+<translation>反向截线材料总长</translation>
+<!-- key:intent_rear -->
+</message>
+<message>
 <source>Same solid</source>
 <translation>同一实体</translation>
 <!-- key:intent_connected -->
@@ -1315,8 +1365,8 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_clearance -->
 </message>
 <message>
-<source>No side wall</source>
-<translation>缺少侧壁</translation>
+<source>Missing wall</source>
+<translation>缺少壁面</translation>
 <!-- key:intent_walls -->
 </message>
 <message>
@@ -1358,6 +1408,11 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <source>Checked against AI assumptions. Open the report for limits.</source>
 <translation>已按 AI 假设核对，范围见报告。</translation>
 <!-- key:intent_hypothesis -->
+</message>
+<message>
+<source>The plan failed preflight three times. Stopped before modeling.</source>
+<translation>特征方案累计三次未通过建模前检查，已停止，未发布模型。</translation>
+<!-- key:preflight_limit -->
 </message>
 <message>
 <source>Design unconfirmed. Stopped without publishing.</source>

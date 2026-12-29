@@ -13,6 +13,7 @@ import re
 from core.coordinates import AXES, to_local
 from core.feature_plan import FeatureError, PATTERN_OPS, compile_plan
 from core.plan_preflight import Envelope, placement_offset, preflight
+from core.spatial_relations import MATERIAL
 
 
 class Unavailable(ValueError):
@@ -142,6 +143,31 @@ class Regions:
         b = self._margin(node["right"], point)
         return max(a, b) if op == "union" else min(a, -b if op == "cut" else b)
 
+    def predicted_exit(self, at):
+        """One demonstrable axial escape in the declaration, never a B-rep result.
+
+        Primitive clearance fields are 1-Lipschitz. Rigid transforms, sign
+        changes and min/max compositions preserve that bound. Inside air a
+        shorter step cannot cross material. Exhaustion means no prediction.
+        """
+        box = self.bounds[self.output]
+        if box is None or not all(lo < x < hi for lo, x, hi in zip(box.lo, at, box.hi)):
+            return
+        for i, key in enumerate("XYZ"):
+            for sign, end in ((1, box.hi[i]), (-1, box.lo[i])):
+                point = list(at)
+                for _ in range(64):
+                    try:
+                        distance = -self._margin(self.output, point)
+                    except (Unavailable, ArithmeticError):
+                        return
+                    if not math.isfinite(distance) or distance <= 1e-5:
+                        break
+                    step = 0.95 * distance
+                    if step > sign * (end - point[i]) + 1e-5:
+                        return ("+" if sign > 0 else "-") + key
+                    point[i] += sign * step
+
     def anchor_conflicts(self, requirements):
         """Find explicit air points occupied by the proposed material.
 
@@ -161,9 +187,11 @@ class Regions:
 
     def _automatic(self, kind, field):
         """Do not pick a convenient cavity or test two points on the same branch."""
+        if kind == "clear_path":
+            raise Unavailable("Select the two ends of a path, e.g. @id.min.X and @id.max.X.")
         if kind == "filled":
             return self.output
-        if kind in ("connected", "separated"):
+        if kind in ("connected", "separated", "material_path"):
             node = self.nodes[self.output]
             while node["op"] in ("translate", "cut"):
                 node = self.nodes[node.get("input") or node["left"]]
@@ -216,7 +244,7 @@ class Regions:
         elif index is not None:
             raise Unavailable("Only patterns have indexed members.")
         shift = (0, 0, 0)
-        positive = kind in ("filled", "connected", "separated")
+        positive = kind in MATERIAL
         removed = False
         tests = [(name, shift, 1, index)]
         breaks = [box]
@@ -240,7 +268,7 @@ class Regions:
                 tests.append((parent["left"], shift, 1, None))
             elif not removed:
                 sibling = parent["left"] if name == parent["right"] else parent["right"]
-                if op != "union" or kind in ("connected", "separated"):
+                if op != "union" or kind in ("connected", "separated", "material_path"):
                     other = self.bounds[sibling]
                     if not other:
                         raise Unavailable("A neighboring feature has no analytic placement.")
@@ -333,7 +361,7 @@ class Regions:
         name, index, side = self._selection(token, kind, field)
         source = "@" + name if token == "auto" else token
         radius = spec.get("radius", 0)
-        category = "pair" if kind in ("connected", "separated") else "solid" if kind == "filled" else "air"
+        category = "solid" if kind == "filled" else "pair" if kind in MATERIAL else "air"
         key = (name, index, side, category, radius)
         if key not in self.cache:
             box, shift, tests, breaks = self._region(name, index, kind)

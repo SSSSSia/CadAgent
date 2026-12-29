@@ -30,7 +30,7 @@ _FIELDS = {
     "polar_pattern": {"input", "count", "origin", "axis", "angle"},
     "translate": {"input", "offset"},
     "attach": {"input", "reference", "anchor", "source", "align", "gap", "offset"},
-    "cut": {"left", "right"},
+    "cut": {"left", "right", "keep_clear"},
     "union": {"left", "right"},
     "intersect": {"left", "right"},
 }
@@ -340,6 +340,11 @@ def _resolve_node(node, params, dimensions):
     else:
         for field in ("left", "right"):
             resolved[field] = _name(node.get(field), f"{name}.{field}")
+        if op == "cut" and "keep_clear" in node:
+            if type(node["keep_clear"]) is not bool:
+                raise FeatureError("invalid_value", "keep_clear must be a boolean.", f"{name}.keep_clear")
+            if node["keep_clear"]:
+                resolved["keep_clear"] = True
     for v in resolved.get("origin", ()):
         _finite(v, f"{name}.origin")
     return resolved, used

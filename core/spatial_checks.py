@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import math
 
+from core.spatial_relations import MATERIAL, PATHS, reverse_axis
+
 EPS = 1e-6
 
 
@@ -103,7 +105,7 @@ class _Spatial:
         end[i] = self.high[i] + self.margin if axis[0] == "+" else self.low[i] - self.margin
         return Part.makeLine(Vector(*at), Vector(*end))
 
-    def _material_length(self, at, axis):
+    def _material_length(self, at, axis, owners=None):
         # Measure the sum of material intervals. Mere contact (even a line
         # coincident with a face) cannot establish a positive material span.
         ray = self._ray(at, axis)
@@ -112,9 +114,13 @@ class _Spatial:
             raise ValueError("unreliable line intersection")
         length = 0.0
         for edge in common.Edges:
-            if (edge.Length > self.tol
-                    and self._owner(edge.valueAt((edge.FirstParameter + edge.LastParameter) / 2)) is not None):
+            if edge.Length <= self.tol:
+                continue
+            owner = self._owner(edge.valueAt((edge.FirstParameter + edge.LastParameter) / 2))
+            if owner is not None:
                 length += edge.Length
+                if owners is not None:
+                    owners.add(owner)
         if not math.isfinite(length) or length > ray.Length + self.tol:
             raise ValueError("unreliable material length")
         return length
@@ -136,6 +142,26 @@ class _Spatial:
                 conflicts.append(axis)
         return _row(spec, not conflicts, material_lengths=lengths, conflicts=conflicts)
 
+    def _path(self, spec, radius):
+        """A capsule must fit across the entire segment, including the end balls."""
+        import Part
+        from FreeCAD import Vector
+
+        filled = spec["kind"] in MATERIAL
+        start, end = spec["at"], spec["to"]
+        ok, owner, first = self._ball(start, radius, filled)
+        other_ok, other, second = self._ball(end, radius, filled)
+        if not ok or not other_ok:
+            return _row(spec, False, at=first, to=second)
+        if math.dist(start, end) <= 10 * self.tol:
+            return _row(spec, None, reason="below_tolerance")
+        ray = Part.makeLine(Vector(*start), Vector(*end))
+        clearance = _distance(self.surface, ray)
+        # On a connected segment the material classification cannot change
+        # without crossing a surface, at which the distance is zero.
+        return _row(spec, owner == other and clearance + self.tol >= radius,
+                    material=filled, path_clearance=clearance, length=ray.Length)
+
     def measure(self, spec):
         kind = spec["kind"]
         if kind == "solids":
@@ -150,7 +176,9 @@ class _Spatial:
         # An unscaled point must be strictly in the intended region. Never
         # infer a dimension from it or replace an explicitly supplied radius.
         at, r = spec["at"], spec.get("radius", 10 * self.tol)
-        ok, owner, first = self._ball(at, r, kind in ("filled", "connected", "separated"))
+        if kind in PATHS:
+            return self._path(spec, r)
+        ok, owner, first = self._ball(at, r, kind in MATERIAL)
         if kind in ("filled", "void"):
             return _row(spec, ok, **first)
         if kind in ("connected", "separated"):
@@ -166,7 +194,7 @@ class _Spatial:
         # the ray so a single correction can be proved against both failures.
         if not ok and not (kind == "opening" and first.get("material") is False):
             return _row(spec, False, **first)
-        if kind == "sealed_void":
+        if kind in ("sealed_void", "open_void"):
             sealed = self._sealed(at)
             if not sealed:
                 # Isolation is decided by complement topology. A straight exit
@@ -180,13 +208,28 @@ class _Spatial:
                         continue
                 if exits:
                     first["clear_exits"] = exits
-            return _row(spec, sealed, sealed=sealed, **first)
+            return _row(spec, sealed == (kind == "sealed_void"), sealed=sealed, **first)
         if kind == "opening":
             axis = spec["axis"]
             ray = self._ray(at, axis)
             clearance = _distance(self.surface, ray)
-            missing = [sign + key for key in "XYZ" if key != axis[1] for sign in "+-"
-                       if self._material_length(at, sign + key) <= self.tol]
+            missing = []
+            walls = [sign + key for key in "XYZ" if key != axis[1] for sign in "+-"]
+            if spec.get("backed"):
+                walls.append(reverse_axis(axis))
+            shared = set(range(len(self.solids)))
+            for direction in walls:
+                owners = set()
+                length = self._material_length(at, direction, owners)
+                shared.intersection_update(owners)
+                if length <= self.tol:
+                    missing.append(direction)
+                if direction[1] == axis[1]:
+                    first.update(back_axis=direction, back_material=length)
+            if spec.get("backed") and not shared and not missing:
+                # A separate body behind a through opening is not evidence
+                # of a floor. Do not infer which body owns the opening.
+                return _row(spec, None, path_clearance=clearance, reason="disjoint_walls", **first)
             return _row(spec, ok and not missing and clearance + self.tol >= r, path_clearance=clearance,
                         missing_walls=missing, **first)
         raise ValueError("unsupported spatial check")

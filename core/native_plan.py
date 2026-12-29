@@ -127,6 +127,8 @@ def native_steps(plan):
     nodes = compile_plan(plan)
     preflight(nodes)
     for node in nodes:
+        if node.get("keep_clear"):
+            unsupported(node, "Native conversion cannot preserve the cut clearance check. Keep the feature plan.")
         if node.get("dimensions"):
             unsupported(node, "Native conversion cannot preserve feature dimension links. "
                         "Keep the editable feature plan.")

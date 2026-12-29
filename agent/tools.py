@@ -682,7 +682,11 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
     keep_drivers = bool(review and review.live and review.operation != "remove")
     driver_guard = None
     if drafts is not None and (not structured or request_form != "repair"):
-        if not (structured and intent and "plan" in args and drafts.protects(target_doc)):
+        try:
+            drafts.guard(args.get("plan") if structured else None, target_doc)
+        except feature_model.FeatureError as exc:
+            return feature_model.Rejection(exc, drafts=drafts)
+        if not (structured and "plan" in args and drafts.protects(target_doc)):
             drafts.clear()
     if structured:
         evaluation = None
@@ -821,7 +825,7 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         if model:
             doc = target_doc if target_doc else FreeCAD.newDocument("CadAgentModel")
             checks.output = model.publish(doc).Name
-            if model.local_summary:
+            if model.local_summary or model.protected:
                 from agent.verification import _output
                 # The checked private candidate and the published B-rep must agree.
                 feature_model._confirm_geometry(_output(doc, checks.output)[1], model.shape)

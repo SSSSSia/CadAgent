@@ -267,6 +267,16 @@ def verify_spatial_ui(panel, send, preview):
 
         switch_test_session()
         App.closeDocument(doc.Name)
+        doc = App.newDocument("SeparateBudgets")
+        _verify_recovery_ui(panel, send, doc)
+
+        switch_test_session()
+        App.closeDocument(doc.Name)
+        doc = App.newDocument("FunctionalClearance")
+        _verify_clearance_ui(panel, send, preview, doc)
+
+        switch_test_session()
+        App.closeDocument(doc.Name)
         doc = App.newDocument("LinkedGeometry")
         _verify_linked_ui(panel, send, preview, doc)
     finally:
@@ -378,6 +388,109 @@ def _verify_placement_ui(panel, send, preview, doc):
     print("PASS paired placement rejected before publication and recovered over SSE with one commit", flush=True)
 
 
+def _verify_recovery_ui(panel, send, doc):
+    """Replay error categories from a text run. Responses are scripted."""
+    from core.snapshot import snapshot_count
+    from verify_functional import guarded_plan, guard_intent, check_guarded
+
+    initial = snapshot_count()
+
+    def verify(payload, error):
+        message = payload["messages"][-1]["content"]
+        base = re.search(r"Draft ([a-f0-9]+) rejected", message)
+        assert base and error in message, message
+        assert not doc.Objects and snapshot_count() == initial
+        return base[1]
+
+    def missed(payload, x=40):
+        plan = guarded_plan()
+        plan["nodes"][1]["origin"][0] = x
+        return "apply_features", dict(plan=plan, intent=guard_intent())
+
+    def invalid_patch(payload):
+        base = verify(payload, "empty_cut")
+        return "apply_features", dict(repair=dict(base=base, edits=[dict(
+            node="missing", path="origin[0]", value=7)]), intent=guard_intent())
+
+    def missed_again(payload):
+        verify(payload, "invalid_repair")
+        return missed(payload, 45)
+
+    def missing_point(payload):
+        verify(payload, "empty_cut")
+        probes = guard_intent()
+        probes["checks"][0]["at"] = "@missing"
+        return "apply_features", dict(plan=guarded_plan(), intent=probes)
+
+    def restore(payload):
+        base = verify(payload, "invalid_intent")
+        return "apply_features", dict(repair=dict(base=base), intent=guard_intent())
+
+    send("创建沿 +Z 开口的实体，底部保留材料。", [missed, invalid_patch, missed_again, missing_point, restore],
+         planned=True)
+    obj, = doc.Objects
+    check_guarded(obj.Shape)
+    review = panel._loop.intent
+    assert review.fresh() and review.failures == 1 and review.preflight_failures == 2
+    assert panel._loop.budget.calls == 5 and len(panel._session.code_history) == 1
+    assert snapshot_count() == initial + 1
+    print("PASS separate graph and witness budgets recovered on request five with one undo frame", flush=True)
+
+
+def _verify_clearance_ui(panel, send, preview, doc):
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QUrl
+    from agent.feature_model import editor_state
+    from core.snapshot import snapshot_count
+    from ui.process_dialog import ProcessDialog
+    from ui.strings import t
+    from verify_functional import guarded_plan, guard_intent, check_guarded
+    from verify_panel_ui import capture
+
+    start = snapshot_count()
+
+    def refill(payload):
+        params = next(f["function"]["parameters"] for f in payload["tools"]
+                      if f["function"]["name"] == "apply_features")
+        variants = params["properties"]["plan"]["properties"]["nodes"]["items"]["anyOf"]
+        cut, = (v["properties"] for v in variants if "cut" in v["properties"]["op"]["enum"])
+        assert cut["keep_clear"]["type"] == "boolean"
+        return "apply_features", dict(plan=guarded_plan(17), intent=guard_intent())
+
+    def correct(payload):
+        message = payload["messages"][-1]["content"]
+        base = re.search(r"Draft ([a-f0-9]+) rejected", message)
+        assert base and "clearance_refilled" in message and "112 mm3" in message, message
+        assert not doc.Objects and snapshot_count() == start
+        return "apply_features", dict(repair=dict(base=base[1], params=dict(x=21)))
+
+    send("新建沿 +Z 开口的实体，保留底部，侧面凸起不能回填切除空间。", [refill, correct], planned=True)
+    obj, = doc.Objects
+    check_guarded(obj.Shape)
+    assert panel._loop.intent.fresh() and panel._loop.budget.calls == 2
+    assert len(panel._session.code_history) == 1 and snapshot_count() == start + 1
+    panel.chat_display.anchorClicked.emit(QUrl("checks:" + str(len(panel._reports)-1)))
+    QApplication.processEvents()
+    page = panel.check_display
+    text = page.toPlainText()
+    assert all(s in text for s in ("2016 mm³", "回填 0 mm³", "4 mm", t("intent_clear_path"),
+                                  t("intent_backed"), t("intent_rear"))), text
+    assert not page.horizontalScrollBar().maximum() and t("design_covered") not in text
+    page.verticalScrollBar().setValue(0)
+    capture(panel, preview, "clearance")
+    panel.pages.setCurrentIndex(0)
+    process = ProcessDialog(panel, editor_state(doc), panel._journal)
+    try:
+        process.show()
+        QApplication.processEvents()
+        process.select("pocket")
+        assert "保留切除空间" in process.detail.toPlainText()
+    finally:
+        process.close()
+        process.deleteLater()
+    print("PASS retained cut recovered from 112 mm3 refill with live rear and segment measurements", flush=True)
+
+
 def _verify_linked_ui(panel, send, preview, doc):
     from PySide6.QtWidgets import QApplication
     from PySide6.QtCore import QTimer, QUrl
@@ -395,7 +508,9 @@ def _verify_linked_ui(panel, send, preview, doc):
         assert params["required"] == ["intent", "plan"]
         assert "@id.center.X" in payload["messages"][0]["content"]
         variants = params["properties"]["intent"]["properties"]["checks"]["items"]["anyOf"]
-        assert all("at" not in v["required"] and "radius" not in v["properties"] for v in variants)
+        assert all("radius" not in v["properties"] for v in variants)
+        assert all(("at" in v["required"]) == ("clear_path" in v["properties"]["kind"]["enum"])
+                   for v in variants)
         return "apply_features", dict(plan=_linked_body(), intent=dict(solids=1,
             assumptions=["外形宽 20 mm，高 40 mm，底部保留 0.4 mm。"], checks=[
                 dict(kind="opening", axis="+Z"),

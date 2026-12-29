@@ -88,6 +88,7 @@ attach may replace anchor with a source selector on input. Both ends accept kind
 at=[min|center|max per XYZ]. Optional align=mate opposes two planes with nonnegative gap \
 and in-plane offset. align=coaxial matches cylinder/circle/line axes with signed directions \
 and axial offset. Both rotate the input. Omit align for translation.
+Use keep_clear=true on a cut only when its removed volume must stay empty after later joins.
 """
 
 _P_GRAPH = _P_LINKS + """\

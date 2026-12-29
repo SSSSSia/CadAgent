@@ -258,6 +258,8 @@ class ProcessDialog(W.QDialog):
                  "gap": _tr("间距", "Gap"), "offset": _tr("世界偏移", "World offset")}
 
         def display(k, v):
+            if k == "keep_clear":
+                return _tr("保留切除空间", "Protect removed volume")
             if k == "align":
                 return _tr("平面配合", "Plane mate") if v == "mate" else _tr("共轴", "Coaxial")
             key = names.get(k, k) if f.operation == "attach" else k

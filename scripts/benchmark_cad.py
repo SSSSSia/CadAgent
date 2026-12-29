@@ -39,6 +39,7 @@ _DIAGNOSTIC_CODES = {
     "ambiguous_reference", "invalid_regions", "outside_regions", "comparison_failed",
     "protected_target_mismatch", "protected_change", "unresolved_requirement",
     "unresolved_dimension", "dimension_mismatch", "placement_mismatch",
+    "clearance_refilled", "unverified_clearance",
     "measurement_unavailable", "preservation_unknown", "rollback_failed", "unused_parameter", "lost_binding",
 }
 _OPERATIONS = {"box", "cylinder", "extrude", "revolve", "translate", "cut", "union", "intersect",
@@ -117,7 +118,7 @@ def _graph_observation(raw, result):
     issue = diagnostic.get("intent_issue") if type(diagnostic) is dict else None
     if type(issue) is str and issue in {
             "format", "number", "vector", "kind", "fields", "node", "axis", "bounds", "overlap", "outside",
-            "count", "gap", "duplicate", "missing_relation", "reference_conflict", "witness"}:
+            "count", "gap", "duplicate", "missing_relation", "reference_conflict", "witness", "predicted_open"}:
         entry["intent_issue"] = issue
     if getattr(result, "repair_base", ""):
         entry["repair_available"] = True
@@ -402,7 +403,7 @@ def _stop_reason(action):
             return "assumptions_pending"
         return "measured" if action.verified_count else "assistant"
     if action.summary in ("design_unknown", "design_fail", "design_stalled", "design_restored",
-                          "design_restore_failed", "design_conflict", "context_limit", "intent_limit"):
+                          "design_restore_failed", "design_conflict", "context_limit", "intent_limit", "preflight_limit"):
         return action.summary
     return "incomplete"
 
@@ -631,6 +632,7 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
         intent = loop.intent
         row["spatial"] = {
             "stage": intent.stage, "frozen": bool(intent.brief), "rejected": intent.failures,
+            "preflight_rejected": intent.preflight_failures,
             "assumptions": len(intent.brief.data["assumptions"]) if intent.brief else 0,
             "automatic_points": len(intent.brief.witnesses) if intent.brief else 0,
             "corrections": len(intent.adjustments),
@@ -748,7 +750,8 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
         "core/requirement_coverage.py", "core/context_history.py",
         "agent/design_review.py", "agent/design_state.py", "agent/verification.py",
         "agent/intent_review.py", "agent/spatial_repair.py", "agent/cut_review.py", "core/design_intent.py",
-        "core/spatial_checks.py", "core/spatial_repair.py", "core/witness_regions.py", "core/feature_dimensions.py",
+        "core/spatial_checks.py", "core/spatial_relations.py", "core/spatial_repair.py", "core/witness_regions.py",
+        "core/feature_dimensions.py",
         "core/coordinates.py", "core/feature_plan.py", "core/design_requirements.py",
         "core/planar_profile.py", "core/bore_edit.py", "core/face_span.py",
         "core/region_dimensions.py", "core/profile_dimensions.py", "core/pattern_dimensions.py",

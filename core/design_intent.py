@@ -14,6 +14,7 @@ import re
 from core.explicit_dimensions import extract_explicit, global_length_scale
 from core.feature_plan import FeatureError
 from core.region_dimensions import _POINT, _values
+from core.spatial_relations import MATERIAL, PATHS, backing_requirement, path_conflicts, reverse_axis
 
 MAX_CHECKS = 12
 MAX_ASSUMPTIONS = 8
@@ -24,7 +25,10 @@ _FIELDS = {
     "bounds": {"min", "max"},
     "filled": {"at", "radius"},
     "void": {"at", "radius"},
-    "opening": {"at", "radius", "axis"},
+    "opening": {"at", "radius", "axis", "backed"},
+    "open_void": {"at", "radius"},
+    "clear_path": {"at", "to", "radius"},
+    "material_path": {"at", "to", "radius"},
     "sealed_void": {"at", "radius"},
     "sections": {"at", "material", "clear"},
     "connected": {"at", "to", "radius"},
@@ -52,6 +56,9 @@ _REDIRECT = re.compile(
     rf"(?P<axis>{_DIRECTION})(?:\s*(?:方向|轴))?\s*", re.I)
 _RELATIONS = {
     "sealed_void": re.compile(r"(?:封闭|密闭|密封)(?:的)?(?:内腔|空腔)|\b(?:closed|sealed|enclosed) (?:void|cavity)\b", re.I),
+    "open_void": re.compile(r"(?:空腔|内腔|空区)(?:需|应|须|必须)?(?:与|和)外界(?:连通|相通)|"
+                            r"(?:与|和)外界(?:连通|相通)的(?:空腔|内腔|空区)|"
+                            r"\b(?:void|cavity) (?:open|connected) to (?:the )?(?:outside|exterior)\b", re.I),
     "connected": re.compile(r"连成一体|连为一体|相互连接|\bconnected (?:parts?|regions?)\b", re.I),
     "separated": re.compile(r"分离的?实体|相互分离|\bseparate[d]? solids\b", re.I),
 }
@@ -112,6 +119,10 @@ def _relations(text):
             match = pattern.search(clause)
             if match:
                 relations.append((match.group(), {"kind": kind}, None))
+    if len(openings) == 1:
+        _, spec, _ = relations[openings[0]]
+        if "axis" in spec and backing_requirement(text, spec["axis"]):
+            spec["backed"] = True
     yield from relations
 
 
@@ -166,9 +177,10 @@ def _probe(raw, index, locate, *, automatic=False):
         # null or an invalid array) must pass validation without substitution.
         raw = {**dict.fromkeys({"at", "to"} & fields, "auto"), **raw}
     given = raw.keys() - {"kind", "node"}
-    if given - fields or fields - {"radius"} - given:
-        required = ", ".join(sorted(fields - {"radius"}))
-        optional = "node and radius" if "radius" in fields else "node"
+    options = {"radius", "backed"}
+    if given - fields or fields - options - given:
+        required = ", ".join(sorted(fields - options))
+        optional = ", ".join(["node", *sorted(fields & options)])
         _invalid(f"{kind} takes {required} and optional {optional}.", path, "fields")
     result = {"kind": kind}
     if "node" in raw:
@@ -183,6 +195,10 @@ def _probe(raw, index, locate, *, automatic=False):
                     or any(axis not in AXES for axis in axes) or len(set(axes)) != len(axes)):
                 _invalid("Use distinct signed axes, for example [\"+X\",\"-Z\"].", path, "axis")
             result[key] = sorted(axes)
+        elif key == "backed":
+            if type(raw[key]) is not bool:
+                _invalid("backed must be a boolean.", path, "fields")
+            result[key] = raw[key]
         elif key == "axis":
             if raw[key] not in AXES:
                 _invalid("Specify a signed world axis such as +Z.", path, "axis")
@@ -203,7 +219,10 @@ def _probe(raw, index, locate, *, automatic=False):
     for field in ("at", "to"):
         if isinstance(result.get(field), str):
             result[field] = locate(result, field, index)
-    if "to" in fields and math.dist(result["at"], result["to"]) <= 2 * result.get("radius", 0):
+    if kind in PATHS:
+        if math.dist(result["at"], result["to"]) < MIN_RADIUS:
+            _invalid("Use distinct endpoints at least 0.001 mm apart.", path, "overlap")
+    elif "to" in fields and math.dist(result["at"], result["to"]) <= 2 * result.get("radius", 0):
         _invalid("Use two distinct, non-overlapping witness balls.", path, "overlap")
     return result
 
@@ -232,6 +251,10 @@ def _validate_layout(checks, solids):
                 f"intent.checks[{issues[0]['index']}]")
             error.diagnostic.update(intent_issue="outside", witness_bounds=issues)
             raise error
+    if conflict := path_conflicts(checks):
+        i, j = conflict
+        _invalid(f"Path {i} crosses an opposing material requirement in check {j}.",
+                 f"intent.checks[{i}]", "overlap")
     balls = []
     rays = {}
     for i, probe in enumerate(checks):
@@ -244,6 +267,8 @@ def _validate_layout(checks, solids):
             elif kind == "opening":
                 axis = probe["axis"]
                 directions = {d: d != axis for d in AXES if d == axis or d[1] != axis[1]}
+                if probe.get("backed"):
+                    directions[reverse_axis(axis)] = True
             else:
                 directions = {d: True for d in probe["material"]}
                 directions.update({d: False for d in probe["clear"]})
@@ -252,13 +277,14 @@ def _validate_layout(checks, solids):
                 if rays.setdefault(key, crosses) != crosses:
                     _invalid("Conflicting clear and material directions from the same location.",
                              f"intent.checks[{i}]", "overlap")
-        filled = kind in {"filled", "connected", "separated"}
+        filled = kind in MATERIAL
         for field in ("at", "to"):
             if field not in probe:
                 continue
             point = probe[field]
             for j, previous, other in balls:
-                if other == filled and not {kind, previous["kind"]} == {"opening", "sealed_void"}:
+                pair = {kind, previous["kind"]}
+                if other == filled and not ("sealed_void" in pair and pair.intersection(("opening", "open_void"))):
                     continue
                 start, end = previous["at"], point
                 if previous["kind"] == "opening" or kind == "opening":
@@ -346,6 +372,12 @@ class DesignBrief:
             return _vector(point, path)
 
         checks = [_probe(raw, i, locate, automatic=plan is not None) for i, raw in enumerate(probes)]
+        for _, required in relations:
+            if required.get("backed"):
+                match = {k: v for k, v in required.items() if k != "backed"}
+                for probe in checks:
+                    if _matches(probe, match):
+                        probe.setdefault("backed", True)
         unique = {json.dumps({k: v for k, v in c.items() if k != "node"}, sort_keys=True) for c in checks}
         if len(unique) != len(checks):
             _invalid("Duplicate spatial check.", "intent.checks", "duplicate")
@@ -357,12 +389,26 @@ class DesignBrief:
         if _RELATION.search(request) and all(p["kind"] == "bounds" for p in checks):
             _invalid("Include a spatial witness for the requested relationship, beyond bounds.",
                      "intent.checks", "missing_relation")
+        # Prevent an invented seal from becoming a repair target on an
+        # obviously open declaration. Never weaken a stated or frozen check.
+        if regions and not re.search(r"封闭|密封|密闭|封住|隔绝|隔离|封口|封死|闭合|"
+                                     r"\b(?:sealed|closed|isolated|enclosed|airtight|watertight)\b", request, re.I):
+            for i, field, _ in witnesses:
+                probe = checks[i]
+                if field == "at" and probe["kind"] == "sealed_void":
+                    if axis := regions.predicted_exit(probe["at"]):
+                        _invalid(f"Plan predicts an open route along {axis} at check {i}. No geometry measured. "
+                                 "Recheck the unrequested seal before freezing. Use open_void for exterior "
+                                 "access or void for local air. Do not add a cap just to satisfy an assumption.",
+                                 f"intent.checks[{i}]", "predicted_open")
         sources = tuple(dict.fromkeys(row["source"] for row in rows
                                       if row.get("kind") != "unknown" and row.get("source")
                                       and row["source"] in request))
         if requested_count:
             sources += (requested_count["source"],)
-        sources = tuple(dict.fromkeys((*sources, *(source for source, _ in relations))))
+        sources = tuple(dict.fromkeys((*sources, *(source for source, _ in relations),
+                                      *(backing_requirement(request, p["axis"])
+                                        for _, p in relations if p.get("backed")))))
         data = dict(assumptions=[s.strip() for s in notes], solids=count, checks=checks)
         return cls(request, sources, json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False),
                    tuple(witnesses))
@@ -390,7 +436,7 @@ def intent_schema(*, features=False, automatic=False):
     positive = {"type": "number", "minimum": MIN_RADIUS}
     directions = {"type": "array", "items": {"type": "string", "enum": list(AXES)}, "maxItems": len(AXES)}
     fields = {
-        "material": directions, "clear": directions,
+        "material": directions, "clear": directions, "backed": {"type": "boolean"},
         "at": point, "to": point, "min": vector, "max": vector,
         "axis": {"type": "string", "enum": list(AXES)}, "radius": positive, "gap": positive,
     }
@@ -401,10 +447,14 @@ def intent_schema(*, features=False, automatic=False):
             if kind == "bounds":
                 continue
             keys = keys - {"radius"}
-        groups.setdefault(tuple(sorted(keys)), []).append(kind)
+        groups.setdefault((tuple(sorted(keys)), automatic and kind == "clear_path"), []).append(kind)
     variants = []
-    for allowed, kinds in groups.items():
-        optional = {"at", "to"} if automatic else {"radius"}
+    for (allowed, _), kinds in groups.items():
+        optional = {"at", "to", "backed"} if automatic else {"radius", "backed"}
+        if automatic and "clear_path" in kinds:
+            # A straight path needs a declared direction. Two samples from
+            # the center of a single empty region cannot establish one.
+            optional = set()
         required = [k for k in allowed if k not in optional]
         extra = {} if automatic else {"node": {"type": "string", "maxLength": 64}}
         variants.append({
@@ -433,14 +483,17 @@ RELATION_GUIDE = """For apply_features declare relationships only. Omit at and t
 before building. Example checks: [{"kind":"filled"},{"kind":"connected"}].
 Optionally select a specific region with at or to: "@id" for a retained feature or cutting tool,
 "@id[0]" for an instance or "@id.min.Z" for a retained end (min/max and X/Y/Z).
+For a clear_path supply two opposite selectors such as "@id.min.X" and "@id.max.X".
 No XYZ, bounds or radii in these graph checks. Keep chosen sizes in the plan and assumptions."""
 
 POINT_GUIDE = """In apply_features, at and to may use "auto" or "@id" for host sampling from the original
 retained feature or cutting tool. Use literal world XYZ mm for explicit locations.
 bounds(min,max) uses literal corners. Only add a radius when required. The entire ball must fit."""
 
-CHECK_GUIDE = """Check kinds: filled or void for material or air, sealed_void for an isolated cavity,
-opening with signed axis for an interior point with four transverse walls and an exit path,
+CHECK_GUIDE = """Check kinds: filled or void for material or air. Use open_void for air connected to the
+exterior, sealed_void only for required isolation. Hollow alone does not imply a seal.
+opening with signed axis requires four transverse walls and an exit. backed=true adds a rear wall.
+clear_path or material_path tests the entire segment between the at and to endpoints in air or solid,
 sections with material and clear signed axis lists ([] if unused) for rays starting in air,
 connected for two regions of one solid, separated with gap for separate solids.
 Signed axes are +X,-X,+Y,-Y,+Z,-Z. execute_code checks require literal interior XYZ in at

@@ -6,6 +6,7 @@ import hashlib
 import json
 import uuid
 
+from core.feature_bindings import clearance_links, preserve_clearances
 from core.feature_plan import FeatureError
 from core.feature_repair import candidate_json, changed_nodes, repair_plan
 
@@ -56,6 +57,7 @@ class DraftStore:
         self.base = self.operation = self.signature = ""
         self.focus = ()
         self.passed = frozenset()
+        self.protected_cuts = {}
         self.brief_pending = False
         self._document = self._version = self._encoded = self._evaluation = None
 
@@ -66,7 +68,12 @@ class DraftStore:
             return False
 
     def protects(self, doc):
-        return bool(self.passed and self._fresh(doc))
+        return bool((self.passed or self.protected_cuts) and self._fresh(doc))
+
+    def guard(self, plan, doc):
+        """Disallow dropping a measured obligation by switching repair forms."""
+        if self.protected_cuts and self._fresh(doc):
+            preserve_clearances(plan, self.protected_cuts)
 
     def reject(self, plan, doc, evaluation, diagnostic):
         passed = frozenset(diagnostic.get("passed_checks", ()))
@@ -82,6 +89,13 @@ class DraftStore:
                 # A compilation or kernel failure has no new evidence.
                 diagnostic["kept_measured_draft"] = True
                 return
+        if self.protected_cuts and self._fresh(doc):
+            try:
+                self.guard(plan, doc)
+            except FeatureError:
+                return
+            if not evaluation.nodes:
+                return
         if self.focus:
             # Keep the last buildable graph and its authorization boundary.
             # A failed trial may not widen or move the allowed inputs.
@@ -95,6 +109,8 @@ class DraftStore:
             self._document = doc
             self._encoded = encoded
             self._evaluation = evaluation
+            if evaluation.nodes:
+                self.protected_cuts = clearance_links({"nodes": evaluation.nodes})
             self.brief_pending = (diagnostic.get("code") == "invalid_intent"
                                   and not diagnostic.get("anchor_conflicts"))
             self.passed = passed
@@ -124,10 +140,11 @@ class DraftStore:
                                    "repair")
             return json.loads(self._encoded), self._evaluation
         plan = repair_plan(self._encoded, patch)
+        self.guard(plan, doc)
         if self.focus:
             from core.spatial_repair import check_patch
             check_patch(json.loads(self._encoded), plan, self.focus)
-        if self.focus or self.passed:
+        if self.focus or self.passed or self.protected_cuts:
             return plan, self._evaluation.fork()
         return plan, self._evaluation
 
