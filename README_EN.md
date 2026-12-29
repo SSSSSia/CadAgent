@@ -111,6 +111,23 @@ The top strip shows the current verification state. A verified result covers the
 - The agent offers `capture_view` only for requested screenshots or visual review.
 - **Measure** reads the current solid locally and keeps your draft. The local comparison command currently takes Chinese input, such as `核对当前模型的整体尺寸是否为 40×25×8 mm`. Each local reading covers only the values it measured.
 
+### Automatic sampling and linked dimensions
+
+For feature plans, the host can choose interior points before constructing a solid. **Checks** shows the source and coordinates of each automatic sample. Samples come from retained material, the overlap of a tool and its stock, or two distinct branches. Candidate measurements never guide the search. Retries keep the original world points. Measure again after a parameter edit.
+
+| Structured input | Meaning |
+|---|---|
+| `{"kind":"opening","at":"auto","axis":"+Z"}` | Select the unique removal region. FreeCAD tests the outward path and material on four transverse rays. |
+| `{"kind":"connected","at":"@a","to":"@b"}` | Sample each branch separately and test membership in the same solid. |
+| `{"kind":"filled","at":"@a.min.Z"}` | Find retained material on the centerline toward the low Z end. Use `@row[0]` for the first pattern member. |
+| `"@a.center.X"` | In a length or coordinate field, use the midpoint of the upstream world X interval. |
+| `{"terms":{"@a.size.Z":1,"t":-1},"offset":1}` | Subtract parameter t from the Z span of a and add 1 mm. |
+
+- Combine `min`, `max`, `center` or `size` with X, Y or Z. The solver requires proven extrema and rechecks the source solid before consuming each link. Cycles, missing references and uncertain post-cut bounds block publication. Angles and counts cannot reference lengths.
+- Dashed arrows in **Activity → Feature graph** show dimension links. Editing upstream parameters recomputes dependent positions and sizes. FCStd stores the formulas. Plans with these links currently cannot be converted using `/native`.
+- Omitting `at` or `to` in a graph check is equivalent to `"auto"`. When all recognized relations are openings with explicit world points and directions, the host can supply those checks if the graph only declares assumptions and a solid count. A supplied list must still cover the user’s requirements.
+- Preserve user-specified coordinates. Ambiguous regions, unresolved attachments and inconclusive searches require a more specific feature or literal XYZ. Without a cutter the host only tries the center of an exact envelope for air. Python extensions use literal XYZ. Successful samples cover the listed locations and relationships only.
+
 ### Linking checks to geometry
 
 In **Checks**, use **Highlight** to mark matching faces temporarily or **Zoom to feature** to frame them. Select a face or an edge in FreeCAD and use **Find selected geometry** to bring matching checks to the top. Clear the highlight or leave Checks to remove the overlay. The geometry, existing selection and undo history stay intact. The camera keeps the last framing.
