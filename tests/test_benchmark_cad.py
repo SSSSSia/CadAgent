@@ -36,6 +36,14 @@ def test_spatial_observation_counts_private_failures_without_copying_measurement
                         "reference_conflicts": 1, "preview_failures": 2}
 
 
+def test_dimension_observation_counts_compiled_sources_without_identifiers_or_coordinates():
+    raw = dict(output="piece", nodes=[
+        dict(id="private", op="box", size=[18, 22, 32]),
+        dict(id="piece", op="box", size=["@private.size.X", 5, 6])])
+    observed = bench._graph_observation(json.dumps(dict(plan=raw)), SimpleNamespace())
+    assert observed == {"form": "plan", "parameters": 0, "nodes": 2, "source_dimensions": 1}
+
+
 def test_fault_slots_never_expose_node_or_values():
     from agent.feature_model import Rejection
     from core.feature_plan import FeatureError

@@ -38,6 +38,7 @@ _DIAGNOSTIC_CODES = {
     "ambiguous_target", "target_mismatch", "invalid_profile", "missing_reference",
     "ambiguous_reference", "invalid_regions", "outside_regions", "comparison_failed",
     "protected_target_mismatch", "protected_change", "unresolved_requirement",
+    "unresolved_dimension", "dimension_mismatch",
     "measurement_unavailable", "preservation_unknown", "rollback_failed", "unused_parameter", "lost_binding",
 }
 _OPERATIONS = {"box", "cylinder", "extrude", "revolve", "translate", "cut", "union", "intersect",
@@ -109,14 +110,14 @@ def _graph_observation(raw, result):
     # Counts are sufficient to audit diagnostic batching. Never export
     # proposed coordinates, node names, or individual reference readings.
     if type(diagnostic) is dict:
-        for key in ("preview_failures", "reference_conflicts"):
+        for key in ("preview_failures", "reference_conflicts", "anchor_conflicts"):
             details = diagnostic.get(key)
             if type(details) is list and 0 < len(details) <= 13:
                 entry[key] = len(details)
     issue = diagnostic.get("intent_issue") if type(diagnostic) is dict else None
     if type(issue) is str and issue in {
             "format", "number", "vector", "kind", "fields", "node", "axis", "bounds", "overlap", "outside",
-            "count", "gap", "duplicate", "missing_relation", "reference_conflict"}:
+            "count", "gap", "duplicate", "missing_relation", "reference_conflict", "witness"}:
         entry["intent_issue"] = issue
     if getattr(result, "repair_base", ""):
         entry["repair_available"] = True
@@ -125,11 +126,18 @@ def _graph_observation(raw, result):
         nodes, params = plan.get("nodes"), plan.get("params", {})
         if isinstance(nodes, list):
             entry["nodes"] = len(nodes)
+            from core.feature_plan import compile_plan
+            try:
+                links = sum(len(n.get("dimensions", {})) for n in compile_plan(plan))
+                if links:
+                    entry["source_dimensions"] = links
+            except (ValueError, TypeError, ArithmeticError, RecursionError):
+                pass  # Keep the original rejection. Malformed tokens are not validated links.
         if isinstance(params, dict):
             entry["parameters"] = len(params)
     issues = getattr(result, "reference_issues", [])
     invalid = getattr(result, "invalid_inputs", [])
-    categories = {"string", "formula_string", "invalid_terms", "non_numeric"}
+    categories = {"string", "formula_string", "invalid_terms", "non_numeric", "invalid_dimension"}
     counts = Counter(i["issue"] for i in invalid if type(i) is dict and type(i.get("issue")) is str
                      and i["issue"] in categories)
     if counts:
@@ -624,6 +632,7 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
         row["spatial"] = {
             "stage": intent.stage, "frozen": bool(intent.brief), "rejected": intent.failures,
             "assumptions": len(intent.brief.data["assumptions"]) if intent.brief else 0,
+            "automatic_points": len(intent.brief.witnesses) if intent.brief else 0,
             "corrections": len(intent.adjustments),
             "readings": [{"kind": r["spec"]["kind"], "status": r["status"]} for r in intent.readings],
             "failure_modes": dict(Counter(why for why in intent.reasons)),
@@ -692,7 +701,7 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
     from cad_benchmark_cases import (
         CASES, HOLDOUT_CASES, PROFILE_CASES, PATTERN_CASES, FRESH_CASES, TRANSFER_CASES, SPATIAL_CASES,
     )
-    from core.design_intent import GUIDE
+    from core.design_intent import CHECK_GUIDE, GUIDE, POINT_GUIDE, RELATION_GUIDE
     logger.log_info = logger.log_error = logger.log_warning = logger.log_quiet = lambda *_a, **_kw: None
     from agent import tools
     from agent.prompts import system_prompt
@@ -708,7 +717,11 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
     modes.append(dict(bounded=True))
     modes.extend((dict(creating=True, repair=True, scoped=True), dict(creating=True, repair=True, intent=True, brief_only=True)))
     source = json.dumps({
-        "intent": [GUIDE, wire_tools(HEADLESS_TOOLS, creating=True, intent=True),
+        "intent": [GUIDE, CHECK_GUIDE, POINT_GUIDE, RELATION_GUIDE,
+                   wire_tools(HEADLESS_TOOLS, creating=True, intent=True, automatic=True, anchored=True),
+                   wire_tools(HEADLESS_TOOLS, creating=True, intent=True, anchored=True),
+                   wire_tools(HEADLESS_TOOLS, creating=True, intent=True, automatic=True),
+                   wire_tools(HEADLESS_TOOLS, creating=True, intent=True),
                    wire_tools({"apply_features"}, creating=True, repair=True, scoped=True),
                    wire_tools({"apply_features"}, creating=True, repair=True, intent=True, brief_only=True)],
         "messages": [system_prompt(react, HEADLESS_TOOLS, compact=True, python_help=help_needed,
@@ -734,8 +747,8 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
         "agent/request_context.py", "agent/request_scope.py", "agent/references.py", "agent/local_actions.py",
         "core/requirement_coverage.py", "core/context_history.py",
         "agent/design_review.py", "agent/design_state.py", "agent/verification.py",
-        "agent/intent_review.py", "agent/spatial_repair.py", "core/design_intent.py",
-        "core/spatial_checks.py", "core/spatial_repair.py",
+        "agent/intent_review.py", "agent/spatial_repair.py", "agent/cut_review.py", "core/design_intent.py",
+        "core/spatial_checks.py", "core/spatial_repair.py", "core/witness_regions.py", "core/feature_dimensions.py",
         "core/coordinates.py", "core/feature_plan.py", "core/design_requirements.py",
         "core/planar_profile.py", "core/bore_edit.py", "core/face_span.py",
         "core/region_dimensions.py", "core/profile_dimensions.py", "core/pattern_dimensions.py",

@@ -254,9 +254,155 @@ def verify_spatial_ui(panel, send, preview):
         assert math.isclose(obj.Shape.Volume, 28*24*25 - math.pi*100*22, abs_tol=1e-6)
         assert panel._loop.intent.fresh() and not panel._loop.drafts.base
         print("PASS regressed trial discarded, same draft ticket used for recovery, one checked output", flush=True)
+
+        switch_test_session()
+        App.closeDocument(doc.Name)
+        doc = App.newDocument("FixedPointRepair")
+        _verify_anchor_ui(panel, send, doc)
+
+        switch_test_session()
+        App.closeDocument(doc.Name)
+        doc = App.newDocument("LinkedGeometry")
+        _verify_linked_ui(panel, send, preview, doc)
     finally:
         panel.pages.setCurrentIndex(0)
         App.closeDocument(doc.Name)
         if prior:
             App.setActiveDocument(prior.Name)
         switch_test_session()
+
+
+def _verify_anchor_ui(panel, send, doc):
+    """A conflicting brief must not hide a misplaced operation on the same retry."""
+    import FreeCAD as App
+    import Part
+    from core.feature_plan import decode
+    from core.snapshot import snapshot_count
+
+    before = snapshot_count()
+
+    def conflict(payload):
+        schema = next(f["function"]["parameters"] for f in payload["tools"]
+                      if f["function"]["name"] == "apply_features")
+        assert "checks" not in schema["properties"]["intent"]["required"]
+        return "apply_features", dict(intent=dict(assumptions=[], solids=1, checks=[
+            dict(kind="opening", at=[0, 0, 0], axis="-Y"),
+            dict(kind="sealed_void", at=[0, 0, 0])]), plan=dict(output="final", nodes=[
+                dict(id="source", op="box", size=[24, 30, 18], anchor="center"),
+                dict(id="tool", op="box", size=[8, 25, 8], origin=[7, -5.5, 0], anchor="center"),
+                dict(id="final", op="cut", left="source", right="tool")]))
+
+    def fix(payload):
+        message = payload["messages"][-1]["content"]
+        base = re.search(r"Draft ([a-f0-9]+) rejected", message)
+        assert base and "invalid_intent" in message and "plan prediction" in message
+        assert not doc.Objects and snapshot_count() == before
+        schema = next(f["function"]["parameters"] for f in payload["tools"]
+                      if f["function"]["name"] == "apply_features")
+        assert {"intent", "repair"} <= set(schema["properties"])
+        assert "edits" in schema["properties"]["repair"]["properties"]
+        return "apply_features", dict(intent=dict(assumptions=["开口截面取 8 × 8 mm。"], solids=1),
+                                      repair=dict(base=base[1], edits=[dict(node="tool", path="origin",
+                                          value=["@source.center.X", -5.5, "@source.center.Z"])]))
+
+    send("创建从 (0,0,0) 朝 -Y 开口的实体", [conflict, fix], planned=True)
+    obj, = doc.Objects
+    assert panel._loop.budget.calls == 2 and panel._loop.intent.fresh() and not panel._loop.drafts.base
+    assert snapshot_count() == before + 1 and len(panel._session.code_history) == 1
+    assert panel._loop.intent.brief.data["checks"] == [dict(kind="opening", at=[0, 0, 0], axis="-Y")]
+    assert decode(obj.CadAgentPlan)["nodes"][1]["origin"][0] == "@source.center.X"
+    reference = Part.makeBox(24, 30, 18, App.Vector(-12, -15, -9)).cut(
+        Part.makeBox(8, 23, 8, App.Vector(-4, -16, -4)))
+    assert obj.Shape.isValid() and len(obj.Shape.Solids) == 1
+    assert math.isclose(obj.Shape.Volume, 24*30*18 - 8*22*8, abs_tol=1e-6)
+    for excess in (reference.cut(obj.Shape), obj.Shape.cut(reference)):
+        assert not excess.isNull() and excess.isValid() and not excess.Solids and abs(excess.Volume) < 1e-6
+    print("PASS joint graph and brief repair via SSE, fixed world coordinate and two material differences", flush=True)
+
+
+def _verify_linked_ui(panel, send, preview, doc):
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QTimer, QUrl
+    from agent.feature_model import editor_state
+    from core.feature_plan import decode
+    from ui.params_dialog import ParamsDialog
+    from ui.process_dialog import ProcessDialog
+    from ui.strings import t
+    from verify_feature_links import _linked_body, _compare
+    from verify_panel_ui import capture
+
+    def create(payload):
+        params = next(f["function"]["parameters"] for f in payload["tools"]
+                      if f["function"]["name"] == "apply_features")
+        assert params["required"] == ["intent", "plan"]
+        assert "@id.center.X" in payload["messages"][0]["content"]
+        variants = params["properties"]["intent"]["properties"]["checks"]["items"]["anyOf"]
+        assert all("at" not in v["required"] and "radius" not in v["properties"] for v in variants)
+        return "apply_features", dict(plan=_linked_body(), intent=dict(solids=1,
+            assumptions=["外形宽 20 mm，高 40 mm，底部保留 0.4 mm。"], checks=[
+                dict(kind="opening", axis="+Z"),
+                dict(kind="filled", at="@a.min.Z"),
+                dict(kind="connected"),
+                dict(kind="sections", at="@b", material=["-Z"], clear=["+Z"])]))
+
+    send("新建一个沿 +Z 开口的实体，保留底部，两侧连成一体。", [create], planned=True)
+    obj, = doc.Objects
+    _compare(obj.Shape, 20, 40, .4)
+    assert panel._loop.intent.fresh() and panel._loop.budget.calls == 1
+    panel.chat_display.anchorClicked.emit(QUrl("checks:" + str(len(panel._reports)-1)))
+    QApplication.processEvents()
+    page = panel.check_display
+    text = page.toPlainText()
+    assert t("intent_sample") in text and "@a.min.Z" in text and "@cutout → @edge" in text, text
+    assert "23.2" in text and "0.2 mm" in text and t("design_covered") not in text
+    assert not page.horizontalScrollBar().maximum()
+    page.verticalScrollBar().setValue(0)
+    capture(panel, preview, "auto-checks")
+    panel.pages.setCurrentIndex(0)
+    state = editor_state(doc)
+    process = ProcessDialog(panel, state, panel._journal)
+    try:
+        process.show()
+        QApplication.processEvents()
+        process.select("b")
+        process.fit()
+        assert "尺寸引用" in process.detail.toPlainText() and "@a.center.X" in process.detail.toPlainText()
+        assert "origin[2] ← @a.min.Z + $t = 3.4" in process.detail.toPlainText()
+        assert process.features["edge"].parents == (("dimension", "a"),)
+        assert sum(edge.data(0) == "dimension" for _, _, edge in process.paths) == 2
+        if preview:
+            path = preview.with_name(preview.stem + "-links.png")
+            assert not path.exists() and process.grab().save(str(path), "PNG")
+    finally:
+        process.close()
+        process.deleteLater()
+    errors, visits = [], []
+
+    def edit():
+        dialog = QApplication.activeModalWidget()
+        try:
+            assert isinstance(dialog, ParamsDialog)
+            table = dialog.table
+            row, = [i for i in range(table.rowCount()) if table.item(i, 0).text() == "w"]
+            table.item(row, 1).setText("30")
+            rebuilt = dialog.feature_table
+            assert all(rebuilt.item(i, 3).text() == t("rebuild") for i in range(5))
+            assert dialog._preview() == {"w": 30} and dialog._ok_button.isEnabled()
+            visits.append(True)
+            dialog._ok_button.click()
+        except Exception as exc:
+            errors.append(exc)
+            if dialog:
+                dialog.reject()
+
+    QTimer.singleShot(200, edit)
+    panel.btn_params.click()
+    if errors:
+        raise errors[0]
+    QApplication.processEvents()
+    assert visits and len(doc.Objects) == 1 and len(panel._session.code_history) == 2
+    assert decode(obj.CadAgentPlan)["nodes"] == _linked_body()["nodes"]
+    _compare(obj.Shape, 30, 40, .4)
+    panel._poll_inspection()
+    assert panel._reports[-1].get("stale") and panel._watch_index is None
+    print("PASS automatic points and dimension links, dependency view, parameter edit and stale readings", flush=True)
