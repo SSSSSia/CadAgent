@@ -85,13 +85,41 @@ def _pairs():
 
     yield "additive_span", 1, pad(0), pad(.1), _crescent(6, .1, 14)
 
+    def enclosed(dx):
+        stock = Part.makeBox(42, 30, 26, Vector(-18, 6, -5))
+        return stock.cut(Part.makeBox(24, 14, 12, Vector(-10+dx, 12, 1)))
+
+    def connected(dy):
+        a = Part.makeBox(12, 28, 20, Vector(-22, -14, 2))
+        b = Part.makeBox(12, 28, 20, Vector(10, -14, 2))
+        bridge = Part.makeBox(20, 8, 8, Vector(-10, -4+dy, 8))
+        return a.fuse(bridge).fuse(b)
+
+    # Keep every sampled point on its expected side, but shift the actual material.
+    yield "enclosed_subtraction", 1, enclosed(0), enclosed(.002), 14*12*.002
+    yield "joined_regions", 1, connected(0), connected(.002), 20*8*.002
+
 
 def verify(check_material):
     import Part
-    from cad_benchmark_cases import FRESH_CASES, HOLDOUT_CASES, TRANSFER_CASES, assess
+    from FreeCAD import Vector
+    from benchmark_material import check_sections
+    from cad_benchmark_cases import FRESH_CASES, HOLDOUT_CASES, TRANSFER_CASES, SPATIAL_CASES, assess
 
-    targets = {(case["id"], index): turn["expected"] for case in (*HOLDOUT_CASES, *FRESH_CASES, *TRANSFER_CASES)
-               for index, turn in enumerate(case["turns"], 1)}
+    cases = (*HOLDOUT_CASES, *FRESH_CASES, *TRANSFER_CASES, *SPATIAL_CASES)
+    targets = {(case["id"], index): turn["expected"] for case in cases
+               for index, turn in enumerate(case["turns"], 1) if "from_origin" not in turn["expected"]}
+    directional, = [t["expected"] for c in cases for t in c["turns"] if "from_origin" in t["expected"]]
+    block = Part.makeBox(20, 20, 20, Vector(-10, -10, -10))
+    for start, valid in ((-11, True), (-7, False)):
+        body = block.cut(Part.makeBox(14, 18, 14, Vector(-7, start, -7)))
+        result = check_sections(body, directional["from_origin"])
+        assert result["status"] == ("relations_match" if valid else "relations_mismatch")
+        assert (not assess(body, directional)) is valid
+        if valid:
+            assert all(math.isclose(n, 0 if k == "-Y" else 3, abs_tol=1e-7)
+                       for k, n in result["material_lengths_mm"].items())
+    print("PASS directional_clearance opposite openings")
 
     tested = 0
     for name, turn, original, shifted, difference in _pairs():

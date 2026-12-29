@@ -565,6 +565,93 @@ TRANSFER_CASES = (
 )
 
 
+SPATIAL_CASES = (
+    {
+        "id": "directional_clearance",
+        "turns": [{
+            "prompt": "新建一个中空的单一实体。世界原点在内部净空中，从原点沿 -Y 方向开口，"
+                      "反向有底，左右和上下都有实体侧壁。具体尺寸自行确定。",
+            "fixture": {"intent": {"solids": 1, "assumptions": ["外部 40×30×36，壁厚 3 mm"],
+                                   "checks": [dict(kind="opening", at=[0, 0, 0], radius=10, axis="-Y"),
+                                              dict(kind="filled", at=[0, 13.5, 0], radius=1)]},
+                        "plan": {"nodes": [
+                            dict(id="a", op="box", origin=[-20, -15, -18], size=[40, 30, 36]),
+                            dict(id="b", op="box", origin=[-17, -16, -15], size=[34, 28, 30]),
+                            dict(id="c", op="cut", left="a", right="b")], "output": "c"}},
+            # No exterior or volume is prescribed. Only score the stated relations.
+            "expected": {"solid_count": 1, "from_origin": {"clear": "-Y", "walls": ["+X", "-X", "+Y", "+Z", "-Z"]}},
+        }],
+    },
+    {
+        "id": "enclosed_subtraction",
+        "turns": [{
+            "prompt": "创建长方体，最小角点 (-18,6,-5)，沿 XYZ 正方向的尺寸为42×30×26 mm。"
+                      "从中减去最小角点为 (-10,12,1)、尺寸24×14×12 mm 的长方体，形成封闭空腔。",
+            "fixture": {"intent": {"solids": 1, "assumptions": [],
+                                   "checks": [dict(kind="cavity", at=[2, 19, 7], radius=5),
+                                              dict(kind="filled", at=[2, 19, 18], radius=2)]},
+                        "plan": {"nodes": [
+                            dict(id="a", op="box", origin=[-18, 6, -5], size=[42, 30, 26]),
+                            dict(id="b", op="box", origin=[-10, 12, 1], size=[24, 14, 12]),
+                            dict(id="c", op="cut", left="a", right="b")], "output": "c"}},
+            "expected": _expected(
+                [-18, 6, -5, 24, 36, 21], 42*30*26 - 24*14*12,
+                2*(42*30 + 42*26 + 30*26 + 24*14 + 14*12 + 24*12),
+                [[-10.01, 19, 7], [14.01, 19, 7], [2, 11.99, 7], [2, 26.01, 7], [2, 19, .99], [2, 19, 13.01]],
+                [[-9.99, 19, 7], [13.99, 19, 7], [2, 12.01, 7], [2, 25.99, 7], [2, 19, 1.01], [2, 19, 12.99]]),
+        }],
+    },
+    {
+        "id": "joined_regions",
+        "turns": [{
+            "prompt": "单位毫米。新建两个沿世界 XYZ 正方向尺寸均为12×28×20的长方体，"
+                      "最小角点分别为 (-22,-14,2) 和 (10,-14,2)。"
+                      "用最小角点 (-10,-4,8)、尺寸20×8×8的长方体把两侧连成一体，保留其余空隙。",
+            "fixture": {"intent": {"solids": 1, "assumptions": [],
+                                   "checks": [dict(kind="connected", at=[-16, 0, 12], to=[16, 0, 12], radius=4),
+                                              dict(kind="filled", at=[0, 0, 12], radius=3),
+                                              dict(kind="void", at=[0, 9, 12], radius=3)]},
+                        "plan": {"nodes": [
+                            dict(id="a", op="box", origin=[-22, -14, 2], size=[12, 28, 20]),
+                            dict(id="b", op="box", origin=[10, -14, 2], size=[12, 28, 20]),
+                            dict(id="c", op="box", origin=[-10, -4, 8], size=[20, 8, 8]),
+                            dict(id="d", op="union", left="a", right="c"),
+                            dict(id="e", op="union", left="d", right="b")], "output": "e"}},
+            "expected": _expected(
+                [-22, -14, 2, 22, 14, 22], 2*12*28*20 + 20*8*8,
+                4*(12*28 + 12*20 + 28*20) + 4*20*8 - 2*8*8,
+                [[-10.01, -13, 21], [10.01, 13, 3], [0, -3.99, 8.01], [0, 3.99, 15.99]],
+                [[-9.99, -13, 21], [9.99, 13, 3], [0, -4.01, 12], [0, 0, 16.01]]),
+        }],
+    },
+)
+
+
+def assess_directions(shape, expected):
+    """Independent ray intersections for a request without prescribed lengths."""
+    import FreeCAD
+    import Part
+
+    failures = []
+    origin = FreeCAD.Vector()
+    box = shape.optimalBoundingBox(False, False)
+    if (not box.isInside(origin) or shape.isInside(origin, 1e-7, True)
+            or shape.distToShape(Part.Vertex(origin))[0] < 1e-6):
+        return ["origin_not_in_clearance"]
+    for key in [expected["clear"], *expected["walls"]]:
+        end = [0, 0, 0]
+        end["XYZ".index(key[1])] = (1 if key[0] == "+" else -1) * (box.DiagonalLength + 1)
+        line = Part.makeLine(origin, FreeCAD.Vector(*end))
+        if key == expected["clear"]:
+            if line.distToShape(Part.makeCompound(shape.Faces))[0] < 1e-6:
+                failures.append("blocked_" + key)
+        else:
+            cut = line.common(shape)
+            if not any(e.Length > 1e-6 and shape.isInside(e.CenterOfMass, 1e-7, False) for e in cut.Edges):
+                failures.append("missing_wall_" + key)
+    return failures
+
+
 def assess(shape, expected) -> list[str]:
     """Compare a world-space Shape with independent analytic and material probes."""
     if shape is None or shape.isNull():
@@ -577,6 +664,8 @@ def assess(shape, expected) -> list[str]:
     issues = []
     if len(shape.Solids) != expected["solid_count"]:
         issues.append(f"实体数实测 {len(shape.Solids)}，预期 {expected['solid_count']}")
+    if "from_origin" in expected:
+        return issues + assess_directions(shape, expected["from_origin"])
     box = shape.optimalBoundingBox(False, False)
     names = ("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax")
     metrics = [

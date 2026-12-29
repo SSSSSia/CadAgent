@@ -1,4 +1,4 @@
-"""Independent world-space material references for holdout, fresh and transfer suites.
+"""Independent world-space material and directional references for fixed benchmark suites.
 
 Only synthetic drawing dimensions are used. Never consume generated code, the
 feature plan, an execution fixture, or a host review as a reference.
@@ -12,6 +12,7 @@ _TURNS = {
     "negative_x_sleeve": 1, "offset_recess": 1, "side_drilled_angle": 1,
     "deepen_eccentric_bore": 2, "offset_pair_revision": 2, "reversed_section": 1,
     "side_depth_revision": 2, "additive_span": 1,
+    "enclosed_subtraction": 1, "joined_regions": 1,
 }
 
 
@@ -74,6 +75,20 @@ def _reference(case_id, turn):
         post = Part.makeCylinder(6, 16, Vector(19, 30, 2), Vector(-1, 0, 0))
         return stock.fuse(post), 28*38*26 + math.pi*6**2*14
 
+    if case_id == "enclosed_subtraction":
+        stock = Part.makeBox(42, 30, 26, Vector(-18, 6, -5))
+        pocket = Part.makeBox(24, 14, 12, Vector(-10, 12, 1))
+        return stock.cut(pocket), 42*30*26 - 24*14*12
+
+    if case_id == "joined_regions":
+        # Cut a single large prism from four sides, independently of a union graph.
+        full = Part.makeBox(44, 28, 20, Vector(-22, -14, 2))
+        for y in (-15, 4):
+            full = full.cut(Part.makeBox(20, 11, 22, Vector(-10, y, 1)))
+        for z in (1, 16):
+            full = full.cut(Part.makeBox(20, 10, 7, Vector(-10, -5, z)))
+        return full, 2*12*28*20 + 20*8*8
+
     raise ValueError("No independent reference")
 
 
@@ -107,6 +122,39 @@ def _volume(shape, *, difference=False):
     if not math.isclose(total, shape.Volume, rel_tol=0, abs_tol=MATERIAL_TOLERANCE_MM3):
         raise ValueError("Inconsistent solid volumes")
     return total
+
+
+def check_sections(shape, requirement):
+    """An unscaled design has no unique material reference. Check six ray sections instead."""
+    from FreeCAD import Vector
+    import Part
+
+    result = {"status": "unknown"}
+    try:
+        _volume(shape)
+        shape.check(True)
+        origin = Vector()
+        box = shape.optimalBoundingBox(False, False)
+        if (len(shape.Solids) != 1 or not box.isInside(origin)
+                or shape.isInside(origin, 1e-7, True) or shape.distToShape(Part.Vertex(origin))[0] <= 1e-6):
+            return {"status": "relations_mismatch"}
+        directions = [requirement["clear"], *requirement["walls"]]
+        spans = {}
+        for key in directions:
+            xyz = [0, 0, 0]
+            xyz["XYZ".index(key[1])] = 1 if key[0] == "+" else -1
+            v = Vector(*xyz)
+            length = box.DiagonalLength + 1
+            section = Part.makeLine(origin, v * length).section(shape)
+            hits = sorted({vertex.Point.Length for vertex in section.Vertexes})
+            ends = [0, *hits, length]
+            spans[key] = sum(b-a for a, b in zip(ends, ends[1:])
+                             if b-a > 1e-6 and shape.isInside(v*((a+b)/2), 1e-7, False))
+            if (key == requirement["clear"] and hits) or (key != requirement["clear"] and spans[key] <= 1e-6):
+                return {"status": "relations_mismatch"}
+        return {"status": "relations_match", "material_lengths_mm": spans}
+    except Exception:
+        return result
 
 
 def check_material(shape, case_id, turn) -> dict:

@@ -84,7 +84,10 @@ def _stock(regions):
             result = feature
             continue
         old = result.Volume
-        result = _solid(result.cut(feature) if op == "pocket" else result.fuse(feature))
+        subtract = op == "pocket" or r.get("operation") == "cut"
+        result = _solid(result.cut(feature) if subtract else result.fuse(feature))
+        if subtract and old - result.Volume <= _VOLUME_TOL:
+            raise ValueError("No measurable material removed by the requested operation")
         if op in ("boss", "pocket") and abs(abs(result.Volume - old) - feature.Volume) > _VOLUME_TOL:
             raise ValueError("Interacting local features need separate evidence")
     return result

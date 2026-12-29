@@ -59,10 +59,19 @@ _ANCHOR = (
 )
 _SIZE = (
     rf"(?:尺寸\s*)?(?:沿|按)?\s*{_WORLD}(?P<order>[XYZ](?:\s*[,，、/]?\s*[XYZ]){{2}})?"
-    rf"\s*(?:轴)?(?:正方向|方向|正向)?\s*的?\s*(?:尺寸|长度|长宽高)?{_EQ}"
+    rf"\s*(?:轴)?(?:正方向|方向|正向)?\s*的?\s*(?:尺寸|长度|长宽高)?(?:均|都)?{_EQ}"
     rf"(?P<size>{_VAL}(?:\s*[×x*]\s*{_VAL}\s*[×x*]\s*{_VAL}|{_SEP}{_VAL}{_SEP}{_VAL}))"
 )
 _PLACED = [re.compile(a + _JOIN + b, re.I) for a, b in ((_ANCHOR, _SIZE), (_SIZE, _ANCHOR))]
+_BOX_NOUN = r"(?:长方体|矩形块|方块|块体)"
+_OPERAND = re.compile(r"(?P<verb>从中减去|减去|扣除|切除|挖掉|用|加上|添加|增加|新建|创建|生成)\s*(?:一[个块])?\s*")
+_SUFFIX = re.compile(rf"\s*的?\s*{_BOX_NOUN}(?=$|[,，、]|把|将|与|和|并|连接|连成|合并|融合)")
+_GROUP = re.compile(
+    r"(?:新建|创建|生成|放置|添加|增加)?\s*(?P<count>[2-9]|两|二|三|四|五|六|七|八|九)[个块]\s*"
+    + _SIZE
+    + rf"\s*的?\s*{_BOX_NOUN}{_JOIN}最小角点?(?:坐标)?\s*分别{_EQ}", re.I)
+_LIST_SEP = re.compile(r"\s*(?:和|与|以及|、|[,，])\s*")
+_TRIPLE = re.compile(_POINT, re.I)
 _AT_FACE = re.compile(rf"(?:在|从)?\s*(?P<face>{_FACE})\s*(?:上|处)?\s*(?P<dir>{_DIRECTION})?\s*", re.I)
 _INTERVAL = rf"(?:从\s*)?{_VAL}\s*(?:到|至)\s*{_VAL}|{_tuple(2)}"
 _SLOT = r"(?:矩形|长方形)(?:盲槽|凹槽|槽|凹腔)"
@@ -177,6 +186,64 @@ def _feature(face, m, base, default):
             return dict(type="boss", axis=axis, side=side, position=position, diameter=size, height=height)
 
 
+def _group_boxes(text, start, scale):
+    """One explicit world size and a counted list of distinct minimum corners."""
+    header = _GROUP.match(text, start)
+    if not header:
+        return []
+    word = header["count"]
+    count = int(word) if word.isdigit() else "零一二三四五六七八九".index(word.replace("两", "二"))
+    order = re.findall("[XYZ]", (header["order"] or _AXES).upper())
+    if len(set(order)) != 3 or not header["order"] and not re.search("[×x*]", header["size"], re.I):
+        return []
+    sizes = dict(zip(order, _values(header["size"], scale)))
+    cursor = header.end()
+    result = []
+    for i in range(count):
+        if i:
+            sep = _LIST_SEP.match(text, cursor)
+            if not sep:
+                return []
+            cursor = sep.end()
+        point = _TRIPLE.match(text, cursor)
+        if not point:
+            return []
+        low = _values(point[0], scale)
+        high = [v + sizes[a] for a, v in zip(_AXES, low)]
+        if not all(-1e15 < x < y < 1e15 for x, y in zip(low, high)):
+            return []
+        result.append((start if not i else cursor, point.end(), dict(type="box", low=low, high=high)))
+        cursor = point.end()
+    if not _end(text, cursor) or len({tuple(r["low"]) for _, _, r in result}) != count:
+        return []
+    return result
+
+
+def _operand_box(text, start, scale):
+    """A verb followed by a placed region, including a trailing primitive noun."""
+    verb = _OPERAND.match(text, start)
+    if not verb:
+        return
+    stock = _STOCK.match(text, verb.end())
+    for pattern in (*_PLACED, _CORNERS, _DIAGONAL):
+        match = pattern.match(text, stock.end() if stock else verb.end())
+        if not match or not (region := _box(match, scale)):
+            continue
+        if stock:
+            if not _end(text, match.end()):
+                continue
+            end = match.end()
+        else:
+            suffix = _SUFFIX.match(text, match.end())
+            if not suffix:
+                continue
+            end = suffix.end()
+        subtract = verb["verb"] in ("从中减去", "减去", "扣除", "切除", "挖掉")
+        if subtract:
+            region["operation"] = "cut"
+        return start if subtract else verb.end(), end, region
+
+
 def _end(text, end):
     tail = text[end:].strip()
     return not tail or bool(re.match(
@@ -205,6 +272,12 @@ def region_spans(text):
         for part in re.finditer(r"(?:^|[,，])\s*", s):
             if part.end() < consumed:
                 continue
+            group = _group_boxes(s, part.end(), default)
+            if group:
+                stocks += len(group)
+                boxes.extend((offsets[offset + a], offsets[offset + b], r) for a, b, r in group)
+                consumed = group[-1][1]
+                continue
             stock = _STOCK.match(s, part.end())
             if stock:
                 stocks += 1
@@ -214,6 +287,15 @@ def region_spans(text):
                         boxes.append((offsets[offset + stock.start("stock")], offsets[offset + m.end()], region))
                         consumed = m.end()
                         break
+                continue
+            operand = _operand_box(s, part.end(), default)
+            if operand:
+                a, b, region = operand
+                if region.get("operation") and not boxes:
+                    continue  # A tool on its own cannot define the stock.
+                boxes.append((offsets[offset + a], offsets[offset + b], region))
+                stocks += 1
+                consumed = b
                 continue
             face = _AT_FACE.match(s, part.end())
             if face:

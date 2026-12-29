@@ -46,7 +46,9 @@ def _valid_region(r):
         return False
     kind = r.get("type")
     if kind == "box":
-        return (set(r) == {"type", "low", "high"} and _xyz(r["low"]) and _xyz(r["high"])
+        return (set(r) - {"operation"} == {"type", "low", "high"}
+                and ("operation" not in r or r["operation"] == "cut")
+                and _xyz(r["low"]) and _xyz(r["high"])
                 and all(x < y for x, y in zip(r["low"], r["high"])))
     if r.get("axis") not in tuple(_AXES):
         return False
@@ -95,7 +97,7 @@ def valid_material(spec):
         return False
     # Face-relative features currently require one unambiguous reference block.
     bases = [r for r in regions if r["type"] in _BASES]
-    if not bases or regions[0] != bases[0]:
+    if not bases or regions[0] != bases[0] or "operation" in regions[0]:
         return False
     if len(bases) == len(regions):
         return True
@@ -130,7 +132,7 @@ def material_constraints(text, tokens):
             remainder = remainder[:start] + " " + remainder[end:]
         if (re.search(r"求交|交集|交叠|重叠部分|相交部分|切除|减去|差集|扣除|掏空|布尔差|"
                       r"布尔交|挖掉|去掉|不合并|不要|分别生成|独立实体|分离|交运算|减运算", remainder)
-                or any(region["type"] in _BASES
+                or any(region["type"] in _BASES and not region.get("operation")
                        and not re.search(r"合并|并集|融合|联合|连成|单个实体|添加|增加|加上|加\s|连接成", remainder)
                        for _, _, region in spans[1:])):
             return None

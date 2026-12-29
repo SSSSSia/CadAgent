@@ -224,6 +224,8 @@ _SENTENCE = re.compile(r"[。；;!！?？\n]|\.(?=\s|$)")
 _GLOBAL = re.compile(r"整体|总体|外形|总(?=[长宽高])|包围盒|\boverall\b|\bbounding box\b", re.I)
 _LOCAL = re.compile(
     r"孔|洞|槽|壁|内腔|凸台|切口|支撑|支脚|子件|部件|组件|局部|底板|顶板|底座|肋|加强筋|阵列|截面|圆角|倒角|"
+    r"减去|扣除|切除|挖掉|差集|求交|交集|交运算|(?:尺寸|长宽高)(?:均|都)|(?:用|加上|添加|增加)最小角点?|"
+    r"\b(?:subtract|subtracting|cutter|tool|operand|intersection|difference)\b|"
     r"\b(?:hole|bore|slot|wall|pocket|boss|notch|rib|support|leg|component|subassembly|"
     r"cutout|base plate|array|chamfer|fillet)s?\b", re.I,
 )
@@ -272,6 +274,7 @@ def extract_explicit(text: str) -> list[dict]:
         (match[1] or match[2]).upper() for sentence in sentences for match in _END_AXIS.finditer(sentence)
         if not _ambiguous(sentence, match)
     }
+    multi = len(list(_XYZ.finditer(text))) > 1
     for sentence in sentences:
         ordered = list(_ORDERED.finditer(sentence))
         pairs = list(_END_PAIR.finditer(sentence))
@@ -286,6 +289,11 @@ def extract_explicit(text: str) -> list[dict]:
                 continue  # An end face centre is never the global box midpoint.
             # The last axis label of a list is not a standalone dimension.
             if m.re is _EXTENT and any(group.start() <= m.start() < group.end() for group in ordered):
+                continue
+            # Several dimension triples are not several alternative sets of
+            # overall bounds. Material parsing binds placed operands independently.
+            if (multi and m.re is _XYZ and not _GLOBAL.search(sentence[:m.start()])
+                    and not _REPLACE.search(sentence[:m.start()])):
                 continue
             if _ambiguous(sentence, m):
                 continue
