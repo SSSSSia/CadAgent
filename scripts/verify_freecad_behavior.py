@@ -1865,8 +1865,9 @@ def main():
         run_reference_points(_report)
         from verify_contracts import run_contracts
         run_contracts(_report)
-        from verify_reviewed_edit import verify_reviewed_edit
+        from verify_reviewed_edit import verify_reviewed_edit, verify_revision_chain
         verify_reviewed_edit(_report)
+        verify_revision_chain(_report, workdir)
         from verify_contract_cli import verify_cli
         verify_cli(_report)
     finally:
