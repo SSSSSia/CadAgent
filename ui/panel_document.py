@@ -110,7 +110,8 @@ def dispatch_panel_tool(loop, name: str, args: str) -> str:
         except (AttributeError, ValueError, RuntimeError, ReferenceError) as exc:
             return f"ERROR: {exc}"
     before = _visible_shapes() if editing else None
-    with reviewing(loop.review if editing else None, getattr(loop, "drafts", None) if editing else None):
+    with reviewing(loop.review if editing else None, getattr(loop, "drafts", None) if editing else None,
+                   getattr(loop, "intent", None) if editing else None):
         result = dispatch_tool(name, args)
     # One API reply may contain multiple calls. Advance the live baseline
     # here so the next call sees this commit, not the entire batch's input.

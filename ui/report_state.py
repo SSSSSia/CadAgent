@@ -82,7 +82,7 @@ def report_rows(report):
 def _state(report, counts, stale):
     coverage, gaps = _sections(report)
     reasons = {r for s in (coverage, gaps) for r in _items(s, "reasons") if isinstance(r, str)}
-    if not (counts or coverage or gaps or report.get("restored") or report.get("restore_failed")):
+    if not (counts or coverage or gaps or "intent" in report or report.get("restored") or report.get("restore_failed")):
         return "empty"
     if report.get("historical") is True:
         return "historical"
@@ -98,6 +98,12 @@ def _state(report, counts, stale):
         return "stale"
     if counts["fail"] or "mismatch" in reasons:
         return "failed"
+    if "intent" in report:
+        intent = report.get("intent")
+        if isinstance(intent, dict) and any(isinstance(r, dict) and r.get("status") == "fail"
+                                            for r in _items(intent, "readings")):
+            return "failed"
+        return "partial"  # spatial hypotheses are not user confirmation
     # The absence of a coverage check (e.g. manual reassessment of prior goals)
     # must not certify the whole request, even when all measured rows match.
     target, revision = report.get("target"), report.get("revision")
@@ -127,11 +133,27 @@ def summarize_report(report, *, stale=False):
               (counts["unknown"], "未确认 {} 项", "{} unverified"),
               (len(spans), "未覆盖 {} 处", "{} uncovered"))
     parts = [(ch if zh else en).format(n) for n, ch, en in values if n]
+    if isinstance(report.get("intent"), dict):
+        intent = report["intent"]
+        stage = intent.get("stage")
+        if state == "partial":
+            if stage == "document":
+                title = "方案假设待确认" if zh else "Assumptions need review"
+            else:
+                title = "方案尚未发布" if zh else "Design not published"
+        if state == "failed" and stage == "candidate":
+            title = "候选方案有偏差" if zh else "Candidate mismatch"
+        if state in ("failed", "partial"):
+            checks = [r for r in _items(intent, "readings") if isinstance(r, dict)]
+            measured = sum(r.get("status") == "pass" for r in checks)
+            if checks:
+                parts.append((f"方案核对 {measured}/{len(checks)}" if zh
+                              else f"Design checks {measured}/{len(checks)}"))
     if state in ("restored", "restore_failed"):
         parts.insert(0, "候选结果" if zh else "Candidate")
     elif state == "stale":
         parts = ["旧结果仅供参考" if zh else "Previous readings only"]
-    elif state == "partial" and not spans and not counts["unknown"]:
+    elif state == "partial" and not spans and not counts["unknown"] and "intent" not in report:
         parts.append("仅限已列项目" if zh else "Listed checks only")
     return dict(state=state, title=title, detail=" · ".join(parts), total=sum(counts.values()),
                 passed=counts["pass"], failed=counts["fail"], unknown=counts["unknown"],

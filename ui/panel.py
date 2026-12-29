@@ -276,7 +276,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         # injected at the next LLM call boundary — not a second turn.
         if self._turn_active:
             if self._loop is not None and self._loop.queue_steering(text):
-                self._request_text += "\n" + text
+                from agent.request_scope import continued_request
+                self._request_text = continued_request(self._request_text, text)
                 self._append_user_msg(text)
                 self.text_input.clear()
                 self._append_system_msg(t("queued"))
@@ -498,7 +499,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             rejected = (action.kind != LoopActionKind.FINISH or
                         (action.kind == LoopActionKind.FINISH and not action.success
                          and not self._loop.stopped))
-            report = self._loop.review.report if self._loop.review else None
+            report = self._loop.design_report
             if (has_streaming_text and action.kind == LoopActionKind.FINISH and action.success and report
                     and summarize_report(report)["state"] != "verified" and action.from_stream):
                 reply = self._streaming_text
@@ -611,49 +612,59 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             "local_syntax": "local_syntax", "local_requires_plan": "local_requires_plan",
             "local_restate": "local_restate",
             "Max iterations reached.": "request_limit",
-            "design_stalled": "design_stalled",
+            "design_stalled": "design_stalled", "intent_limit": "intent_limit",
             "design_unconfirmed_check": "design_unconfirmed_check",
             "design_local_unconfirmed": "design_local_unconfirmed",
             "design_unknown": "design_unresolved", "design_fail": "design_discrepancy",
             "design_restored": "design_restored", "design_restore_failed": "design_restore_failed",
             "design_conflict": "design_conflict", "design_superseded": "design_superseded",
         }
-        if action.success and action.verified_count:
-            shown = t("design_measured_complete", count=action.verified_count)
+        latest = self._loop.design_report if self._loop else None
+        if action.success and (action.verified_count or action.planned_count):
+            shown = (t("intent_measured", count=action.planned_count) if action.planned_count
+                     else t("design_measured_complete", count=action.verified_count))
             self._controller.session.add_assistant_message({"content": shown})
         elif not action.success and action.summary in design_status:
             shown = t(design_status[action.summary])
+            if action.summary == "intent_limit" and latest:
+                from ui.intent_report import stopped_caption
+                shown = stopped_caption(latest.get("intent"))
             self._controller.session.add_assistant_message({"content": shown})
-        latest = self._loop.review.report if self._loop and self._loop.review else None
         # One host summary per report. Keep model context unchanged.
-        concise = bool(latest and (action.verified_count or action.summary in (
-            "design_unknown", "design_fail", "design_restored", "design_restore_failed")))
+        concise = bool(latest and (action.verified_count or action.planned_count or action.summary in (
+            "design_unknown", "design_fail", "design_restored", "design_restore_failed", "intent_limit")))
         if not action.from_stream and not concise:
             if action.success and latest and summarize_report(latest)["state"] != "verified":
                 self._defer_reply(shown)
             else:
                 self._append_agent_msg(shown)
         report = None
-        if self._loop and self._loop.review and self._loop.review.report:
-            report = self._loop.review.report
+        if latest:
+            report = latest
             self._append_design_report(dict(report, _caption=shown) if concise else report)
             persisted = {**report, "after": self._session.message_count()}
             if concise:
                 persisted["host_summary"] = True
-            if action.success and summarize_report(report)["state"] != "verified":
+            if action.success and not concise and summarize_report(report)["state"] != "verified":
                 persisted["defer_reply"] = True
             self._session.design_reports.append(persisted)
         if self._loop and self._loop.verification_notice and action.summary != "design_unconfirmed_check":
             key, values = self._loop.verification_notice
             self._append_system_msg(t(key, **values))
 
+        # A failed first attempt still needs a recognizable entry in the session
+        # list. Avoid storing errors or internal repair feedback as its label.
+        if action.success or not self._session.summary:
+            first = next((m["content"] for i, m in enumerate(self._session.messages, 1)
+                          if m.get("role") == "user" and i not in self._session.feedback
+                          and isinstance(m.get("content"), str)), "")
+            label = first.split("[image:", 1)[0].strip()[:72]
+            if label or action.success:
+                self._controller.session.update_summary(label or shown)
+
         if action.success:
             self._controller.result.success = True
             self._controller.result.summary = shown
-            # Store a recognizable task label rather than a generic completion string.
-            first = next((m["content"] for m in self._session.messages if m.get("role") == "user"
-                          and isinstance(m.get("content"), str)), "")
-            self._controller.session.update_summary(first.split("[image:", 1)[0].strip()[:72] or shown)
 
             # The tool already framed the geometry. Leave any subsequent
             # manual camera changes alone while the model finishes.

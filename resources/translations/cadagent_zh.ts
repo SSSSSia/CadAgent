@@ -1135,6 +1135,221 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:design_title -->
 </message>
 <message>
+<source>AI design assumptions</source>
+<translation>AI 设计假设</translation>
+<!-- key:intent_description -->
+</message>
+<message>
+<source>Created. {count} checks measured. Review assumptions.</source>
+<translation>已生成，实测 {count} 项。请确认假设。</translation>
+<!-- key:intent_measured -->
+</message>
+<message>
+<source>These checks cover the listed locations only. Unspecified choices need your review.</source>
+<translation>仅核对下列位置与关系。用户未明确的设计选择仍需确认。</translation>
+<!-- key:intent_scope -->
+</message>
+<message>
+<source>Recognized user requirements</source>
+<translation>已识别的用户明确要求</translation>
+<!-- key:intent_sources -->
+</message>
+<message>
+<source>The proposed spatial checks conflict</source>
+<translation>方案中的空间条件互相冲突</translation>
+<!-- key:intent_conflicting -->
+</message>
+<message>
+<source>The proposal omitted a requested spatial relationship</source>
+<translation>方案遗漏了用户要求的空间关系</translation>
+<!-- key:intent_relation_missing -->
+</message>
+<message>
+<source>Invalid design brief</source>
+<translation>设计方案的字段或数值无效</translation>
+<!-- key:intent_format -->
+</message>
+<message>
+<source>Proposed checks conflict with explicit dimensions</source>
+<translation>方案检查与明确尺寸冲突</translation>
+<!-- key:intent_reference_conflict -->
+</message>
+<message>
+<source>Reference calculated from the request. No model has been built.</source>
+<translation>以下参考值由请求中的尺寸计算得出，尚未建模。</translation>
+<!-- key:intent_reference_only -->
+</message>
+<message>
+<source>Proposed checks exceed design bounds</source>
+<translation>检查范围超出了方案外形</translation>
+<!-- key:intent_outside_plan -->
+</message>
+<message>
+<source>The plan was rejected before building. These coordinates are proposed inputs.</source>
+<translation>方案在建模前被拒。下列数值来自 AI 方案，尚无实体测量结果。</translation>
+<!-- key:intent_not_built -->
+</message>
+<message>
+<source>Allowed center range</source>
+<translation>球心允许范围</translation>
+<!-- key:intent_allowed -->
+</message>
+<message>
+<source>Unpublished candidate</source>
+<translation>未发布的候选结果</translation>
+<!-- key:intent_candidate -->
+</message>
+<message>
+<source>Document measurements</source>
+<translation>文档实测</translation>
+<!-- key:intent_live -->
+</message>
+<message>
+<source>No measured candidate</source>
+<translation>尚无实测结果</translation>
+<!-- key:intent_pending -->
+</message>
+<message>
+<source>Local correction</source>
+<translation>局部修复</translation>
+<!-- key:intent_repair -->
+</message>
+<message>
+<source>Solid count</source>
+<translation>实体数</translation>
+<!-- key:intent_solids -->
+</message>
+<message>
+<source>World bounds</source>
+<translation>世界坐标范围</translation>
+<!-- key:intent_bounds -->
+</message>
+<message>
+<source>Directional sections</source>
+<translation>方向截线</translation>
+<!-- key:intent_sections -->
+</message>
+<message>
+<source>Material crossed</source>
+<translation>穿过材料总长</translation>
+<!-- key:intent_crossed -->
+</message>
+<message>
+<source>Clear</source>
+<translation>畅通</translation>
+<!-- key:intent_clear -->
+</message>
+<message>
+<source>Mismatched directions</source>
+<translation>偏差方向</translation>
+<!-- key:intent_conflicts -->
+</message>
+<message>
+<source>Material</source>
+<translation>保留材料</translation>
+<!-- key:intent_filled -->
+</message>
+<message>
+<source>Empty region</source>
+<translation>留空区域</translation>
+<!-- key:intent_void -->
+</message>
+<message>
+<source>Opening</source>
+<translation>开口</translation>
+<!-- key:intent_opening -->
+</message>
+<message>
+<source>Enclosed void</source>
+<translation>封闭空腔</translation>
+<!-- key:intent_sealed_void -->
+</message>
+<message>
+<source>Same solid</source>
+<translation>同一实体</translation>
+<!-- key:intent_connected -->
+</message>
+<message>
+<source>Separate solids</source>
+<translation>分离实体</translation>
+<!-- key:intent_separated -->
+</message>
+<message>
+<source>Gap</source>
+<translation>净距</translation>
+<!-- key:intent_gap -->
+</message>
+<message>
+<source>Path clearance radius</source>
+<translation>通路净空半径</translation>
+<!-- key:intent_path -->
+</message>
+<message>
+<source>Boundary distance</source>
+<translation>距边界</translation>
+<!-- key:intent_clearance -->
+</message>
+<message>
+<source>No side wall</source>
+<translation>缺少侧壁</translation>
+<!-- key:intent_walls -->
+</message>
+<message>
+<source>Empty</source>
+<translation>无材料</translation>
+<!-- key:intent_air -->
+</message>
+<message>
+<source>Inside material</source>
+<translation>有材料</translation>
+<!-- key:intent_solid -->
+</message>
+<message>
+<source>Open to the exterior</source>
+<translation>通向外部</translation>
+<!-- key:intent_unsealed -->
+</message>
+<message>
+<source>Outside bounds</source>
+<translation>超出包围盒</translation>
+<!-- key:intent_outside -->
+</message>
+<message>
+<source>Point check only</source>
+<translation>仅检查点位</translation>
+<!-- key:intent_point_only -->
+</message>
+<message>
+<source>Radius</source>
+<translation>半径</translation>
+<!-- key:intent_radius -->
+</message>
+<message>
+<source>No reliable reading</source>
+<translation>无可靠读数</translation>
+<!-- key:intent_unknown -->
+</message>
+<message>
+<source>Checked against AI assumptions. Open the report for limits.</source>
+<translation>已按 AI 假设核对，范围见报告。</translation>
+<!-- key:intent_hypothesis -->
+</message>
+<message>
+<source>Design unconfirmed. Stopped without publishing.</source>
+<translation>方案未确认，已停止重试，未发布模型。</translation>
+<!-- key:intent_limit -->
+</message>
+<message>
+<source>Failed checks include {names}. Stopped without publishing.</source>
+<translation>{names}未通过核对，已停止重试，未发布模型。</translation>
+<!-- key:intent_limit_failed -->
+</message>
+<message>
+<source>, </source>
+<translation>、</translation>
+<!-- key:intent_separator -->
+</message>
+<message>
 <source>Partial results. Some requirements remain uncovered or unconfirmed. The full request is unverified.</source>
 <translation>仅为局部结果。仍有要求未覆盖或未确认，整项请求尚未核实。</translation>
 <!-- key:design_partial -->

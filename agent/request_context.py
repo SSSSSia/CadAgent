@@ -195,7 +195,8 @@ def _repair_schema(tool, creating):
                                   "parameters": {**params, "properties": fields, "required": []}}}
 
 
-def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=False, repair_op=""):
+def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=False, repair_op="",
+               intent=False, scoped=False, brief_only=False):
     """Build the native tool list in stable order, without mutating the catalog."""
     result = []
     for tool in TOOL_DEFINITIONS:
@@ -219,11 +220,33 @@ def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=F
             fields = {k: {"type": v["type"]} for k, v in params["properties"].items()}
             tool = {**tool, "function": {**fn, "parameters": {**params, "properties": fields},
                                         "description": "Python extension. The active document is the default."}}
+        if brief_only and name == "apply_features":
+            fn = tool["function"]
+            ticket = {"type": "object", "properties": {"base": {"type": "string"}},
+                      "additionalProperties": False, "required": ["base"]}
+            tool = {**tool, "function": {
+                **fn, "description": "Resend the corrected intent and repair.base to reuse the unevaluated graph.",
+                "parameters": {"type": "object", "required": ["repair"], "additionalProperties": False,
+                               "properties": {"repair": ticket}}}}
+        elif scoped and name == "apply_features":
+            fn = tool["function"]
+            repair_input = fn["parameters"]["properties"]["repair"]
+            tool = {**tool, "function": {**fn, "description": "Repair only the indicated draft inputs.",
+                                        "parameters": {"type": "object", "properties": {"repair": repair_input},
+                                                       "required": ["repair"], "additionalProperties": False}}}
+        if intent and name in ("apply_features", "execute_code"):
+            from core.design_intent import intent_schema
+            fn = tool["function"]
+            params = fn["parameters"]
+            fields = {"intent": intent_schema(), **params["properties"]}
+            tool = {**tool, "function": {**fn, "parameters": {
+                **params, "properties": fields, "required": ["intent", *params.get("required", [])]}}}
         result.append(tool)
     return result
 
 
-_DRAFT_HINT = re.compile(r"\nDraft ([0-9a-f]{12}) rejected, not committed\. Prefer apply_features [^\n]+")
+_DRAFT_HINT = re.compile(
+    r"\nDraft ([0-9a-f]{12}) rejected(?:, not committed\. Prefer|\. Use) apply_features [^\n]+")
 
 
 def compact_tool_results(messages, active_base, context):

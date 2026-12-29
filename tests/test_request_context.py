@@ -65,7 +65,7 @@ def test_negated_or_informational_export(text):
 
 def test_repair_details_load_only_for_the_failing_interface():
     loop, first = start("做一个实体")
-    full = wire_tools(names(first), detailed=True)
+    full = wire_tools(names(first), detailed=True, creating=True, intent=True)
     original = json.dumps(TOOL_DEFINITIONS)
     assert estimate_tokens(json.dumps(first.tools)) < estimate_tokens(json.dumps(full))
     assert first.token_used < estimate_tokens(system_prompt()) + estimate_tokens(original)
@@ -89,8 +89,12 @@ def test_wire_plan_has_all_operations_and_field_names_even_before_a_repair():
     assert node(True)["additionalProperties"] is False
 
 
-@pytest.mark.parametrize("request_text", ["创建长20宽30高40的实体", "画一个零件", "Draw a component"])
-def test_creation_is_bounded_by_the_published_host_state(request_text):
+@pytest.mark.parametrize("request_text,required", [
+    ("创建长20宽30高40的实体", ["plan"]),
+    ("画一个零件", ["intent", "plan"]),
+    ("Draw a component", ["intent", "plan"]),
+])
+def test_creation_is_bounded_by_the_published_host_state(request_text, required):
     def feature(action):
         return next(t["function"]["parameters"] for t in action.tools
                     if t["function"]["name"] == "apply_features")
@@ -106,7 +110,7 @@ def test_creation_is_bounded_by_the_published_host_state(request_text):
 
     for action in (first, retry):
         schema = feature(action)
-        assert schema["required"] == ["plan"] and "changes" not in schema["properties"]
+        assert schema["required"] == required and "changes" not in schema["properties"]
         assert operations(schema) == operations(full)
         assert all("plane" not in props for ops, _, props in operations(schema) if "cylinder" in ops)
     assert "changes" in feature(loop.handle_tool_results([edit()]))["properties"]
@@ -190,6 +194,9 @@ def test_wire_projection_expires_only_old_host_tickets_and_identical_document_su
     assert "012345abcdef" not in projected[2]["content"] and "[invalid_value]" in projected[2]["content"]
     assert "Current doc" not in projected[3]["content"] and "Host evidence" in projected[3]["content"]
     assert json.dumps(history) == prior
+    scoped = failed.replace(", not committed. Prefer", ". Use")
+    result = compact_tool_results([{"role": "tool", "content": scoped}], "", "")
+    assert "Draft expired." in result[0]["content"] and "012345abcdef" not in result[0]["content"]
 
 
 @pytest.mark.parametrize("mode", ["auto", "react"])
@@ -215,8 +222,9 @@ def test_missing_secondary_action_gets_one_restricted_retry(mode):
     assert "Finished." not in str(loop._controller.session.get_messages())
 
 
-def test_export_before_last_edit_or_a_printout_cannot_complete_a_task():
+def test_export_before_last_edit_or_a_printout_cannot_complete_a_task(monkeypatch):
     loop, _ = start("创建实体并导出 STEP")
+    monkeypatch.setattr(loop.intent, "fresh", lambda: True)  # isolate the export gate
     exported = evidence("export_step", "SUCCESS: Exported 1 objects to synthetic.step")
     loop.handle_tool_results([exported, edit(), evidence("execute_code", "OK: SUCCESS: Exported 1")])
     assert finish(loop).kind == Kind.CALL_LLM
@@ -234,8 +242,9 @@ def test_unavailable_output_or_failed_vision_never_succeeds():
     assert not finish(loop).success
 
 
-def test_wrong_camera_direction_needs_a_second_action_and_never_reopens_geometry():
+def test_wrong_camera_direction_needs_a_second_action_and_never_reopens_geometry(monkeypatch):
     loop, _ = start("创建实体并展示底视图")
+    monkeypatch.setattr(loop.intent, "fresh", lambda: True)  # isolate the view gate
     loop.handle_tool_results([edit(), evidence("set_view", "OK: View orientation=top, fit=true.")])
     retry = finish(loop)
     assert names(retry) == {"set_view"}

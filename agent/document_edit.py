@@ -10,16 +10,19 @@ from pathlib import Path
 # to a synchronous dispatch, including the tool's internal auto-fix retry.
 _REVIEW = ContextVar("cadagent_review", default=None)
 _DRAFTS = ContextVar("cadagent_drafts", default=None)
+_INTENT = ContextVar("cadagent_intent", default=None)
 _EDIT = ContextVar("cadagent_document_edit", default=None)
 
 
 @contextmanager
-def reviewing(review, drafts=None):
+def reviewing(review, drafts=None, intent=None):
     token = _REVIEW.set(review)
     draft_token = _DRAFTS.set(drafts)
+    intent_token = _INTENT.set(intent)
     try:
         yield
     finally:
+        _INTENT.reset(intent_token)
         _DRAFTS.reset(draft_token)
         _REVIEW.reset(token)
 
@@ -30,6 +33,10 @@ def current_review():
 
 def current_drafts():
     return _DRAFTS.get()
+
+
+def current_intent():
+    return _INTENT.get()
 
 
 def current_edit():

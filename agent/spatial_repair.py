@@ -1,0 +1,151 @@
+"""One speculative local rebuild at most, before touching a FreeCAD document."""
+from __future__ import annotations
+
+from agent import feature_model
+from core.coordinates import AXES
+from core.feature_plan import FeatureError, compile_plan, decode
+from core.spatial_checks import _bounds, measure_spatial
+from core.spatial_repair import align_output, propose, repair_focus
+
+
+def _expected(shape, spec):
+    """Prove that *only* the material in the measured correction can change."""
+    from FreeCAD import Vector
+    import Part
+
+    low, high = _bounds(shape)
+    if spec["kind"] == "bounds":
+        expected = shape.copy()
+        expected.translate(Vector(*(a-b for a, b in zip(spec["min"], low))))
+        return expected
+    axis, start = spec["axis"], spec["at"]
+    i = "XYZ".index(axis[1])
+    length = high[i]-start[i] if axis[0] == "+" else start[i]-low[i]
+    corridor = Part.makeCylinder(spec["radius"], length + 1, Vector(*start),
+                                 Vector(*AXES[axis.lstrip("+")]))
+    expected = shape.cut(corridor)
+    if expected.isNull() or not expected.isValid() or shape.Volume - expected.Volume <= 1e-7:
+        raise ValueError("No measurable local correction.")
+    return expected
+
+
+def _try_one(intent, model, evaluation, review, focus, failures):
+    from core.design_intent import explicit_relations
+
+    plan = decode(model.record)
+    if len(failures) == 1 and focus:
+        row = failures[0]
+        correction = propose(plan, row, focus, _bounds(model.shape))
+    elif any("at" in requirement for _, requirement in explicit_relations(intent.request)):
+        correction = align_output(plan, failures)
+        row = next((r for r in failures if r["spec"]["kind"] == "bounds"), None)
+    else:
+        return None
+    if not correction:
+        return None
+    revised, adjustment = correction
+    # A failed trial must not overwrite the original cached subgraphs.
+    trial = evaluation.fork()
+    targets = review.requirements.rows if review else ()
+    candidate = feature_model._build(revised, submitted=True, evaluation=trial, requirements=targets)
+    feature_model._confirm_geometry(candidate.shape, _expected(model.shape, row["spec"]))
+    if review:
+        feature_model.check_candidate(candidate, review)
+    readings = measure_spatial(candidate.shape, intent.brief)
+    if any(r["status"] != "pass" for r in readings):
+        return None
+    intent.readings = readings
+    intent.adjustments.append(adjustment)
+    candidate.local_summary = (f"Local correction {adjustment['node']}.{adjustment['path']} "
+                               f"{adjustment['before']} -> {adjustment['after']} mm. "
+                               "All spatial checks repeated.")
+    return candidate
+
+
+def _locate_material(model, spec, nodes):
+    """Trace a misplaced volume to a unique Boolean branch, never by feature name."""
+    from FreeCAD import Vector
+    import Part
+    from core.local_changes import _volume
+
+    ball = Part.makeSphere(spec["radius"], Vector(*spec["at"]))
+    total = _volume(ball)
+    tolerance = min(1e-6, total * 1e-5)
+
+    def material(name):
+        return _volume(ball.common(model.shapes[name]), allow_empty=True)
+
+    # Only a diagnostic hint. Do not infer a missing branch when neither
+    # operand reaches the region, or choose between overlapping contributors.
+    model_output = name = decode(model.record)["output"]
+    want = spec["kind"] == "filled"
+    for _ in range(8):
+        node = nodes[name]
+        if node["op"] not in ("cut", "union", "intersect"):
+            # An absent Boolean operation cannot be attributed to its stock.
+            return name if name != model_output else None
+        left, right = node["left"], node["right"]
+        a, b = material(left), material(right)
+        if node["op"] == "cut":
+            if want and abs(a-total) < tolerance and b > tolerance:
+                name, want = right, False
+            elif b < tolerance and want:
+                name = left
+            else:
+                return None
+        elif node["op"] == "union" and not want and (a > tolerance) != (b > tolerance):
+            name = left if a > tolerance else right
+        elif (node["op"] == "intersect" and want and
+              (abs(a-total) < tolerance) != (abs(b-total) < tolerance)):
+            name = right if abs(a-total) < tolerance else left
+        else:
+            return None
+    return None
+
+
+def _locate_failures(model, failures):
+    plan = decode(model.record)
+    nodes = {n["id"]: n for n in plan["nodes"]}
+    localized = []
+    for index, row in enumerate(failures):
+        spec = row["spec"]
+        if (index < 3 and row["status"] == "fail" and "radius" in spec and spec["kind"] in ("filled", "void")
+                and "location" not in row["measured"]):
+            try:
+                owner = _locate_material(model, spec, nodes)
+            except Exception:
+                owner = None
+            if owner:
+                row = {**row, "spec": {**spec, "node": owner}}
+        localized.append(row)
+    return repair_focus(plan, localized)
+
+
+def check_private(intent, model, args, evaluation, review):
+    failures = intent.check(model.shape)
+    if not failures:
+        return model
+    focus = _locate_failures(model, failures)
+    if evaluation and "plan" in args and not intent.trial_used:
+        intent.trial_used = True
+        try:
+            candidate = _try_one(intent, model, evaluation, review, focus, failures)
+        except Exception:
+            # Non-unique, out of scope, invalid B-rep, or uncertain equivalence:
+            # preserve the original failure and the editable draft.
+            candidate = None
+        if candidate:
+            return candidate
+    hint = ""
+    if intent.brief.data["solids"] == 1 and len(model.shape.Solids) > 1:
+        # Diagnose the earliest disconnected Boolean inputs in their own frame.
+        # An overlapping envelope alone cannot identify a physical connection.
+        try:
+            plan = decode(model.record)
+            feature_model._check_body_joins(compile_plan(plan), model.shapes, plan["output"], require_single=True)
+        except FeatureError as exc:
+            if exc.diagnostic["code"] == "disconnected_join":
+                hint = str(exc)[:900]
+        except Exception:
+            pass  # Optional localization must not hide the failed measurements.
+    raise intent.rejection(failures, focus=focus, hint=hint)

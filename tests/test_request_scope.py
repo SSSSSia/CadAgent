@@ -82,9 +82,10 @@ def test_explicit_finish_and_later_correction():
     assert unrequested_finish("no chamfers", "s.makeChamfer(2, e)") == "chamfer"
 
 
-def test_vision_outage_and_blocked_decoration_preserve_the_valid_edit():
+def test_vision_outage_and_blocked_decoration_preserve_the_valid_edit(monkeypatch):
     loop = _loop("old state")
     loop.start("draw a part and visually inspect it")
+    monkeypatch.setattr(loop.intent, "fresh", lambda: True)  # spatial review is simulated here
     assert not loop.tool_restriction("capture_view", "{}")
     loop.update_document_context("measured new state")
     action = loop.handle_tool_results([

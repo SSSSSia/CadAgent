@@ -283,7 +283,10 @@ class _PanelInspectionMixin:
             item.pop("_request", None)
         else:
             review = self._loop.review if self._loop and self._turn_active else None
+            intent = getattr(self._loop, "intent", None) if self._turn_active else None
             live = review.live if review else None
+            if intent and intent.live:
+                live = intent.live
             target = item.get("target")
             identity = ""
             if live and not item.get("restored"):
@@ -298,7 +301,9 @@ class _PanelInspectionMixin:
                     self._watch_index = index
             elif not target and _status(item)["state"] == "verified":
                 item["stale"] = True
-            if review and not item.get("stale") and review.text == self._request_text:
+            if intent and intent.request == self._request_text:
+                item["_request"] = self._request_text
+            elif review and not item.get("stale") and review.text == self._request_text:
                 item["_request"] = self._request_text
                 self._draft_index = index
         with QtCore.QSignalBlocker(self.report_combo):
@@ -326,7 +331,7 @@ class _PanelInspectionMixin:
         elif state["state"] in ("stale", "restore_failed"):
             text = state["title"]
         elif self._note_to_link is not None:
-            text = t("read_partial")
+            text = t("intent_hypothesis" if item.get("intent") and state["state"] == "partial" else "read_partial")
         c = self._get_colors()
         link = escape(t("design_historical" if past else "chat_report"))
         links = [f'<a style="color:{c.button_primary}" href="checks:{index}">{link} ›</a>']
@@ -334,7 +339,11 @@ class _PanelInspectionMixin:
             links.append(f'<a style="color:{c.button_primary}" href="reply:{self._note_to_link}">'
                          f'{escape(t("read_agent"))}</a>')
             self._note_to_link = None
-        body = escape(text) + "　" if text else ""
+        # Keep multiple actions together on narrow docks, including restored turns.
+        available = self.chat_display.viewport().width() - 40  # text frame, document and table margins
+        width = self.chat_display.fontMetrics().horizontalAdvance(f"{text}　{link} ›")
+        separator = "<br>" if len(links) > 1 or width > available else "　"
+        body = escape(text) + separator if text else ""
         self._insert_html(
             f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
             f'<td style="padding:11px 6px 16px;color:{c.text}">{body}'

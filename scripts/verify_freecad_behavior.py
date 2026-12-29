@@ -1851,6 +1851,8 @@ def main():
         run_replay_checks(_report, workdir)
         from verify_body_joins import run_body_checks
         run_body_checks(_report)
+        from verify_spatial import run_spatial_checks
+        run_spatial_checks(_report)
     finally:
         _close_all_documents()
         logging.shutdown()  # release the temporary log file before Windows deletes it

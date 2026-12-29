@@ -16,6 +16,10 @@ class Evaluation:
     nodes: list = field(default_factory=list)
     shapes: dict = field(default_factory=dict)
 
+    def fork(self):
+        """Share immutable shapes, never the mutable index of a rejected trial."""
+        return Evaluation(nodes=self.nodes.copy(), shapes=self.shapes.copy())
+
     def start(self, nodes):
         dirty = changed_nodes(self.nodes, nodes)
         self.nodes = nodes
@@ -50,9 +54,15 @@ class DraftStore:
 
     def clear(self):
         self.base = self.operation = self.signature = ""
+        self.focus = ()
+        self.brief_pending = False
         self._document = self._version = self._encoded = self._evaluation = None
 
     def reject(self, plan, doc, evaluation, diagnostic):
+        if self.focus:
+            # Keep the last buildable graph and its authorization boundary.
+            # A failed trial may not widen or move the allowed inputs.
+            return
         self.clear()
         try:
             encoded = candidate_json(plan)
@@ -62,6 +72,10 @@ class DraftStore:
             self._document = doc
             self._encoded = encoded
             self._evaluation = evaluation
+            self.brief_pending = diagnostic.get("code") == "invalid_intent"
+            self.focus = tuple(diagnostic.get("focus", ()))
+            if self.focus and not self.local_fields():
+                self.focus = ()
             self.operation = diagnostic.get("operation", "")
             if not self.operation:
                 self.operation = next((n["op"] for n in plan["nodes"] if n["id"] == diagnostic.get("node")), "")
@@ -83,11 +97,49 @@ class DraftStore:
             self.clear()
             raise FeatureError("stale_repair", "Active document or output changed. Refresh the model.",
                                "repair.base")
-        return repair_plan(self._encoded, patch), self._evaluation
+        if self.brief_pending:
+            if set(patch) != {"base"}:
+                raise FeatureError("repair_scope", "Resubmit the corrected intent and the draft id only.",
+                                   "repair")
+            return json.loads(self._encoded), self._evaluation
+        plan = repair_plan(self._encoded, patch)
+        if self.focus:
+            from core.spatial_repair import check_patch
+            check_patch(json.loads(self._encoded), plan, self.focus)
+            return plan, self._evaluation.fork()
+        return plan, self._evaluation
+
+    def local_fields(self):
+        """Bounded hints. Never advertise a driver used outside the selected inputs."""
+        if not self.focus:
+            return []
+        from core.feature_bindings import bindings
+        from core.spatial_repair import outside_drivers
+        plan = json.loads(self._encoded)
+        shared = outside_drivers(plan, self.focus)
+        candidates = []
+        for row in bindings(plan):
+            if row["node"] not in self.focus or row["driver"] in shared:
+                continue
+            if row["coefficient"] is not None:
+                candidates.append({k: row[k] for k in ("node", "path", "value", "driver")})
+        return candidates[:12]
 
     def hint(self):
         if not self.base:
             return ""
+        if self.brief_pending:
+            return (f'\nDraft {self.base} rejected. Use apply_features with '
+                    f'{{"repair":{{"base":"{self.base}"}},"intent":{{...}}}}. '
+                    'Send the entire corrected intent only. The graph has not run and will be reused.')
+        if self.focus:
+            return (f'\nDraft {self.base} rejected. Use apply_features with '
+                    f'{{"repair":{{"base":"{self.base}","params":{{"DRIVER":0}}}}}} or repair.edits '
+                    'for a literal input. Only change local numeric inputs of: ' + ", ".join(self.focus)
+                    + '. Apply edits to the original rejected inputs, not a failed trial. '
+                    'Keep other branches, parameter links, output and criteria unchanged. '
+                    + 'Resolved inputs (driver=null means literal): '
+                    + json.dumps(self.local_fields(), ensure_ascii=False, separators=(",", ":")))
         return (f'\nDraft {self.base} rejected, not committed. Prefer apply_features with '
                 f'{{"repair":{{"base":"{self.base}","edits":[{{"node":"ID","path":"field","value":0}}]}}}}. '
                 'Use real node ids and inputs, e.g. origin[1]. Use repair.params for named values, '

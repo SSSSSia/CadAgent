@@ -7,6 +7,7 @@ import re
 
 from ui.report_state import MEASUREMENT_KINDS, report_rows, rollback_failed, summarize_report
 from ui.strings import t
+from ui.intent_report import render_intent
 from ui.theme import ThemeColors
 
 
@@ -79,14 +80,15 @@ def render_design_report(report: dict, colors: ThemeColors, *, compact=False, st
         complete = state == "verified"
         color = colors.status_idle if complete else colors.status_error
         label = t("design_covered" if complete else "design_partial")
-        if not (compact and not complete and labels):
+        if not (compact and not complete and (labels or report.get("intent"))):
             title += f'<br><span style="color:{color};">{escape(label)}</span>'
     for key in labels:
         if (key == "design_rollback_unknown" and notice) or (key == "gap_stale" and state == "stale"):
             continue
         title += f'<br><span style="color:{colors.status_error};">{escape(t(key))}</span>'
+    hypotheses = render_intent(report.get("intent"), colors, past=past)
     if not rows:
-        return f"<p><b>{title}</b></p>"
+        return f"<p><b>{title}</b></p>" + hypotheses
     measured_header = t("design_candidate" if notice else "design_measured")
     html = ['<table width="100%" cellspacing="0" cellpadding="5">']
     if compact:
@@ -143,4 +145,4 @@ def render_design_report(report: dict, colors: ThemeColors, *, compact=False, st
             f'<tr valign="top"><td>{original}</td><td>{actual}</td>'
             f'<td>{mark}</td></tr>'
         )
-    return "".join(html) + "</table>"
+    return "".join(html) + "</table>" + hypotheses

@@ -43,7 +43,8 @@ def _isolated_home(root):
     sys.path.insert(0, str(root / "src"))
 
 
-def run(root, preview=None, editor_preview=None, models_only=False, examples=None, panel_only=False, dark=False):
+def run(root, preview=None, editor_preview=None, models_only=False, examples=None, panel_only=False, dark=False,
+        intent_only=False):
     # FreeCAD adds the installed Mod directories to sys.path when imported.
     # Pin the isolated packages first.
     import agent
@@ -71,6 +72,7 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
         if callable(step):
             step = step(payload)
         if step == "steering":
+            resume.clear()
             waiting.set()
             if not resume.wait(10):
                 raise TimeoutError("Steering message did not reach the panel")
@@ -252,11 +254,12 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
 
     panel_module.dispatch_panel_tool = inspect_dispatch
 
-    def send(request, actions, *, success=True, steer="", measured=False, stalled=False, local_edit=False):
+    def send(request, actions, *, success=True, steer="", measured=False, stalled=False, local_edit=False,
+             planned=False):
         # No simulated summary is supplied on a local stop. Any additional
         # request or premature stop is a test failure.
         steps.extend(actions)
-        if not (measured or stalled or local_edit):
+        if not (measured or stalled or local_edit or planned):
             steps.append(None)
         first_message = panel._session.message_count()
         first_request = len(requests)
@@ -329,6 +332,14 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     def t_usage(usage):
         from ui.strings import t
         return t("turn_layers", estimate=sum(usage.last_layers.values()), **usage.last_layers)
+
+    def spatial_checks():
+        from verify_spatial_ui import verify_spatial_ui
+        panel_module.dispatch_panel_tool = original_dispatch
+        verify_spatial_ui(panel, send, preview)
+
+    if intent_only:
+        return spatial_checks()
 
     def execute(code):
         return ("execute_code", {"description": "Geometry test", "code": code})
@@ -1301,6 +1312,7 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     run_panel_checks(panel, lambda: (len(requests), len(extractions), len(captures)), preview)
     from verify_inspection_view import verify_inspection_view
     verify_inspection_view(panel, preview)
+    spatial_checks()
 
 
 if __name__ == "__main__":
@@ -1309,6 +1321,7 @@ if __name__ == "__main__":
     parser.add_argument("--preview")
     parser.add_argument("--dark", action="store_true", help="Use a dark Qt palette in the isolated GUI.")
     parser.add_argument("--panel-only", action="store_true", help="Run local evidence and activity checks only.")
+    parser.add_argument("--intent-only", action="store_true", help="Run only design and spatial review GUI checks.")
     parser.add_argument("--models-only", action="store_true", help="Run only native and assembly GUI checks.")
     parser.add_argument("--examples", type=Path, help="New directory for the synthetic FCStd examples.")
     parser.add_argument("--editor-preview", help="Save the isolated live parameter dialog to a new PNG.")
@@ -1319,7 +1332,8 @@ if __name__ == "__main__":
         home = Path(directory)
         _isolated_home(home)
         try:
-            run(home, args.preview, args.editor_preview, args.models_only, args.examples, args.panel_only, args.dark)
+            run(home, args.preview, args.editor_preview, args.models_only, args.examples, args.panel_only, args.dark,
+                args.intent_only)
         finally:
             import FreeCAD
             if FreeCAD.GuiUp:

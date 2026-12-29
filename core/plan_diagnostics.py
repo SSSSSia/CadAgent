@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from itertools import islice
 
-from core.feature_plan import _FIELDS
+from core.feature_plan import _FIELDS, _finite, FeatureError
 
 
 def _identifier(value):
@@ -62,6 +62,50 @@ def _scalars(node, fields):
             adjacent = value.get("adjacent")
             if isinstance(adjacent, dict):
                 yield "reference.adjacent.radius", adjacent.get("radius")
+
+
+def _numeric_issue(value):
+    if value is None:
+        return ""  # also used for absent optional fields
+    if isinstance(value, str):
+        if value.startswith("$") and _identifier(value[1:]):
+            return ""
+        return "formula_string" if any(x in value for x in "$*/+-()") else "string"
+    if isinstance(value, dict):
+        terms = value.get("terms")
+        if (value.keys() - {"terms", "offset"} or not isinstance(terms, dict)
+                or not 1 <= len(terms) <= 128):
+            return "invalid_terms"
+        numbers = [*terms.values(), value.get("offset", 0)]
+    else:
+        numbers = [value]
+    try:
+        for v in numbers:
+            _finite(v, "number")
+    except FeatureError:
+        return "non_numeric"
+    return ""
+
+
+def invalid_inputs(plan, *, limit=12):
+    """Batch independent invalid scalar slots so one retry can address all of them."""
+    if not isinstance(plan, dict) or type(limit) is not int or limit <= 0:
+        return []
+    nodes = plan.get("nodes")
+    if not isinstance(nodes, list) or len(nodes) > 128:
+        return []
+    findings = []
+    for i, node in enumerate(nodes):
+        if not isinstance(node, dict) or not isinstance(node.get("op"), str) or node["op"] not in _FIELDS:
+            continue
+        label = _label(node.get("id")) or f"nodes[{i}]"
+        for path, value in _scalars(node, _FIELDS[node["op"]]):
+            issue = _numeric_issue(value)
+            if issue:
+                findings.append(dict(path=label + "." + path, issue=issue))
+                if len(findings) == min(12, limit):
+                    return findings
+    return findings
 
 
 def _parameters(node, fields):

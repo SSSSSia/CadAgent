@@ -124,7 +124,7 @@ _P_FEATURES = _P_FEATURE_EDIT + _P_GRAPH
 _P_GRAPH_WIRE = """\
 One connected acyclic graph, valid unique ids, output id, up to 128 nodes and params. \
 Numeric inputs accept numbers, "$name" or {"terms":{"name":0.5},"offset":1} for half plus one. \
-Use bare ids for edges. World XYZ mm. Default origin zero. \
+All weights and offset are literal numbers. Use bare ids for edges. World XYZ mm. Default origin zero. \
 box anchor min (default), base (bottom center), center. \
 cylinder uses two end centers start/end alone, or positive height along signed axis (default Z) \
 from base (default) or midpoint anchor center. Check actual cutter penetration. \
@@ -294,7 +294,7 @@ TOOL CALLING FORMAT — you MUST use this exact format:
 # ---------------------------------------------------------------------------
 
 def system_prompt(react=False, available_tools=None, *, bounded=False, compact=False, python_help=False,
-                  creating=False, repair=False):
+                  creating=False, repair=False, scoped=False, brief_only=False):
     """Use the same host capabilities for tool lists, instructions and examples."""
     if available_tools is None:
         enabled = _TOOLS
@@ -323,9 +323,12 @@ def system_prompt(react=False, available_tools=None, *, bounded=False, compact=F
     elif compact and not react:
         tools = f"This host provides only: {names}.\n\n"
     if compact:
+        missing = ("When dimensions are unspecified, build a provisional design with reasonable assumptions. "
+                   "Ask only for essential information that cannot be inferred. " if creating else
+                   "Ask for missing essential dimensions. ")
         rules = (
-            "Implement only the request. Work in world mm. Ask for missing essential dimensions. "
-            "Use [mark] object and point exactly. Keep presentation and inspection read-only. "
+            "Implement only the request. Work in world mm. " + missing
+            + "Use [mark] object and point exactly. Keep presentation and inspection read-only. "
             "Never add unrequested features or cosmetic edits. Correct failures by changing approach. "
             "Only host comparisons against original requirements establish compliance. "
             "Parameters, topology, images and stdout are not dimensional evidence. "
@@ -346,6 +349,11 @@ def system_prompt(react=False, available_tools=None, *, bounded=False, compact=F
             features = ("apply_features: prefer repair on the latest rejected graph. Only set changed "
                         "inputs by node id and path. Keep other nodes. Use a new full plan to change topology. "
                         "Do not mix request forms.\n" + grammar)
+        if scoped:
+            features = ("Use apply_features with repair only. Use the current base and existing numeric "
+                        "inputs of the identified nodes. Do not replace the plan or change formulas.\n")
+        if brief_only:
+            features = "apply_features: supply complete corrected intent with only repair.base.\n"
         if bounded:
             features = ('Use apply_features with changes only, e.g. {"changes":{"width":60}}. '
                         'One successful patch per bounded request.\n')

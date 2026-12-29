@@ -84,7 +84,7 @@ _RESTART = re.compile(
     r"replace (?:the |this |current |existing )*(?:part|model|design|object)|replace with)\b", re.I,
 )
 _CREATE = re.compile(
-    r"^(?:请|帮我|再|现在|麻烦|\s)*(?:创建|生成|绘制|建一个|做一个|画|设计)|"
+    r"^(?:请|帮我|给我|再|现在|麻烦|\s)*(?:创建|生成|构建|制作|绘制|(?:建|做)(?:一?个|一?件|一?组)|画|设计)|"
     r"^\s*(?:please )?(?:create|make|build|draw|design)\b", re.I,
 )
 _EDIT = re.compile(
@@ -204,6 +204,11 @@ def active_instruction(text: str) -> str:
         r"(?:不要|不用|无需|不必|不允许|别|禁止|\b(?:do not|don't|never|without)\b)[^，,。.;；\n]*",
         "", text, flags=re.I
     ).strip()
+
+
+def restarts_design(text: str) -> bool:
+    """An explicit restart starts a fresh task even inside one chat turn."""
+    return bool(_RESTART.search(active_instruction(text)))
 
 
 def classify_revision(text: str) -> str:

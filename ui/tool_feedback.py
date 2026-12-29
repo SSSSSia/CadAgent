@@ -60,6 +60,8 @@ _ISSUES = {
     **dict.fromkeys(("measurement_unavailable", "comparison_failed"), "measurement"),
     **dict.fromkeys(("protected_change", "preservation_unknown"), "protect"),
     "unresolved_requirement": "requirement",
+    "invalid_intent": "intent", "frozen_intent": "intent", "spatial_mismatch": "spatial",
+    "repair_scope": "scope", "published_design": "permission",
     "limit": "limit",
     "rollback_failed": "rollback",
     "invalid_profile": "profile",
@@ -69,6 +71,12 @@ _ISSUES = {
 
 # Each pair is the short diagnosis and a suggested action in one language.
 _REMEDIES = {
+    "intent": (("设计方案不完整或已锁定", "首次建模需给出设计假设和可测条件，重试时保留原方案。"),
+               ("Brief missing or locked", "Include assumptions and measurable checks before building. Keep them on retry.")),
+    "spatial": (("空间关系未通过核对", "按实测位置核对材料分布、开口方向与实体连接。"),
+                ("Spatial check unresolved", "Check material, opening direction and connectivity at the measured positions.")),
+    "scope": (("超出局部修复范围", "只调整失败特征的独立数值输入，保留其他分支和参数联动。"),
+              ("Outside repair scope", "Change independent inputs of the affected feature and preserve other branches.")),
     "graph": (("特征依赖有误", "核对节点名、上游引用和最后的输出，排除重复、孤立或循环依赖。"),
               ("Invalid dependencies", "Check node names, upstream inputs and output. Remove duplicates, orphans and cycles.")),
     "parameter": (("参数与特征未对应", "核对参数名，确保参数已声明且有特征使用。"),
@@ -136,6 +144,7 @@ _REMEDIES = {
 _ADDRESS = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*|\[[0-9]{1,3}\]){0,6}")
 _PATH_FIELDS = frozenset("""
     plan nodes id op input output params changes repair base edits document regions min max
+    intent assumptions solids checks at to gap
     origin anchor size axis start end height radius angle count step profile plane distance
     offset left right reference direction position adjacent kind terms
 """.split())

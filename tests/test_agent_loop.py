@@ -556,7 +556,7 @@ class TestExecuteCodeTracking:
         assert action.kind == LoopActionKind.FINISH
         assert action.success is True
 
-    def test_execute_code_called_then_ok_allows_finish(self):
+    def test_execute_code_ok_alone_cannot_replace_planned_measurements(self):
         loop, ctrl = _make_loop(mode="tool_calling", context="Box 10x10x10")
         loop.start("make a box")
         tc = _tool_call()
@@ -568,7 +568,7 @@ class TestExecuteCodeTracking:
         data = _llm_response(content="All done.", finish_reason="stop")
         action = loop.handle_stream_done(data, True)
         assert action.kind == LoopActionKind.FINISH
-        assert action.success is True
+        assert not action.success and action.summary == "design_unknown"
 
     def test_non_execute_code_tool_does_not_set_flag(self):
         loop, _ = _make_loop(mode="tool_calling")

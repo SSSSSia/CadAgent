@@ -23,10 +23,10 @@ from core.text_utils import strip_markdown
 from core.logger import log_info, log_warning, log_quiet
 from agent.code_fixes import (
     bind_cadquery_imports, cadquery_import_guard,
-    error_hint, pre_validate_code, unsupported_cq_call, vessel_floor_warning,
+    error_hint, pre_validate_code, unsupported_cq_call,
 )
 from agent.assembly import assemble_links
-from agent.document_edit import DocumentEdit, current_drafts, current_review, managed_kind
+from agent.document_edit import DocumentEdit, current_drafts, current_intent, current_review, managed_kind
 from agent.feature_drafts import Evaluation
 from agent import feature_model
 from agent.verification import GeometryChecks, GeometryResult, verify_geometry
@@ -583,16 +583,34 @@ def update_feature_parameters(state: dict, changes: dict, *, regions=None) -> st
 
 def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, regions=None) -> str:
     global _LAST_MODEL
+    intent = current_intent()
+    drafts = current_drafts()
     if structured:
         from core.feature_request import decode_request
         try:
             args, request_form = decode_request(args_json)
         except feature_model.FeatureError as exc:
             return feature_model.Rejection(exc)
+    elif intent:
+        from core.feature_request import load_unique
+        try:
+            args = load_unique(args_json)
+        except feature_model.FeatureError as exc:
+            return feature_model.Rejection(exc)
     else:
         args = _parse_args(args_json)
     if not isinstance(args, dict):
         return "ERROR: Tool arguments must be a JSON object."
+    if "intent" in args and not intent:
+        return "ERROR: No creation brief requested. Do not include intent in this operation."
+    if intent and structured and request_form == "changes":
+        return feature_model.Rejection(feature_model.FeatureError(
+            "invalid_request", "A creation requires a complete plan, not edits to existing parameters.", "changes"),
+            drafts=drafts)
+    if drafts and drafts.focus and (not structured or request_form != "repair"):
+        return feature_model.Rejection(feature_model.FeatureError(
+            "repair_scope", "Fix only the current draft before attempting a replacement.", "repair"),
+            drafts=drafts)
     if not structured and "code" not in args:
         # Malformed tool-call arguments (e.g. the ReAct parser's last-resort
         # wrapper) — tell the model exactly how to resend (S2-A12)
@@ -623,6 +641,24 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                 "Use /graph to continue editing a native copy or /assembly update for its links. "
                 "Use verify_geometry for measurements.")
     review = current_review()
+    deferred = None
+    if intent and drafts and drafts.brief_pending:
+        if not structured or request_form != "repair":
+            return feature_model.Rejection(feature_model.FeatureError(
+                "repair_scope", "The previous graph is cached. Only correct intent.", "repair"), drafts=drafts)
+        try:
+            deferred = drafts.resume(args.pop("repair"), target_doc)
+        except feature_model.FeatureError as exc:
+            return feature_model.Rejection(exc, drafts=drafts)
+    if intent:
+        supplied = "intent" in args
+        try:
+            intent.bind(args, review)
+        except feature_model.FeatureError as exc:
+            if (supplied and not intent.brief and drafts and not deferred and structured
+                    and "plan" in args and target_doc is FreeCAD.ActiveDocument):
+                drafts.reject(args["plan"], target_doc, Evaluation(), exc.diagnostic)
+            return feature_model.Rejection(exc, drafts=drafts)
     local_changes = getattr(review, "local_changes", None)
     if getattr(review, "edit_regions", None) or local_changes is not None:
         if not structured or "changes" not in args or target_doc != FreeCAD.ActiveDocument:
@@ -643,12 +679,13 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
     binding_note = ""
     keep_drivers = bool(review and review.live and review.operation != "remove")
     driver_guard = None
-    drafts = current_drafts()
     if drafts is not None and (not structured or request_form != "repair"):
         drafts.clear()
     if structured:
         evaluation = None
-        if request_form == "repair":
+        if deferred:
+            args["plan"], evaluation = deferred
+        elif request_form == "repair":
             if not drafts or not drafts.base or regions is not None:
                 return feature_model.Rejection(feature_model.FeatureError(
                     "stale_repair", "No rejected graph for this turn. Use a full plan.", "repair.base"))
@@ -666,6 +703,9 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
             if local_changes is not None and not review.preview_matches(model.shape):
                 raise feature_model.FeatureError("protected_change", "Local preview did not confirm all "
                                                  "targets and preserved features. No changes made.", "output")
+            if intent:
+                from agent.spatial_repair import check_private
+                model = check_private(intent, model, args, evaluation, review)
             if review is not None and not review.guarded:
                 feature_model.check_candidate(model, review)
         except Exception as exc:
@@ -727,6 +767,7 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
     namespace = _build_exec_namespace(target_doc if target_doc else FreeCAD.ActiveDocument, checks)
 
     edit = DocumentEdit(FreeCAD, target_doc)
+    existing = {obj.ID for obj in target_doc.Objects} if intent and not model and target_doc else set()
     snapshot_path = None
 
     def discard_tentative_snapshot():
@@ -739,6 +780,8 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         try:
             edit.rollback()
         except Exception as exc:
+            if intent:
+                intent.restoration_failed = True
             log_warning(f"Could not roll back CAD edit: {exc}")
             if snapshot_path:
                 _note_undo_frame(False)
@@ -813,18 +856,13 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                 parts[0] = "OK: Inspection only. No document edit."
             if evidence:
                 parts.append(str(evidence))
+            elif edited and intent:
+                parts.append("Use the host measurements, not self-reported values.")
             elif edited and review is not None:
                 parts.append("Use the host's design target statuses for this edit. "
                              "Only verify additional requirements or resolve a specific discrepancy.")
             else:
                 parts.append("No target constraints verified. Use verify_geometry for a comparison.")
-
-        # Source-text heuristics cannot establish properties of the resulting
-        # solid. Only measured results can veto a document edit.
-        hint = vessel_floor_warning(code, description)
-        if hint and parts[0].startswith("OK:"):
-            warnings = True
-            parts.append("Unverified source hint (check the geometry): " + hint)
 
         # Surface fillet/chamfer edge statistics: skipped edges used to be
         # silent, so a partly-dressed model looked finished (S11-R3).
@@ -878,7 +916,26 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                             target, driver_guard):
                         review.rolled_back(rejected, "Graph not restored")
                     return GeometryResult.protected_rejection(rejected["rows"], review.restoration_failed)
+            measured = None
+            if edited and intent:
+                try:
+                    if any(key not in edit.before and doc is not target
+                           for key, doc in FreeCAD.listDocuments().items()):
+                        raise ValueError("A single planned result cannot leave auxiliary documents open.")
+                    measured = intent.tentative(target, checks.output, model, review, existing=existing)
+                    output_name = measured["target"]
+                except Exception as exc:
+                    error = rollback()
+                    rejected = GeometryResult("FAIL: Planned geometry not accepted. " + str(exc)
+                                              + (" " + error if error else " Edit rolled back."))
+                    if isinstance(exc, feature_model.FeatureError):
+                        rejected.diagnostic = exc.diagnostic.copy()
+                    return rejected
             edit.commit()
+            if measured:
+                intent.committed(measured)
+                parts.append(f"Host measured {len(intent.readings)} AI design checks on {output_name}. "
+                             "State assumptions and limits. This does not certify the whole request.")
             _save_user_vars(namespace)
             if edited:
                 _LAST_MODEL = model

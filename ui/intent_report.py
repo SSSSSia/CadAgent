@@ -1,0 +1,183 @@
+"""Plain-text summaries of AI assumptions and spatial measurements for the Qt report."""
+from __future__ import annotations
+
+from html import escape
+import math
+
+from ui.strings import t
+
+
+_KINDS = {"solids", "bounds", "filled", "void", "sealed_void", "opening", "connected", "separated", "sections"}
+
+
+def _number(value):
+    if type(value) in (float, int) and math.isfinite(value):
+        return f"{value:.8g}"
+    raise ValueError("No reading")
+
+
+def _point(value):
+    if not isinstance(value, list) or len(value) != 3:
+        raise ValueError("Invalid point")
+    return "(" + ", ".join(map(_number, value)) + ")"
+
+
+def _target(spec):
+    kind = spec["kind"]
+    if kind not in _KINDS:
+        raise ValueError("Unknown check")
+    label = t("intent_" + kind)
+    if kind == "solids":
+        return label + " " + _number(spec["count"])
+    if kind == "bounds":
+        return label + " " + _point(spec["min"]) + " → " + _point(spec["max"]) + " mm"
+    parts = [label, _point(spec["at"])]
+    if kind == "sections":
+        for field, key in (("material", "intent_solid"), ("clear", "intent_clear")):
+            if spec[field]:
+                parts.extend([t(key), ", ".join(spec[field])])
+        return " ".join(parts)
+    if "to" in spec:
+        parts.extend(["→", _point(spec["to"])])
+    if "axis" in spec:
+        parts.append(str(spec["axis"]))
+    if "radius" in spec:
+        parts.extend([t("intent_radius"), _number(spec["radius"]), "mm"])
+    else:
+        parts.append(t("intent_point_only"))
+    if "gap" in spec:
+        parts.extend([t("intent_gap"), _number(spec["gap"]), "mm"])
+    return " ".join(parts)
+
+
+def _actual(data):
+    if "reason" in data:
+        return t("intent_unknown")
+    if data.get("location") == "outside_bounds":
+        return t("intent_outside")
+    if "count" in data:
+        return _number(data["count"])
+    if "min" in data:
+        return _point(data["min"]) + " → " + _point(data["max"]) + " mm"
+    if "material_lengths" in data:
+        lengths = data["material_lengths"]
+        readings = ", ".join(f"{k} {_number(v)}" for k, v in lengths.items())
+        if not readings:
+            return t("intent_unknown")
+        result = t("intent_crossed") + " (mm) " + readings
+        if data.get("conflicts"):
+            result += " · " + t("intent_conflicts") + " " + ", ".join(data["conflicts"])
+        return result
+    if "same_solid" in data:
+        return t("intent_connected" if data["same_solid"] else "intent_separated")
+    if "gap" in data:
+        return t("intent_gap") + " " + _number(data["gap"]) + " mm"
+    if "at" in data:
+        return " / ".join(_actual(data[k]) for k in ("at", "to"))
+    parts = []
+    if "sealed" in data:
+        parts.append(t("intent_sealed_void" if data["sealed"] else "intent_unsealed"))
+    if "path_clearance" in data:
+        parts.append(t("intent_path") + " " + _number(data["path_clearance"]) + " mm")
+    elif "material" in data and not parts:
+        parts.append(t("intent_solid" if data["material"] else "intent_air"))
+    if data.get("missing_walls"):
+        parts.append(t("intent_walls") + " " + ", ".join(data["missing_walls"]))
+    if "clearance" in data and "path_clearance" not in data:
+        parts.append(t("intent_clearance") + " " + _number(data["clearance"]) + " mm")
+    return " · ".join(parts) or t("intent_unknown")
+
+
+def _items(data, key):
+    items = data.get(key)
+    return items if isinstance(items, list) else []
+
+
+def stopped_caption(data):
+    """Only describe failed candidate probes. Never infer a failure from an unknown."""
+    if isinstance(data, dict) and data.get("stage") == "candidate":
+        labels = []
+        for row in _items(data, "readings"):
+            if not isinstance(row, dict) or row.get("status") != "fail":
+                continue
+            spec = row.get("spec")
+            kind = spec.get("kind") if isinstance(spec, dict) else None
+            if isinstance(kind, str) and kind in _KINDS and kind not in labels:
+                labels.append(kind)
+        if labels:
+            return t("intent_limit_failed", names=t("intent_separator").join(t("intent_" + k) for k in labels[:3]))
+    return t("intent_limit")
+
+
+def render_intent(data, colors, *, past=False):
+    if not isinstance(data, dict):
+        return ""
+    stage = data.get("stage")
+    title = {"candidate": "intent_candidate", "document": "intent_live", "stale": "gap_stale"}
+    muted = colors.status_idle
+    html = []
+    if stage == "pending" and (issues := _items(data, "reference_conflicts")):
+        html.append("<p><b>" + t("intent_reference_conflict") + "</b><br>" + t("intent_reference_only") + "</p>")
+        for issue in issues[:13]:
+            try:
+                target = escape(_target(issue["spec"]))
+                actual = escape(_actual(issue["reference"]))
+                html.append(f'<p>{target}<br><span style="color:{muted}">{actual}</span></p>')
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+                continue
+        return "".join(html)
+    if issues := _items(data, "witness_bounds"):
+        html.append("<p><b>" + t("intent_outside_plan") + "</b><br>" + t("intent_not_built") + "</p>")
+        for issue in issues[:24]:
+            try:
+                point = _point(issue["point"])
+                radius = _number(issue["radius"])
+                allowed = _point(issue["min"]) + " → " + _point(issue["max"])
+                html.append(f'<p>{point} · {t("intent_radius")} {radius} mm'
+                            f'<br><span style="color:{muted}">{t("intent_allowed")} {allowed} mm</span></p>')
+            except (TypeError, ValueError, KeyError, OverflowError):
+                continue
+        return "".join(html)
+    if stage == "pending" and data.get("issue"):
+        issue = data.get("issue")
+        key = ("intent_conflicting" if issue in ("overlap", "gap", "duplicate", "count") else
+               "intent_relation_missing" if issue == "missing_relation" else "intent_format")
+        return "<p><b>" + t(key) + "</b><br>" + t("intent_pending") + "</p>"
+    sources = [escape(s) for s in _items(data, "sources") if isinstance(s, str)]
+    if sources:
+        html.append("<p><b>" + t("intent_sources") + "</b><br>" + " · ".join(sources) + "</p>")
+    html.append('<p style="margin-top:8px"><b>' + t("intent_description") + "</b>")
+    for note in _items(data, "assumptions"):
+        if isinstance(note, str):
+            html.append("<br>• " + escape(note))
+    html.append(f'<br><span style="color:{muted}">{t("intent_scope")}</span></p>')
+    html.append("<p><b>" + t(title.get(str(stage), "intent_pending")) + "</b></p>")
+    for event in _items(data, "adjustments"):
+        if not isinstance(event, dict):
+            continue
+        try:
+            path = escape(f'{event["node"]}.{event["path"]}')
+            display = _point if isinstance(event["before"], list) else _number
+            change = display(event["before"]) + " → " + display(event["after"])
+            html.append(f'<p>{t("intent_repair")} · {path} {change} mm</p>')
+        except (ValueError, OverflowError, KeyError, TypeError):
+            continue
+    html.append('<table width="100%" cellspacing="0" cellpadding="5">')
+    rows = [r for r in _items(data, "readings") if isinstance(r, dict)]
+    rows.sort(key=lambda r: r.get("status") == "pass")
+    for i, row in enumerate(rows):
+        try:
+            expected = escape(_target(row["spec"]))
+            actual = escape(_actual(row["measured"]))
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+            expected, actual = "—", t("intent_unknown")
+        status = row.get("status")
+        if status not in ("pass", "fail") or not actual or actual == t("intent_unknown"):
+            status = "unknown"
+        color = muted if past or status == "unknown" else (
+            colors.status_success if status == "pass" else colors.status_error)
+        mark = t("design_" + status)
+        bg = colors.preview_bg if i % 2 == 0 else colors.chat_bg
+        html.append(f'<tr><td bgcolor="{bg}"><b style="color:{color}">{mark}</b>　{expected}'
+                    f'<br><span style="color:{muted}">{t("design_measured")}</span>　{actual}</td></tr>')
+    return "".join(html) + "</table>"

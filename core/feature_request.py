@@ -28,7 +28,7 @@ def _unique(pairs):
     return result
 
 
-def _loads(raw):
+def load_unique(raw):
     try:
         return json.loads(raw, strict=False, object_pairs_hook=_unique)
     except FeatureError:
@@ -43,12 +43,12 @@ def decode_request(raw):
     Only move fields with a unique destination. Never ignore an unknown field,
     supply a missing value, concatenate plans or resolve a conflicting pair.
     """
-    args = _loads(raw)
+    args = load_unique(raw)
     if not isinstance(args, dict):
         _reject("invalid_root", "Arguments must be one object.")
     if any(not isinstance(args.get(k, ""), str) for k in _META):
         _reject("invalid_metadata", "Optional document and description must be strings.")
-    keys = args.keys() - _META
+    keys = args.keys() - _META - {"intent"}
     if "repair" in keys:
         if keys != {"repair"} or "document" in args:
             _reject("mixed", "Repair only the current draft. Do not specify a document or mix request forms.")
@@ -69,7 +69,7 @@ def decode_request(raw):
     plan = args["plan"]
     form = "plan"
     if isinstance(plan, str):
-        plan = _loads(plan)
+        plan = load_unique(plan)
         form = "encoded_plan"
     if not isinstance(plan, dict):
         _reject("invalid_plan_type", "plan must be one object.", "plan")

@@ -131,12 +131,17 @@ def _difference(shape, tool):
     return volume
 
 
+def material_reference(spec, bores):
+    """A private shape for fully located literal material. Never infer missing data."""
+    if not valid_material({k: v for k, v in spec.items() if k not in ("source", "inherited")}):
+        raise ValueError("Incomplete material specification")
+    return _drill(_stock(spec["regions"]), bores)
+
+
 def measure_material(shape, spec, bores):
     """Do not infer intended hole positions or sizes from the candidate."""
-    if not valid_material({k: v for k, v in spec.items() if k not in ("source", "inherited")}):
-        return dict(status="unknown", measured="缺少可复核的材料范围")
     try:
-        reference = _drill(_stock(spec["regions"]), bores)
+        reference = material_reference(spec, bores)
         _solid(shape)
         if len(shape.Solids) != len(reference.Solids):
             return dict(status="fail", measured=f"预期 {len(reference.Solids)} 个实体，实测 {len(shape.Solids)} 个")

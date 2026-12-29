@@ -588,7 +588,7 @@ SPATIAL_CASES = (
             "prompt": "创建长方体，最小角点 (-18,6,-5)，沿 XYZ 正方向的尺寸为42×30×26 mm。"
                       "从中减去最小角点为 (-10,12,1)、尺寸24×14×12 mm 的长方体，形成封闭空腔。",
             "fixture": {"intent": {"solids": 1, "assumptions": [],
-                                   "checks": [dict(kind="cavity", at=[2, 19, 7], radius=5),
+                                   "checks": [dict(kind="sealed_void", at=[2, 19, 7], radius=5),
                                               dict(kind="filled", at=[2, 19, 18], radius=2)]},
                         "plan": {"nodes": [
                             dict(id="a", op="box", origin=[-18, 6, -5], size=[42, 30, 26]),

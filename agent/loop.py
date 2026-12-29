@@ -26,11 +26,13 @@ from agent.completion import VerificationProgress, completion_coverage, review_g
 from agent.request_context import (
     compact_tool_results, output_only, requested_capability, requested_outputs, update_outputs, wire_tools,
 )
-from agent.request_scope import inspection_request, read_only, requests_edit, unrequested_finish, view_only
+from agent.request_scope import continued_request, inspection_request, read_only, requests_edit, unrequested_finish, view_only
 from agent.tool_defs import GEOMETRY_EDIT_TOOLS, TOOL_DEFINITIONS
 from agent.verification import GeometryResult, comparison_fields, measure_design
 from agent.design_review import DesignReview, needs_review
 from agent.feature_drafts import DraftStore
+from agent.intent_review import IntentReview
+from core.design_intent import needs_intent
 from agent.design_state import capture_design, same_output
 from agent.semantic_edit import resolve_protected_edit
 from core.design_requirements import classify_revision
@@ -85,6 +87,7 @@ class FinishAction(LoopActionBase):
     from_stream: bool = False
     iterations: int = 0
     verified_count: int = 0
+    planned_count: int = 0
 
 
 _ACTION_FOR_KIND = {
@@ -182,6 +185,7 @@ class AgentLoop:
         self._inspection_target = ""
         self.review = None
         self.drafts = DraftStore()
+        self.intent = None
         self._checks = VerificationProgress()
         self.local_edit = False
         self._last_incomplete = None
@@ -218,11 +222,27 @@ class AgentLoop:
         self._context = context
 
     @property
+    def design_report(self):
+        original = self.review.report if self.review else None
+        return self.intent.report(original) if self.intent else original
+
+    def _plan_creation(self):
+        self.intent = None
+        if self._read_only or self._bounded or self.review and self.review.guarded:
+            return
+        if not self._open_creation() and not (self.review and needs_review(self._request)
+                                              and classify_revision(self._request) not in ("edit", "preserve")):
+            return
+        numeric = self.review and any(row.get("kind") != "unknown" for row in self.review.requirements.rows)
+        if needs_intent(self._request, dimensional=bool(numeric)):
+            self.intent = IntentReview(self._request)
+
+    @property
     def verification_notice(self):
         """UI message key and arguments based only on this turn's tool evidence."""
         if self._pending_verification is not None:
             return "verification_incomplete", {}
-        if self.review and self.review.report:
+        if self.design_report:
             return None  # the detailed table supersedes the single-call notice
         if self._verified:
             return "verification_checked", self._verified
@@ -249,6 +269,17 @@ class AgentLoop:
                 return "ERROR: Local edit already committed. Verify or report the result."
         if self.review and self.review.guarded and name == "undo_last":
             return "ERROR: Protected revision. Retry from the accepted geometry without undoing it."
+        if self.intent and self.intent.restoration_failed:
+            return "ERROR: Document restoration unconfirmed. Stop editing and inspect the document."
+        if self.intent and self.intent.live and name in GEOMETRY_EDIT_TOOLS:
+            return "ERROR: The planned output was published. Use read-only tools or finish."
+        if (self.intent and not self.intent.live and (self.intent.brief or self.drafts.base)
+                and name in ("verify_geometry", "capture_view", "export_step")):
+            return "ERROR: No published result yet. The draft is private. Use the host's rejection measurements."
+        if self.drafts.brief_pending and name == "execute_code":
+            return "ERROR: Submit the revised intent with the current repair.base first."
+        if self.drafts.focus and name == "execute_code":
+            return "ERROR: A local draft repair is pending. Use apply_features with repair."
         if self._vision_unavailable and name in ("capture_view", "analyze_image"):
             return "ERROR: Vision unavailable for this turn. Use the measured geometry."
         if not requested_capability(name, self._request):
@@ -285,7 +316,11 @@ class AgentLoop:
             self._output_retry = False
             self._clean_edit_target = ""
             text = self._steering.pop(0)
-            self._request += "\n" + text
+            self._request = continued_request(self._request, text)
+            restarting = self._request == text
+            if (self.review and self.review.restoration_failed) or (self.intent and self.intent.restoration_failed):
+                self._controller.session.add_user_message(text)
+                continue
             try:
                 _, regions = split_bounds(text)
             except ValueError:
@@ -302,9 +337,12 @@ class AgentLoop:
                 if inspect and re.search(r"\d", text):
                     self.review = self._new_review(text, inspection=True)
             elif needs_review(text) or requests_edit(text):
-                if self.review and not self.review.inspection:
+                if restarting:
+                    self._published = False
+                    self.review = self._new_review(text) if needs_review(text) else None
+                elif self.review and not self.review.inspection:
                     self.review.steer(text)
-                else:
+                elif not (self.intent and not self.intent.live and not needs_review(text)):
                     self.review = self._new_review(text)
                 self._execute_code_called = False
                 self._last_quality_passed = None
@@ -319,6 +357,12 @@ class AgentLoop:
                 self._view_ok = False
                 self._read_only = read_only(text) or self._view_only or inspect
             self._controller.session.add_user_message(text)
+            if (self.intent and self.intent.live and not self._read_only
+                    and not needs_review(text) and not requests_edit(text)):
+                # A request for an explanation or delivery does not grant a
+                # second publication, or erase the live result's evidence.
+                continue
+            self._plan_creation()
 
     def _new_review(self, text, inspection=False):
         return DesignReview(text, self._measure, capture=self._capture,
@@ -350,7 +394,10 @@ class AgentLoop:
             self._drain_steering()
             if fields.get("success"):
                 fields.update(success=False, from_stream=False, summary="design_superseded")
-        if self.review and self.review.restoration_failed:
+        if fields.get("success") and self.intent and not self.intent.fresh():
+            self._controller.session.discard_rejected_summary()
+            fields.update(success=False, from_stream=False, summary="design_unknown", verified_count=0, planned_count=0)
+        if (self.review and self.review.restoration_failed) or (self.intent and self.intent.restoration_failed):
             fields.update(success=False, from_stream=False, summary="design_restore_failed")
         if self.review and self.review.report:
             self.review.report["gaps"] = self._gaps()
@@ -360,6 +407,9 @@ class AgentLoop:
                 coverage["complete"] = False
                 coverage["reasons"].append("turn_incomplete")
             self.review.report["coverage"] = coverage
+        if self.intent and self.intent.live:
+            # Do not carry a replaced model's accepted targets into a new creation.
+            self._controller.session.design_state = {}
         if fields.get("success") and self.review and not self._read_only:
             self._controller.session.design_state = self.review.accepted_state()
         self.drafts.clear()
@@ -391,6 +441,7 @@ class AgentLoop:
             available = self._available_tools
             allowed = {"apply_features", "verify_geometry", "set_view"}
             self._available_tools = allowed if available is None else available & allowed
+        self._plan_creation()
         self._refresh_system_prompt()
         self._turn_start = self._controller.session.message_count()
         self._controller.session.add_user_message(original)
@@ -433,6 +484,8 @@ class AgentLoop:
         # --- Always: document context ---
         if self._context:
             parts.append(f"\nCURRENT DOCUMENT CONTEXT:\n{self._context}")
+        if self.intent:
+            parts.append(self.intent.context(brief_only=self.drafts.brief_pending))
         if self.review:
             parts.append(self.review.context())
             if self.review.report:
@@ -473,7 +526,10 @@ class AgentLoop:
         # iteration 0 is start(); the first prepare_llm_call and a same-turn
         # ReAct switch both observe iteration 1. Keep the checklist through
         # that first model call (S8-R6).
-        if self.drafts.base:
+        if self.drafts.brief_pending:
+            parts.append("\nOnly resubmit the corrected intent with repair.base=" + self.drafts.base +
+                         ". The unexecuted plan is cached. Do not repeat its nodes or parameters.")
+        elif self.drafts.base:
             parts.append("\nOnly the last rejected plan can be repaired. Its current repair.base is "
                          + self.drafts.base + ". Keep its unaffected nodes and parameter bindings.")
         elif self._creating_graph():
@@ -525,6 +581,8 @@ class AgentLoop:
 
         # Safe boundary: queued steering input joins the next request
         self._drain_steering()
+        if self.intent and self.intent.restoration_failed:
+            return self._finish_action(success=False, summary="design_restore_failed", iterations=self._iteration)
         if self._scope_invalid:
             return self._finish_action(success=False, summary="local_restate", iterations=self._iteration)
         if self.review:
@@ -545,7 +603,9 @@ class AgentLoop:
         enabled = self._refresh_system_prompt()
         tools = None if self._mode == "react" else wire_tools(
             enabled, bounded=self._bounded, detailed=self._repair_tool == "apply_features",
-            creating=self._creating_graph(), repair=bool(self.drafts.base), repair_op=self.drafts.operation)
+            creating=self._creating_graph(), repair=bool(self.drafts.base), repair_op=self.drafts.operation,
+            intent=bool(self.intent and not self.intent.brief), scoped=bool(self.drafts.focus),
+            brief_only=self.drafts.brief_pending)
         messages = self._controller.session.get_messages()
         boundary = self._turn_start
         compacted = boundary > 1 and boundary < len(messages)
@@ -597,6 +657,10 @@ class AgentLoop:
             msg = choice.get("message") or {}
             text = msg.get("content") if not msg.get("tool_calls") and choice.get("finish_reason") == "stop" else ""
             self.review.accept_proposal(text)
+            # Extraction can resolve an initially unknown dimensional request.
+            # Choose the tool contract from grounded targets before the first
+            # build, not the provisional rows from the start of the turn.
+            self._plan_creation()
             return self.prepare_llm_call()
         if not choices:
             # Malformed/empty API response — never index blindly (S2-A10)
@@ -794,7 +858,8 @@ class AgentLoop:
             # geometry verdict instead of forcing a needless rebuild.
             if ex.result.startswith(("ERROR: Camera-only request.", "ERROR: Read-only request.")):
                 continue
-            if self._last_quality_passed and ex.result.startswith("ERROR: Unrequested "):
+            if (self._last_quality_passed and ex.result.startswith(
+                    ("ERROR: Unrequested ", "ERROR: The planned output was published."))):
                 continue
 
             if ex.tool_name == "undo_last" and not ex.is_error:
@@ -889,6 +954,25 @@ class AgentLoop:
     def _after_batch(self, executions):
         """Decide before the next request consumes a call or iteration budget."""
         self._checks.observe(executions)
+        if self.intent:
+            if self.intent.restoration_failed:
+                return self._finish_action(success=False, summary="design_restore_failed", iterations=self._iteration)
+            if self.intent.failures >= 3 and not self.intent.live:
+                return self._finish_action(success=False, summary="intent_limit", iterations=self._iteration)
+            if self.intent.brief and self.intent.live and self._checks.repeats < 2:
+                # Close only a clean creation. A plan summary is explicitly
+                # partial, never the complete-user-requirements shortcut.
+                if (self._clean_edit_target == self.intent.live["target"] and not self._missing_outputs()
+                        and self._pending_verification is None and not self.intent.needs_reply()
+                        and executions and all(not ex.is_error and ex.tool_name in GEOMETRY_EDIT_TOOLS
+                                               and getattr(ex.result, "edited", False) for ex in executions)):
+                    allowed, _ = self._check_quality_gate()
+                    if allowed:
+                        count = len(self.intent.readings)
+                        return self._finish_action(
+                            success=True, iterations=self._iteration, planned_count=count,
+                            summary=f"Created. {count} design checks measured. Assumptions need review.")
+                return None
         if self.review and self.review.rejected and not self._gaps()["repairable"]:
             return self._finish_action(success=False, summary="design_restored", iterations=self._iteration)
         if (self.review and self.review.report and not self.review.rejected and not self._read_only
@@ -940,7 +1024,7 @@ class AgentLoop:
                 and requests_edit(self._request) and classify_revision(self._request) == "replace")
 
     def _supplementary_check(self):
-        return bool(self._pending_verification is not None and self._open_creation()
+        return bool(self._pending_verification is not None and (self._open_creation() or self.intent and self.intent.live)
                     and self._clean_edit_target and not self._missing_outputs()
                     and self._last_quality_passed is True)
 
@@ -962,7 +1046,8 @@ class AgentLoop:
             re.search(r"python|cadquery|cq\.|assemble_links|装配|\bassembly\b", self._request, re.I))
         template = system_prompt(self._mode == "react", enabled, bounded=self._bounded, compact=True,
                                  python_help=python_help, creating=self._creating_graph(),
-                                 repair=bool(self.drafts.base))
+                                 repair=bool(self.drafts.base), scoped=bool(self.drafts.focus),
+                                 brief_only=self.drafts.brief_pending)
         self._controller.session.set_system_prompt(
             template.replace("{context}", self._build_context())
         )
@@ -1081,11 +1166,10 @@ class AgentLoop:
             msg = reason
         else:
             hint = f"\nFix: {fix_hint}" if fix_hint else ""
-            msg = (
-                f"CAD QUALITY GATE: {reason}{hint}\n\n"
-                "Use apply_features for supported edits or execute_code for other geometry. "
-                "Create or fix the requested geometry before claiming completion."
-            )
+            tools = [name for name in ("apply_features", "execute_code") if not self.tool_restriction(name, "{}")]
+            instruction = "Use " + " or ".join(tools) + ". " if tools else ""
+            msg = (f"CAD QUALITY GATE: {reason}{hint}\n\n" + instruction
+                   + "Create or fix the requested geometry before claiming completion.")
         self._controller.session.add_feedback(msg)
         log_info(f"Quality gate blocked FINISH: {reason[:100]}")
         return self.prepare_llm_call()
@@ -1120,8 +1204,6 @@ class AgentLoop:
             "negative volume": "NEGATIVE_VOLUME",
             "dimension": "DIMENSION_SUSPICIOUS",
             "no active document": "NO_DOCUMENT",
-            "cannot hold liquid": "OPEN_VESSEL",
-            "flat slab": "OPEN_VESSEL",
         }
         for phrase, code in nl_map.items():
             if phrase in summary_lower and code in QUALITY_FIX_MAP:

@@ -14,6 +14,8 @@ _VIEW = re.compile(
     r"|^(?:底|俯|仰|主|前|后|左|右|等轴测)视图[。！! ]*$", re.I,
 )
 _EDIT = re.compile(
+    r"^(?:请|帮我|给我|再|现在|麻烦|\s)*(?:做|建)(?:一?个|一?件|一?组)(?!说明|介绍|分析|报告|总结|测量|检查|对比|截图)|"
+    r"^(?:请|帮我|给我|再|现在|麻烦|\s)*构建|"
     r"新建|建模|创建|生成|制作|修改|画|绘制|增加|添加|打孔|钻孔|切削|拉伸|改成|改为|"
     r"(?:删除|去掉|移除|填平)(?=[^，。,;\n]*(?:孔|槽|特征|实体|零件|对象|圆角|倒角))|"
     r"\b(?:create|make|draw|build|change|add|remove|delete|edit|modify|cut|drill)\b",
@@ -57,6 +59,14 @@ def requests_edit(request: str) -> bool:
     if read_only(text) or re.match(r"^(?:如何|怎样|怎么|为什么|how (?:to|do|can)|why\b)", text, re.I):
         return False
     return bool(_EDIT.search(text))
+
+
+def continued_request(previous: str, message: str) -> str:
+    """Keep chat history separate from active design and delivery authority."""
+    from core.design_requirements import restarts_design
+    if requests_edit(message) and restarts_design(message):
+        return message
+    return previous + "\n" + message
 
 
 def inspection_request(request: str) -> bool:

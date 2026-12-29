@@ -31,11 +31,17 @@ class Rejection(str):
         message = ("ERROR: Feature plan rejected before editing. "
                    f"[{details['code']}] {details['path']}: {exc}")
         issues = []
+        invalid = []
         if plan is not None and details["code"] in {
                 "invalid_plan", "invalid_value", "unknown_field", "missing_parameter", "missing_node",
                 "duplicate_node", "unused_node", "cycle", "unsupported_operation"}:
-            from core.plan_diagnostics import reference_issues
+            from core.plan_diagnostics import invalid_inputs, reference_issues
             issues = reference_issues(plan)
+            invalid = invalid_inputs(plan)
+            if invalid:
+                message += ("\nFix all invalid numeric slots together. No arithmetic strings. "
+                            'Use a number, "$name" or {"terms":{"name":-0.5},"offset":1}. '
+                            + json.dumps(invalid, ensure_ascii=False, separators=(",", ":")))
             if issues:
                 message += "\nRepair all listed references together. Node ids are bare. Declare "
                 message += "numeric params before using $name or bare keys in terms.\n"
@@ -45,6 +51,7 @@ class Rejection(str):
         result = super().__new__(cls, message)
         result.diagnostic = details.copy()
         result.reference_issues = issues
+        result.invalid_inputs = invalid
         if drafts and drafts.base:
             result.repair_base = drafts.base
             result.draft_signature = drafts.signature
@@ -106,14 +113,14 @@ def _intervals(shape):
         return "unavailable"
 
 
-def _check_body_joins(nodes, shapes, output):
+def _check_body_joins(nodes, shapes, output, *, require_single=False):
     """Check new single-body unions before a later addition can mask a failed join.
 
     A group of tools used on the right of a cut, or a pattern of instances,
     may legitimately remain separate. Only follow the material of the output.
     Saved plans are replayed with their original semantics.
     """
-    if len(shapes[output].Solids) != 1:
+    if len(shapes[output].Solids) != 1 and not require_single:
         return  # Final multibody results have their own quality and assembly rules.
     body = {output}
     by_id = {n["id"]: n for n in nodes}
@@ -143,7 +150,9 @@ def _check_body_joins(nodes, shapes, output):
                     sources.append(f"Check {key}: stock XYZ {_intervals(stock)}, cutter XYZ {_intervals(tool)}.")
             raise FeatureError(
                 "disconnected_join",
-                f"{name}: {a} and {b} remain separate. A later operation masks this. {detail} "
+                f"{name}: {a} and {b} remain separate. "
+                + ("Expected a single solid. " if require_single else "A later operation masks this. ")
+                + detail + " "
                 + " ".join(sources) + " Check cut direction and anchors. If a bridge is intentional, "
                 "join it first and then add the other body. Keep requested dimensions.",
                 name, node=name, operation=op,
@@ -298,6 +307,10 @@ def check_candidate(model, review):
     A partial or unknown measurement never becomes a pass. The normal post-edit
     review of the actual document remains authoritative.
     """
+    check_targets(model.shape, review, decode(model.record)["output"])
+
+
+def check_targets(shape, review, output):
     from core.design_checks import measure_requirements
 
     specs = [{k: v for k, v in row.items() if k not in ("source", "inherited")}
@@ -305,11 +318,10 @@ def check_candidate(model, review):
     if not specs:
         return
     failures = []
-    for target, measured in zip(specs, measure_requirements(model.shape, specs), strict=True):
+    for target, measured in zip(specs, measure_requirements(shape, specs), strict=True):
         if measured["status"] == "fail":
             failures.append(f"Expected {json.dumps(target, ensure_ascii=False)}, measured {measured['measured']}")
     if failures:
-        output = decode(model.record)["output"]
         raise FeatureError("target_mismatch", " | ".join(failures[:4]) +
                            ". Correct the plan and resubmit it. No document was changed.",
                            "output", node=output)
