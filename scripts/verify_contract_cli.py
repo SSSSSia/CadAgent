@@ -55,9 +55,16 @@ def verify_cli(report):
         assert unknown["reason"] == "uncovered_request" and not unknown["rows"]
         assert invoke(2, "--reference", "target.brep")["reason"] == "self_reference"
         invoke(2, "--reference", "target.brep", candidate="extra")
+        data = (root/"target.brep").read_bytes()
+        for broken in (data[:-300], data + data, data + b"invalid"):
+            (root/"broken.brep").write_bytes(broken)
+            assert invoke(2, "--request", request, candidate="broken")["reason"] == "invalid_candidate"
         diff, = invoke(1, "--reference", "target.brep", candidate="moved")["rows"]
         assert diff["missing_mm3"] > 0 and math.isclose(diff["missing_mm3"], diff["extra_mm3"])
         assert diff["largest_missing"][0]["min_mm"][0] == 21 and diff["largest_extra"]
+        localized = invoke(1, "--request", request, candidate="moved")["rows"][0]
+        assert localized["largest_missing"] and localized["largest_extra"]
+        assert localized["largest_extra"][0]["min_mm"][1] < localized["largest_missing"][0]["min_mm"][1]
         report(True, "Read-only CLI verified a real bore, detected a matched-mass relocation and refused partial evidence")
 
         spec = dict(version=1, requirements=[dict(kind="extent", axis="X", value=32),

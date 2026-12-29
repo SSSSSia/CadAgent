@@ -94,6 +94,28 @@ Available tools (8)
 5. Choose **Update** to add instructions while a turn is running or **Stop** to interrupt it. Use **Parameters** to rebuild with different inputs and **Undo** to restore a snapshot.
 6. Use **•••** for session management and settings. Select a saved conversation from the dropdown.
 
+### Local construction and independent acceptance
+
+In an empty workspace or empty document, try “新建长方体，最小角点(-2,3,-4)，XYZ尺寸32×18×24。从(30,9,5)沿-X钻半径2.5、深9的盲孔。” Then send “仅把盲孔深度改成 12 毫米，其余保持不变。”
+
+For a fully specified subset of Chinese requests, CadAgent constructs an editable feature graph locally. It compares material, holes and declared relations with the request before and after publication. Supported operations include world-space blocks, cylinders defined by endpoints, ordered booleans, centered end projections and blind axial drilling at explicit entries. Equal-valued drivers require a unique geometric match. Ambiguity, extra instructions or an occupied document leave creation to the usual agent flow, which can call a model.
+
+Select one whole output object in the tree and open **CAD tools → Independent geometry check…**. Choose the full construction text, a JSON specification, or an independent BREP in the same world frame. A change check also needs the pre-edit BREP. Use trusted local inputs and new names for exports. The report's candidate digest corresponds to the BREP exported from this dialog. Acceptance covers only the declared checks.
+
+A script or an external agent such as Codex or Claude Code can export a candidate BREP and check it against independently maintained inputs. Run this from the plugin directory with FreeCAD Python. The command opens no document and needs no model settings.
+
+```powershell
+..\..\bin\python.exe -I -B -X utf8 scripts/check_cad_contract.py --brep candidate.brep --spec checks.json
+```
+
+This example `checks.json` checks only the solid count and the stated bore group.
+
+```json
+{"version":1,"requirements":[{"kind":"solid_count","value":1},{"kind":"bore_group","axis":"X","diameter":5,"depth":9,"count":1,"through":false,"positions":[{"Y":9,"Z":5}],"entry":{"side":"max","value":30}}]}
+```
+
+Use `--request "complete construction text"` or `--reference expected.brep` in place of `--spec checks.json`. The JSON verdict and exit code cover the supplied conditions only. Exit 0 means verified, 1 means a measured mismatch, and 2 means unconfirmed, including unsupported text. See the [versioned data contract and bounded edit example](adr/0002-independent-geometry-checks.md).
+
 ### Reading the panel
 
 The top strip shows the current verification state. A verified result covers the recognized requirements backed by measurements. Editing or moving the object, changing the active document, or reopening a conversation leaves earlier readings available for reference. Measure again before using them.

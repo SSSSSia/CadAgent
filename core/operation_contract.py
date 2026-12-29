@@ -14,7 +14,7 @@ import re
 from core.explicit_dimensions import _LENGTH, _factor, global_length_scale
 from core.material_requirements import valid_material
 from core.region_dimensions import (
-    _CORNERS, _DIAGONAL, _FACE, _POINT, _SIZE, _VAL, _face, _values,
+    _CORNERS, _DIAGONAL, _FACE, _POINT, _SIZE, _VAL, _face, _point_pair, _values,
 )
 
 _AXES = "XYZ"
@@ -106,6 +106,11 @@ class _Cursor:
         _require(len(numbers) == count)
         return numbers
 
+    def pair(self, first, second):
+        a, b = _point_pair(first, second, self.scale)
+        _require(len(a) == len(b) == 3)
+        return _finite(a), _finite(b)
+
     def length(self, raw):
         n, = self.values(raw)
         _require(n > 0)
@@ -131,7 +136,7 @@ class _Cursor:
             self.take(",")
         for pattern in (_CORNERS, _DIAGONAL):
             if m := self.take(pattern):
-                lo, hi = (self.values(m[k], 3) for k in ("low", "high"))
+                lo, hi = self.pair(m["low"], m["high"])
                 if pattern is _DIAGONAL:
                     lo, hi = list(map(min, lo, hi)), list(map(max, lo, hi))
                 _require(noun or self.take(rf"的?{_BOX}"))
@@ -167,7 +172,7 @@ class _Cursor:
         path = self.take(rf"(?:轴线|轴心线|中心轴线|两端(?:面)?圆心)(?:分别)?(?:为|是|从|由|[:：=])?"
                          rf"({_POINT})(?:到|至|与|和|,)({_POINT})")
         _require(path)
-        a, b = self.values(path[1], 3), self.values(path[2], 3)
+        a, b = self.pair(path[1], path[2])
         _require(math.dist(a, b) > 1e-5)
         return dict(type="cylinder", start=a, end=b, radius=radius)
 

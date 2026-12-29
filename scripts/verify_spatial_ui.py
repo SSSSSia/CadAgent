@@ -338,6 +338,10 @@ def verify_spatial_ui(panel, send, preview):
         App.closeDocument(doc.Name)
         doc = App.newDocument("SignedEndCondition")
         _verify_termination_ui(panel, send, preview, doc)
+        switch_test_session()
+        App.closeDocument(doc.Name)
+        doc = App.newDocument("ScopedInputs")
+        _verify_numbered_ui(panel, send, doc)
     finally:
         panel.pages.setCurrentIndex(0)
         App.closeDocument(doc.Name)
@@ -586,6 +590,56 @@ def _verify_clearance_ui(panel, send, preview, doc):
     print("PASS retained cut recovered from 112 mm3 refill with live rear and segment measurements", flush=True)
 
 
+def _verify_numbered_ui(panel, send, doc):
+    import json
+    import Part
+    from FreeCAD import Vector
+    from core.snapshot import snapshot_count
+    from agent.feature_model import _confirm_geometry
+    from core.feature_plan import decode
+
+    start = snapshot_count()
+
+    def initial(payload):
+        return "apply_features", dict(
+            intent=dict(assumptions=["主切口和辅助切口的截面由方案确定。"], solids=1),
+            plan=dict(params={"reach": 22}, output="end", nodes=[
+                dict(id="stock", op="box", size=[20]*3, origin=[-10]*3),
+                dict(id="a", op="box", size=[6, 6, "$reach"], origin=[-3, -3, -11]),
+                dict(id="step", op="cut", left="stock", right="a"),
+                dict(id="b", op="box", size=[2, 4, 6], origin=[6, -2, -11]),
+                dict(id="end", op="cut", left="step", right="b")]))
+
+    def invalid(payload):
+        message = payload["messages"][-1]["content"]
+        assert "prior_material_mm" in message and '"earlier":true' in message
+        base = re.search(r"Draft ([a-f0-9]+) rejected", message)
+        assert base and not doc.Objects and snapshot_count() == start
+        return "apply_features", dict(repair=dict(base=base[1], edits=[dict(node="bad", path="size", value=2)]))
+
+    def recover(payload):
+        schema = next(t["function"]["parameters"]["properties"]["repair"] for t in payload["tools"]
+                      if t["function"]["name"] == "apply_features")
+        assert set(schema["properties"]) == {"base", "values"}
+        message = payload["messages"][-1]["content"]
+        assert "invalid_repair" in message and "repair.values" in message
+        fields = json.loads(message[message.index('[{"node"'):])
+        assert {f["node"] for f in fields} == {"a"} and not doc.Objects and snapshot_count() == start
+        slot, = [f["slot"] for f in fields if f["driver"] == "reach"]
+        ticket, = schema["properties"]["base"]["enum"]
+        return "apply_features", dict(repair=dict(base=ticket, values={slot: 18}))
+
+    send("新建一个中空实体，从原点沿-Z开口，反向有底，另有偏置切口。", [initial, invalid, recover], planned=True)
+    obj, = doc.Objects
+    assert panel._loop.intent.fresh() and panel._loop.budget.calls == 3
+    assert len(panel._session.code_history) == 1 and snapshot_count() == start + 1
+    assert decode(obj.CadAgentPlan)["params"] == {"reach": 18}
+    stock = Part.makeBox(20, 20, 20, Vector(-10, -10, -10))
+    desired = stock.cut(Part.makeBox(6, 6, 18, Vector(-3, -3, -11)))
+    _confirm_geometry(obj.Shape, desired.cut(Part.makeBox(2, 4, 6, Vector(6, -2, -11))))
+    print("PASS upstream wall, numbered fallback, unrelated cut retained and one undo", flush=True)
+
+
 def _verify_termination_ui(panel, send, preview, doc):
     import Part
     from FreeCAD import Vector
@@ -618,6 +672,9 @@ def _verify_termination_ui(panel, send, preview, doc):
     QApplication.processEvents()
     page = panel.check_display
     assert all(s in page.toPlainText() for s in ("relief.size[0]", "relief.origin[0]", t("intent_repair")))
+    assert t("intent_lateral") in page.toPlainText()
+    sides = panel._loop.intent.readings[1]["measured"]["lateral_material"]
+    assert all(abs(sides[d]-n) < 1e-6 for d, n in (("+Y", 10), ("-Y", 4), ("+Z", 10), ("-Z", 2)))
     assert not page.horizontalScrollBar().maximum()
     capture(panel, preview, "termination")
     print("PASS signed end condition from actual profile, two inputs, one simulated response and undo", flush=True)
@@ -666,6 +723,8 @@ def _verify_contract_ui(panel, send, preview, doc):
     assert not panel.check_display.horizontalScrollBar().maximum()
     capture(panel, preview, "contract-revision")
     print("PASS local contract, fitting, two signed revisions, unchanged body, zero model calls", flush=True)
+    from verify_inspection_ui import verify_inspection
+    verify_inspection(panel, doc, stock, text.replace("伸出 5", "伸出 3"), preview)
 
 
 def _verify_linked_ui(panel, send, preview, doc):

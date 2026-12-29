@@ -8,6 +8,30 @@ from scripts import benchmark_cad as bench
 from scripts.cad_benchmark_cases import CASES, HOLDOUT_CASES
 
 
+def test_targeted_retest_keeps_dependent_turns_and_has_a_distinct_fingerprint():
+    case = next(c for c in CASES if len(c["turns"]) > 1)
+    subset = bench.select_cases(CASES, case["id"])
+    assert subset == (case,) and bench.select_cases(CASES, None) == CASES
+    full, part = (bench._suite_info("baseline", tasks) for tasks in (CASES, subset))
+    assert part["cases_id"] != full["cases_id"] and part["expected_turns"] == len(case["turns"])
+    with pytest.raises(ValueError):
+        bench.select_cases(CASES, "not_a_case")
+
+
+def test_wall_trace_observation_uses_only_closed_categories():
+    wall = dict(rear=True, lateral=1, blocked=False)
+    result = SimpleNamespace(diagnostic=dict(wall_failures=[dict(wall, at=[1, 2, 3]), dict(wall, lateral="raw")],
+                                             wall_sources=["upstream"], repair_issue="unchanged"))
+    plan = dict(nodes=[dict(op="box", id="private"), dict(op="raw")])
+    observed = bench._graph_observation(json.dumps(dict(plan=plan)), result)
+    assert observed["walls"] == [wall] and observed["operations"] == {"box": 1}
+    assert observed["wall_sources"] == ["upstream"] and observed["repair_issue"] == "unchanged"
+    result.diagnostic.update(wall_sources=["private"], repair_issue="raw")
+    observation = bench._graph_observation(json.dumps(dict(plan=plan)), result)
+    assert "wall_sources" not in observation and "repair_issue" not in observation
+    assert "private" not in json.dumps(observation) and "raw" not in json.dumps(observation)
+
+
 def test_graph_observation_stores_only_fixed_categories_and_counts():
     payload = {"nodes": [{"op": "sensitive", "id": "private", "input": "other"}],
                "params": {"private": 3.14}, "output": "other", "description": "free text"}

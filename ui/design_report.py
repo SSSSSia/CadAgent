@@ -48,7 +48,9 @@ def render_design_report(report: dict, colors: ThemeColors, *, compact=False, st
     gaps = report.get("gaps")
     reasons = gaps.get("reasons") if isinstance(gaps, dict) else None
     sources = Counter(_source(row) for _, row, _ in rows)
-    rows.sort(key=lambda pair: (pair[0] not in related, _PRIORITY[pair[2]], pair[1].get("status") == "pass"))
+    current = {_source(r) for _, r, _ in rows if not r.get("inherited") and r.get("kind") != "preserve"}
+    rows.sort(key=lambda pair: (pair[0] not in related, _PRIORITY[pair[2]], pair[1].get("status") == "pass",
+                                compact and pair[1].get("inherited") is True))
     past = state in ("historical", "stale")
     palette = {
         "fail": colors.status_error,
@@ -111,14 +113,21 @@ def render_design_report(report: dict, colors: ThemeColors, *, compact=False, st
             actual += f'<br><span style="color:{colors.status_idle};">{escape(t("design_reading_gap"))}</span>'
         kind = row.get("kind")
         axis = row.get("axis")
-        if isinstance(kind, str) and kind in MEASUREMENT_KINDS and (
+        shared_material = (kind == "material" and row.get("inherited") is True
+                           and source not in ("", "—") and source in current)
+        if not (compact and shared_material) and isinstance(kind, str) and kind in MEASUREMENT_KINDS and (
                 sources[source] > 1 or axis in ("X", "Y", "Z") or kind == "material"):
             label = t(f"design_{kind}")
             if axis in ("X", "Y", "Z"):
                 label = f"{axis} {label}"
             actual = f'<span style="color:{colors.status_idle};">{escape(label)}</span>{sep}{actual}'
         tags = []
-        if row.get("inherited") is True:
+        if shared_material:
+            if compact:
+                source = t("design_updated_material")
+            else:
+                tags.append(t("design_updated_material"))
+        elif row.get("inherited") is True:
             tags.append(t("design_inherited"))
         if kind == "preserve":
             tags.append(t("design_preserve"))

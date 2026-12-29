@@ -86,6 +86,9 @@ def _actual(data):
         parts.append(t("intent_segment") + " " + _number(data["length"]) + " mm")
     if "back_material" in data:
         parts.append(t("intent_rear") + " " + str(data["back_axis"]) + " " + _number(data["back_material"]) + " mm")
+    if lateral := data.get("lateral_material"):
+        values = ", ".join(f"{k} {_number(v)}" for k, v in lateral.items())
+        parts.append(t("intent_lateral") + " (mm) " + values)
     if data.get("reason") == "disjoint_walls":
         parts.append(t("intent_disjoint_walls"))
     if "path_clearance" in data:
@@ -220,7 +223,7 @@ def render_intent(data, colors, *, past=False):
                                     for k in ("at", "to") if k in row["spec"])
                 expected += f'<br><span style="color:{muted}">{t("intent_sample")} · {labels}</span>'
             actual = escape(_actual(row["measured"]))
-            if "back_material" in row["measured"]:
+            if "back_material" in row["measured"] or "lateral_material" in row["measured"]:
                 actual = actual.replace(" · ", "<br>")
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             expected, actual = "—", t("intent_unknown")

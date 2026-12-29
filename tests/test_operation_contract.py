@@ -68,6 +68,18 @@ def test_end_frame_permutation_drilling_and_mates(axis, sign):
     assert not construction(STOCK + f"从{tuple(xyz)}沿{line}钻直径3，深4的盲孔")
 
 
+@pytest.mark.parametrize("start, expected", [
+    ("(1,2,3)", [10, 20, 30]), ("[1,2,3]mm", [1, 2, 3]),
+    ("(1mm, 2, 3)", [1, 20, 30]), ("（1,2,3）微米", [.001, .002, .003]),
+])
+def test_trailing_unit_applies_to_point_pair_without_overriding_local_units(start, expected):
+    for lead in ("新建方块，从", "新建方块，对角点为", "建立半径5mm圆柱，轴线从"):
+        c = construction(lead + start + "到(5,6,7)厘米。")
+        region, = c.rows[0]["regions"]
+        assert region.get("start", region.get("low")) == pytest.approx(expected)
+        assert region.get("end", region.get("high")) == [50, 60, 70]
+
+
 def test_frame_declaration_and_multiple_operations_require_all_coordinates():
     header = "各区域按最小角点与ZYX正向尺寸给出，单位毫米。"
     body = "取(2,3,4)、10×20×30的实体，减去(4,6,7)、3×6×11的长方体。"

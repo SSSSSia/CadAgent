@@ -168,6 +168,24 @@ def _bounds(shape):
     return {"min": [box.XMin, box.YMin, box.ZMin], "max": [box.XMax, box.YMax, box.ZMax]}
 
 
+def delta_locations(delta):
+    """Largest per-solid world bounds for diagnostics only, never a verdict."""
+    if delta is None:
+        return []
+    try:
+        solids = sorted(delta.Solids, key=lambda s: s.Volume, reverse=True)[:8]
+        result = []
+        for solid in solids:
+            bounds = _bounds(solid)
+            lo, hi = bounds["min"], bounds["max"]
+            if not all(math.isfinite(a) and math.isfinite(b) and a < b for a, b in zip(lo, hi)):
+                return None
+            result.append(dict(volume_mm3=solid.Volume, min_mm=lo, max_mm=hi))
+        return result
+    except Exception:
+        return None
+
+
 def _place(parts, node):
     """Carry only the affected material through a downstream rigid placement."""
     from FreeCAD import Vector

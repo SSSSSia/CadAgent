@@ -25,7 +25,7 @@ def run_model_ui(root, panel, counters, preview=None, examples=None):
         examples.mkdir(exist_ok=False)
     before = counters(), snapshot_count()
     actions = {item.data(): item for item in panel.btn_models.menu().actions() if item.data()}
-    assert len(actions) == 7
+    assert len(actions) == 8 and "contract_check" in actions
     panel.chat_display.clear()
 
     # A long geometry report must follow the bottom when the user is

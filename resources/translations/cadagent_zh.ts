@@ -778,9 +778,204 @@
 <!-- key:model_menu -->
 </message>
 <message>
-<source>Local feature conversion and assembly tools</source>
-<translation>在本机转换原生特征、创建与校验装配</translation>
+<source>Local geometry checks, feature conversion and assembly tools</source>
+<translation>在本机验收几何、转换原生特征、创建与校验装配</translation>
 <!-- key:model_menu_tip -->
+</message>
+<message>
+<source>Independent geometry check</source>
+<translation>独立几何验收</translation>
+<!-- key:contract_title -->
+</message>
+<message>
+<source>Checking the solid in a separate local process…</source>
+<translation>正在独立进程中核对实体…</translation>
+<!-- key:contract_running -->
+</message>
+<message>
+<source>Cancel check</source>
+<translation>取消验收</translation>
+<!-- key:contract_cancel -->
+</message>
+<message>
+<source>Check cancelled. No result was accepted.</source>
+<translation>验收已取消，未采纳结果。</translation>
+<!-- key:contract_cancelled -->
+</message>
+<message>
+<source>The local geometry check timed out and was stopped.</source>
+<translation>本机几何核对超时，已停止验收。</translation>
+<!-- key:contract_timeout -->
+</message>
+<message>
+<source>The separate FreeCAD Python interpreter or checker is unavailable.</source>
+<translation>未找到独立的 FreeCAD Python 解释器或验收程序。</translation>
+<!-- key:contract_kernel_unavailable -->
+</message>
+<message>
+<source>Open a recomputed document and select one whole solid object in the tree. Finish any active edit first.</source>
+<translation>请先结束编辑并重算文档。在模型树中选择一个完整的实体对象。</translation>
+<!-- key:contract_select -->
+</message>
+<message>
+<source>The output has changed. Reopen the check for the current object.</source>
+<translation>文档、实体或选中对象已变化。请重新打开验收窗口。</translation>
+<!-- key:contract_changed -->
+</message>
+<message>
+<source>Load checks or reference…</source>
+<translation>载入要求或参照体…</translation>
+<!-- key:contract_load -->
+</message>
+<message>
+<source>Check construction text…</source>
+<translation>输入建模原文…</translation>
+<!-- key:contract_text -->
+</message>
+<message>
+<source>Paste a fully specified construction in Chinese. This stays on this computer.</source>
+<translation>粘贴含完整尺寸和定位的中文建模要求。仅在本机解析。</translation>
+<!-- key:contract_prompt -->
+</message>
+<message>
+<source>Select the BREP from before the change</source>
+<translation>选择修改前的 BREP 实体</translation>
+<!-- key:contract_before -->
+</message>
+<message>
+<source>Export BREP…</source>
+<translation>导出实体 BREP…</translation>
+<!-- key:contract_export -->
+</message>
+<message>
+<source>Save JSON report…</source>
+<translation>保存报告 JSON…</translation>
+<!-- key:contract_save -->
+</message>
+<message>
+<source>Close</source>
+<translation>关闭</translation>
+<!-- key:contract_close -->
+</message>
+<message>
+<source>World bounds   {lo} → {hi} mm</source>
+<translation>世界坐标范围   {lo} → {hi} mm</translation>
+<!-- key:contract_bounds -->
+</message>
+<message>
+<source>{count} solid(s)   ·   {size} mm   ·   {volume} mm³</source>
+<translation>{count} 个实体   ·   {size} mm   ·   {volume} mm³</translation>
+<!-- key:contract_info -->
+</message>
+<message>
+<source>Choose an independent source</source>
+<translation>选择验收依据</translation>
+<!-- key:contract_intro -->
+</message>
+<message>
+<source>Load a JSON specification or a reference BREP in the same world coordinates. To check a precise construction, paste the original request. Only the declared conditions are tested.</source>
+<translation>载入验收要求 JSON，或选择相同世界坐标下的参考 BREP。也可以粘贴完整的建模原文。仅检查明确列出的条件。</translation>
+<!-- key:contract_help -->
+</message>
+<message>
+<source>Declared checks passed</source>
+<translation>已声明项符合</translation>
+<!-- key:contract_verified -->
+</message>
+<message>
+<source>Measured discrepancy</source>
+<translation>实测不符</translation>
+<!-- key:contract_mismatch -->
+</message>
+<message>
+<source>Unconfirmed</source>
+<translation>无法确认</translation>
+<!-- key:contract_unconfirmed -->
+</message>
+<message>
+<source>JSON specification</source>
+<translation>验收要求 JSON</translation>
+<!-- key:contract_spec -->
+</message>
+<message>
+<source>Construction text</source>
+<translation>建模原文</translation>
+<!-- key:contract_request -->
+</message>
+<message>
+<source>Reference material</source>
+<translation>参照体材料分布</translation>
+<!-- key:contract_reference -->
+</message>
+<message>
+<source>Permitted change</source>
+<translation>允许修改范围</translation>
+<!-- key:contract_change -->
+</message>
+<message>
+<source>Largest missing region, bounds {lo} → {hi} mm</source>
+<translation>最大缺料区边界  {lo} → {hi} mm</translation>
+<!-- key:contract_missing -->
+</message>
+<message>
+<source>Largest extra region, bounds {lo} → {hi} mm</source>
+<translation>最大多料区边界  {lo} → {hi} mm</translation>
+<!-- key:contract_extra -->
+</message>
+<message>
+<source>Largest addition, bounds {lo} → {hi} mm</source>
+<translation>最大新增区边界  {lo} → {hi} mm</translation>
+<!-- key:contract_added -->
+</message>
+<message>
+<source>Largest removal, bounds {lo} → {hi} mm</source>
+<translation>最大移除区边界  {lo} → {hi} mm</translation>
+<!-- key:contract_removed -->
+</message>
+<message>
+<source>Added {add} mm³, removed {remove} mm³</source>
+<translation>新增 {add} mm³，移除 {remove} mm³</translation>
+<!-- key:contract_delta -->
+</message>
+<message>
+<source>Missing {missing} mm³, extra {extra} mm³. Expected {count} solid(s).</source>
+<translation>缺料 {missing} mm³，多料 {extra} mm³。预期 {count} 个实体。</translation>
+<!-- key:contract_diff -->
+</message>
+<message>
+<source>Material changed outside the permitted regions.</source>
+<translation>允许范围外的材料发生了变化。</translation>
+<!-- key:contract_outside -->
+</message>
+<message>
+<source>This is the current export. Choose an independent reference.</source>
+<translation>这是当前实体的导出文件，请使用独立参照。</translation>
+<!-- key:contract_self -->
+</message>
+<message>
+<source>The full request could not be resolved. Provide explicit checks in JSON.</source>
+<translation>未能完整解析建模要求。可改用 JSON 明确列出验收条件。</translation>
+<!-- key:contract_bad_request -->
+</message>
+<message>
+<source>Unable to verify. Check the local input, its format and the geometry.</source>
+<translation>请核对本地文件、格式与实体有效性。</translation>
+<!-- key:contract_bad_file -->
+</message>
+<message>
+<source>Save failed. Choose a new local file with the required extension.</source>
+<translation>保存失败，请选择扩展名正确且未使用的本地文件名。</translation>
+<!-- key:contract_save_error -->
+</message>
+<message>
+<source>Saved locally</source>
+<translation>已保存到本机</translation>
+<!-- key:contract_saved -->
+</message>
+<message>
+<source>Only listed checks apply. Strength and manufacturing remain unassessed.</source>
+<translation>结论仅覆盖所列条件，未评估强度与制造工艺。</translation>
+<!-- key:contract_scope -->
 </message>
 <message>
 <source>Create native feature copy</source>
@@ -1365,6 +1560,11 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_rear -->
 </message>
 <message>
+<source>Lateral material lengths</source>
+<translation>侧向截线材料总长</translation>
+<!-- key:intent_lateral -->
+</message>
+<message>
 <source>Same solid</source>
 <translation>同一实体</translation>
 <!-- key:intent_connected -->
@@ -1583,6 +1783,11 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <source>Material distribution</source>
 <translation>材料分布</translation>
 <!-- key:design_material -->
+</message>
+<message>
+<source>Material after this edit</source>
+<translation>本轮修改后的材料分布</translation>
+<!-- key:design_updated_material -->
 </message>
 <message>
 <source>End faces</source>

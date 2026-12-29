@@ -168,6 +168,42 @@ def test_local_schema_only_offers_the_retained_ticket_and_editable_numeric_input
     assert accepted["nodes"] == draft["nodes"] and accepted["params"]["h"] == 16
 
 
+def test_scoped_repair_can_fall_back_to_numbers_bound_to_the_retained_draft():
+    from agent.request_context import wire_tools
+    store = DraftStore()
+    source = plan()
+    source["nodes"][1]["origin"][0] = "$w"  # also drives the stock and must not be advertised
+    source["nodes"][1]["height"] = dict(terms={"h": 2}, offset=1)
+    store.reject(source, None, Evaluation(), {"focus": ["tool"], "passed_checks": [0]})
+    ticket = store.base
+    assert not store.numbered
+    with pytest.raises(FeatureError, match="existing node"):
+        store.resume(dict(base=ticket, edits=[dict(node="wrong", path="height", value=4)]), None)
+    assert store.numbered and "repair.values" in store.hint()
+    fields = store.local_fields()
+    slots = {r["path"]: r["slot"] for r in fields}
+    assert set(slots) == {"height", "radius", "origin[1]", "origin[2]"}
+    schema = wire_tools({"apply_features"}, repair=True, scoped=True, ticket_id=ticket,
+                        local_fields=fields)[0]["function"]["parameters"]["properties"]["repair"]
+    assert schema["required"] == ["base", "values"] and not schema["additionalProperties"]
+    allowed = schema["properties"]["values"]
+    assert set(allowed["properties"]) == set(slots.values()) and not allowed["additionalProperties"]
+    for changes in [dict(values={}), dict(values={"v99": 7}), dict(values=[]),
+                    dict(values={slots["height"]: "5"}), dict(values={slots["height"]: True}),
+                    dict(values={slots["height"]: 5}, params={"h": 5})]:
+        with pytest.raises(FeatureError):
+            store.resume(dict(base=ticket, **changes), None)
+        assert store.local_fields() == fields and store.base == ticket
+    patch = {slots["height"]: 4.5, slots["origin[2]"]: -3}
+    revised, _ = store.resume(dict(base=ticket, values=patch), None)
+    assert revised["params"] == dict(h=4.5, w=12) and revised["nodes"][1]["origin"][2] == -3
+    assert revised["nodes"][1]["height"] == source["nodes"][1]["height"]
+    store.clear()
+    assert not store.numbered
+    with pytest.raises(FeatureError, match="latest"):
+        store.resume(dict(base=ticket, values=patch), None)
+
+
 def test_preserve_passing_indices_but_accept_progress_and_expire_on_document_change(monkeypatch):
     version = [1]
     monkeypatch.setattr("agent.feature_drafts._scope", lambda doc: version[0])

@@ -31,7 +31,30 @@ def model_menu(panel):
     save = menu.addAction(t("assembly_copy"))
     save.setData("assembly_copy")
     save.triggered.connect(lambda: _copy_assembly(panel))
+    menu.addSeparator()
+    check = menu.addAction(t("contract_title") + "…")
+    check.setData("contract_check")
+    check.triggered.connect(lambda: _open_check(panel))
     return menu
+
+
+def _open_check(panel):
+    if getattr(panel, "_local_running", False) or panel._turn_active or panel._live_threads():
+        panel._append_system_msg(t("local_busy"))
+        return
+    from agent.inspection_target import InspectionTarget
+    from ui.contract_dialog import ContractDialog
+
+    panel._local_running = True
+    try:
+        try:
+            target = InspectionTarget.capture()
+        except Exception:
+            panel._append_system_msg(t("contract_select"))
+            return
+        panel._exec_dialog(ContractDialog(panel, target))
+    finally:
+        panel._local_running = False
 
 
 def _copy_assembly(panel):

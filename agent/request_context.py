@@ -200,6 +200,10 @@ def _local_repair_schema(ticket, fields):
     props = {"base": {"type": "string", "enum": [ticket]}}
     if not fields or not ticket:
         return None
+    if all("slot" in field for field in fields):
+        numbers = {field["slot"]: {"type": "number"} for field in fields}
+        props["values"] = dict(type="object", minProperties=1, properties=numbers, additionalProperties=False)
+        return dict(type="object", properties=props, required=["base", "values"], additionalProperties=False)
     drivers = {}
     literals = {}
     for field in fields:

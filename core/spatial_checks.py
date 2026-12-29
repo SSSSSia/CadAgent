@@ -261,6 +261,7 @@ class _Spatial:
             if spec.get("backed"):
                 walls.append(reverse_axis(axis))
             shared = set(range(len(self.solids)))
+            lateral = {}
             for direction in walls:
                 owners = set()
                 length = self._material_length(at, direction, owners)
@@ -269,6 +270,9 @@ class _Spatial:
                     missing.append(direction)
                 if direction[1] == axis[1]:
                     first.update(back_axis=direction, back_material=length)
+                else:
+                    lateral[direction] = length
+            first["lateral_material"] = lateral
             if spec.get("backed") and not shared and not missing:
                 # A separate body behind a through opening is not evidence
                 # of a floor. Do not infer which body owns the opening.

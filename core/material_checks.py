@@ -136,7 +136,7 @@ def measure_material(shape, spec, bores):
     """Do not infer intended hole positions or sizes from the candidate."""
     try:
         reference = material_reference(spec, bores)
-        from core.local_changes import compare_changes
+        from core.local_changes import compare_changes, delta_locations
         changes = compare_changes(reference, shape)
         if len(shape.Solids) != len(reference.Solids):
             return dict(status="fail", measured=f"预期 {len(reference.Solids)} 个实体，实测 {len(shape.Solids)} 个")
@@ -146,7 +146,9 @@ def measure_material(shape, spec, bores):
         if abs(missing - extra - (reference.Volume - shape.Volume)) > _VOLUME_TOL:
             return dict(status="unknown", measured="材料差集与实体体积差不一致")
         ok = max(missing + extra, error) <= _VOLUME_TOL
-        return dict(status="pass" if ok else "fail", missing_mm3=missing, extra_mm3=extra,
+        regions = {} if ok else dict(largest_missing=delta_locations(changes["removed"]),
+                                     largest_extra=delta_locations(changes["added"]))
+        return dict(status="pass" if ok else "fail", missing_mm3=missing, extra_mm3=extra, **regions,
                     volume_mm3=shape.Volume, measured=f"缺料 {missing:.6f} mm³，多料 {extra:.6f} mm³，实测体积 {shape.Volume:.6f} mm³")
     except (KeyError, ValueError, TypeError):
         return dict(status="unknown", measured="无法独立确定完整材料、切削位置或有效差集")

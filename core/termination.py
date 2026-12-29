@@ -9,12 +9,12 @@ import json
 import math
 
 from core.coordinates import AXES, BOX_ANCHORS, PLANE_NORMAL
-from core.feature_bindings import bindings, solve_binding
+from core.feature_bindings import _scalars, bindings
 from core.feature_dimensions import parent_edges
-from core.feature_plan import compile_plan
+from core.feature_plan import FeatureError, compile_plan
 from core.feature_repair import repair_plan
 from core.spatial_checks import EPS
-from core.spatial_repair import check_patch
+from core.spatial_repair import check_patch, outside_drivers
 
 
 def _increments(raw, node, axis, gap):
@@ -53,7 +53,15 @@ def _increments(raw, node, axis, gap):
 
 
 def extend_endpoint(plan, name, axis, gap):
-    """One solution, no new field, no shared drivers, no parameter unlinking."""
+    return _adjust(plan, name, axis, gap, slide=False)
+
+
+def slide_tool(plan, name, axis, gap):
+    return _adjust(plan, name, axis, gap, slide=True)
+
+
+def _adjust(plan, name, axis, gap, *, slide):
+    """One solution, no new field, no shared outside drivers or parameter unlinking."""
     if not math.isfinite(gap) or gap <= EPS or axis not in ("+X", "-X", "+Y", "-Y", "+Z", "-Z"):
         return None
     nodes = {n["id"]: n for n in compile_plan(plan)}
@@ -62,10 +70,19 @@ def extend_endpoint(plan, name, axis, gap):
             sum(parent == name for n in nodes.values() for _, parent in parent_edges(n)) != 1):
         return None
     raw = next(n for n in plan["nodes"] if n["id"] == name)
-    changes = _increments(raw, nodes[name], axis, gap)
+    if slide and raw["op"] in ("box", "cylinder", "extrude"):
+        i = "XYZ".index(axis[1])
+        origins = ("start", "end") if "start" in raw else ("origin",)
+        changes = {f"{key}[{i}]": gap if axis[0] == "+" else -gap for key in origins}
+    else:
+        changes = _increments(raw, nodes[name], axis, gap)
     if not changes:
         return None
     fields = {r["path"]: r for r in bindings(plan) if r["node"] == name}
+    factors = {path: terms for path, terms, _ in _scalars(raw)}
+    fixed = outside_drivers(plan, (name,)) | {
+        key for path, terms in factors.items() if path not in changes for key in terms
+    }
     edits, params, events = [], {}, []
     for path, increment in changes.items():
         field = fields.get(path)
@@ -74,14 +91,31 @@ def extend_endpoint(plan, name, axis, gap):
         before = field["value"]
         value = before + increment
         event = dict(node=name, path=path, before=before, after=value)
-        if field["driver"]:
-            params.update(solve_binding(plan, name, path, value, isolated=True))
-            event["driver"] = field["driver"]
-        elif field["coefficient"] == 0 and "formula" not in field:
+        # Upstream dimensions and other-branch parameters are constants.
+        # A single local driver may move both the origin and the span. Its
+        # implied value must agree at every affected input.
+        free = {k: v for k, v in factors[path].items() if k not in fixed and not k.startswith("@")}
+        if field["driver"] in fixed:
+            raise FeatureError("shared_driver", "This parameter also drives other inputs.", "changes")
+        if len(free) == 1:
+            (key, slope), = free.items()
+            desired = plan["params"][key] + increment / slope
+            if not math.isfinite(desired) or (key in params and not math.isclose(
+                    params[key], desired, rel_tol=0, abs_tol=1e-9)):
+                return None
+            params[key] = desired
+            event["driver"] = key
+        elif not factors[path] and field["coefficient"] == 0 and "formula" not in field:
             edits.append(dict(node=name, path=path, value=value))
         else:
             return None
         events.append(event)
     revised = repair_plan(json.dumps(plan, allow_nan=False), dict(edits=edits, params=params))
     check_patch(plan, revised, (name,))
+    for row in bindings(revised):
+        if row["node"] == name:
+            path = row["path"]
+            target = fields[path]["value"] + changes.get(path, 0)
+            if not math.isclose(row["value"], target, rel_tol=0, abs_tol=1e-9):
+                return None
     return revised, events

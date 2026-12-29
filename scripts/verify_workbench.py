@@ -40,6 +40,8 @@ def _isolated_home(root):
         for path in (source / pkg).glob("*.py"):
             shutil.copyfile(path, dest / path.name)
     shutil.copytree(source / "resources", root / "src" / "resources")
+    (root / "src" / "scripts").mkdir()
+    shutil.copyfile(source / "scripts" / "check_cad_contract.py", root / "src" / "scripts" / "check_cad_contract.py")
     sys.path.insert(0, str(root / "src"))
 
 

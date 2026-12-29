@@ -231,6 +231,10 @@ class IntentReview:
         error.diagnostic["passed_checks"] = [i for i, r in enumerate(self.readings) if r["status"] == "pass"]
         if focus:
             error.diagnostic["focus"] = list(focus)
+        from agent.wall_trace import classify
+        failures_by_wall = [issue for row in failures if (issue := classify(row))]
+        if failures_by_wall:
+            error.diagnostic["wall_failures"] = failures_by_wall
         return error
 
     def tentative(self, doc, name, model=None, review=None, *, existing=()):

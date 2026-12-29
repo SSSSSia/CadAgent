@@ -116,6 +116,11 @@ def _values(fragment, default):
     ]
 
 
+def _point_pair(first, second, default):
+    """A trailing unit qualifies the pair. Local point and scalar units win."""
+    return _values(first, _unit(second, default)), _values(second, default)
+
+
 def _face(text):
     axis = re.search("[XYZ]", text.upper())
     side = "min" if re.search(r"下|底|负|最小|[-−]", text) else "max"
@@ -124,8 +129,7 @@ def _face(text):
 
 def _box(m, default):
     if m.re in (_CORNERS, _DIAGONAL):
-        low = _values(m["low"], _unit(m["high"], default))
-        high = _values(m["high"], default)
+        low, high = _point_pair(m["low"], m["high"], default)
         if m.re is _DIAGONAL:
             low, high = list(map(min, low, high)), list(map(max, low, high))
     else:

@@ -59,6 +59,7 @@ class DraftStore:
         self.passed = frozenset()
         self.protected_cuts = {}
         self.brief_pending = False
+        self.numbered = False
         self._document = self._version = self._encoded = self._evaluation = None
 
     def _fresh(self, doc):
@@ -139,14 +140,40 @@ class DraftStore:
                 raise FeatureError("repair_scope", "Resubmit the corrected intent and the draft id only.",
                                    "repair")
             return json.loads(self._encoded), self._evaluation
-        plan = repair_plan(self._encoded, patch)
-        self.guard(plan, doc)
-        if self.focus:
-            from core.spatial_repair import check_patch
-            check_patch(json.loads(self._encoded), plan, self.focus)
+        try:
+            if "values" in patch:
+                patch = self._expand_values(patch)
+            plan = repair_plan(self._encoded, patch)
+            self.guard(plan, doc)
+            if self.focus:
+                from core.spatial_repair import check_patch
+                check_patch(json.loads(self._encoded), plan, self.focus)
+        except FeatureError as exc:
+            if self.focus and exc.diagnostic["code"] in ("invalid_repair", "repair_scope"):
+                self.numbered = True
+            raise
         if self.focus or self.passed or self.protected_cuts:
             return plan, self._evaluation.fork()
         return plan, self._evaluation
+
+    def _expand_values(self, patch):
+        """Resolve only numbers indexed by the current retained draft."""
+        from core.feature_plan import _finite
+
+        values = patch["values"]
+        fields = {f["slot"]: f for f in self.local_fields()} if self.numbered else {}
+        if (set(patch) != {"base", "values"} or not isinstance(values, dict)
+                or not values or not values.keys() <= fields.keys()):
+            raise FeatureError("invalid_repair", "Use only advertised numbers for this draft.", "repair.values")
+        params, edits = {}, []
+        for slot, value in values.items():
+            row = fields[slot]
+            number = _finite(value, "repair.values")
+            if row["driver"]:
+                params[row["driver"]] = number
+            else:
+                edits.append(dict(node=row["node"], path=row["path"], value=number))
+        return dict(base=self.base, params=params, edits=edits)
 
     def local_fields(self):
         """Bounded hints. Never advertise a driver used outside the selected inputs."""
@@ -167,7 +194,15 @@ class DraftStore:
                     if row["coefficient"] != 1 or row["offset"] != 0:
                         item.update(coefficient=row["coefficient"], offset=row["offset"])
                 candidates.append(item)
-        return candidates[:12]
+        fields = candidates[:12]
+        if self.numbered:
+            # Unlike guessed node names, these keys never depend on language.
+            # The same driver always refers to the same editable number.
+            slots = {}
+            for field in fields:
+                key = field["driver"] or (field["node"], field["path"])
+                field["slot"] = slots.setdefault(key, f"v{len(slots)+1}")
+        return fields
 
     def hint(self):
         if not self.base:
@@ -178,6 +213,11 @@ class DraftStore:
                     'Send the entire corrected intent only. The graph has not run and will be reused.')
         if self.focus:
             fields = self.local_fields()
+            if self.numbered:
+                return (f'\nDraft {self.base} rejected. Use apply_features with repair.base={self.base} '
+                        'and repair.values. Map only changed slot keys to numbers. For a driver set its parameter, '
+                        'otherwise set the literal value. These are the retained inputs. '
+                        + json.dumps(fields, ensure_ascii=False, separators=(",", ":")))
             methods = []
             if any(r["driver"] for r in fields):
                 methods.append("repair.params changes the listed driver by name, using parameter units")

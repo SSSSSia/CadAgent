@@ -9,6 +9,25 @@ from ui.strings import t
 from ui.theme import _DARK_COLORS, _LIGHT_COLORS
 
 
+@pytest.mark.parametrize("lang", ["en", "zh"])
+def test_material_reference_updated_by_same_request_keeps_both_results_and_one_quote(monkeypatch, lang):
+    monkeypatch.setenv("CADAGENT_LANG", lang)
+    request = "change length"
+    report = {"rows": [
+        dict(kind="material", source=request, inherited=True, measured="0 mm³", status="pass"),
+        dict(kind="min", source=request, axis="Z", measured="3 mm", status="pass")]}
+    before = deepcopy(report)
+    html = render_design_report(report, _LIGHT_COLORS, compact=True, links=[1])
+    assert html.count(request) == 1 and html.index(request) < html.index(t("design_updated_material"))
+    assert t("design_inherited") not in html and 'href="locate:1"' in html
+    assert "0 mm³" in html and "3 mm" in html and report == before
+    report["rows"][0]["status"] = "fail"
+    html = render_design_report(report, _DARK_COLORS, compact=True)
+    assert html.index(t("design_updated_material")) < html.index(request)
+    assert t("design_fail") in html
+    assert render_design_report(report, _LIGHT_COLORS).count(request) == 2
+
+
 def _report():
     return dict(
         revision=3, target="Design.Result",

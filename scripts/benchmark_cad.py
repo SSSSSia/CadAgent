@@ -121,6 +121,8 @@ def _graph_observation(raw, result):
         entry["fault_slot"] = slot
     if form == "repair":
         patch = args["repair"]
+        if isinstance(patch.get("values"), dict):
+            entry["numbered"] = len(patch["values"])
         if isinstance(patch.get("edits"), list):
             entry["edits"] = len(patch["edits"])
         if isinstance(patch.get("params"), dict):
@@ -131,6 +133,18 @@ def _graph_observation(raw, result):
     # Counts are sufficient to audit diagnostic batching. Never export
     # proposed coordinates, node names, or individual reference readings.
     if type(diagnostic) is dict:
+        issue = diagnostic.get("repair_issue")
+        if type(issue) is str and issue in {"format", "fields", "unchanged", "count", "path"}:
+            entry["repair_issue"] = issue
+        walls = diagnostic.get("wall_failures")
+        for wall in walls[:12] if type(walls) is list else ():
+            if (type(wall) is dict and type(wall.get("rear")) is bool and type(wall.get("blocked")) is bool
+                    and type(wall.get("lateral")) is int and 0 <= wall["lateral"] <= 4):
+                entry.setdefault("walls", []).append({k: wall[k] for k in ("rear", "lateral", "blocked")})
+        sources = diagnostic.get("wall_sources")
+        if type(sources) is list and 0 < len(sources) <= 3 and all(
+                type(v) is str and v in ("upstream", "last") for v in sources):
+            entry["wall_sources"] = sources
         scope = diagnostic.get("scope_issue")
         if type(scope) is str and scope in {"structure", "keys", "shared", "outside", "dependent", "unchanged"}:
             entry["scope_issue"] = scope
@@ -151,6 +165,9 @@ def _graph_observation(raw, result):
         nodes, params = plan.get("nodes"), plan.get("params", {})
         if isinstance(nodes, list):
             entry["nodes"] = len(nodes)
+            if "walls" in entry:
+                entry["operations"] = dict(Counter(n["op"] for n in nodes if type(n) is dict
+                                                    and type(n.get("op")) is str and n["op"] in _OPERATIONS))
             from core.feature_plan import compile_plan
             try:
                 links = sum(len(n.get("dimensions", {})) for n in compile_plan(plan))
@@ -201,6 +218,16 @@ def _source_id(root, files):
         version.update(filename.encode())
         version.update((root / filename).read_bytes().replace(b"\r\n", b"\n"))
     return version.hexdigest()[:16]
+
+
+def select_cases(cases, case_id):
+    """Run one declared case with all its dependent turns, never custom model text."""
+    if case_id is None:
+        return cases
+    subset = tuple(c for c in cases if c["id"] == case_id)
+    if len(subset) != 1:
+        raise ValueError("Select an existing synthetic case in this suite.")
+    return subset
 
 
 def _suite_info(suite, cases):
@@ -652,7 +679,7 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
         row["statuses"] = [s["status"] if s["status"] in ("pass", "fail", "unknown") else "unknown"
                            for s in report["rows"]]
         known = {"extent", "min", "max", "center", "volume", "solid_count", "outer_diameter",
-                 "bore_group", "end_centers", "face_span", "material", "preserve"}
+                 "bore_group", "end_centers", "face_span", "material", "preserve", "relation"}
         row["review_issues"] = dict(Counter(
             status + ":" + (s["kind"] if s.get("kind") in known else "unknown")
             for status, s in zip(row["statuses"], report["rows"]) if status != "pass"
@@ -714,7 +741,7 @@ def _skip_dependent(rows, case_id, turn):
     return True
 
 
-def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
+def run(temp, online, suite="baseline", geometry_dir=None, previous=None, case_id=None):
     for key in ("FREECAD_USER_HOME", "FREECAD_USER_DATA", "FREECAD_USER_TEMP", "CADAGENT_DATA_DIR"):
         os.environ[key] = str(temp)
     for name in ("agent", "core"):
@@ -768,6 +795,7 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
     cases = {"baseline": CASES, "holdout": HOLDOUT_CASES, "profile": PROFILE_CASES,
              "pattern": PATTERN_CASES, "fresh": FRESH_CASES, "transfer": TRANSFER_CASES,
              "spatial": SPATIAL_CASES, "relations": RELATION_CASES}[suite]
+    cases = select_cases(cases, case_id)
     evaluator = _source_id(ROOT / "scripts", (
         "benchmark_cad.py", "benchmark_subset.py", "cad_benchmark_cases.py",
     ))
@@ -776,6 +804,7 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
         "agent/semantic_edit.py", "agent/bore_drivers.py", "core/feature_bindings.py",
         "agent/projection_edit.py", "core/projection_edit.py",
         "agent/contract_plan.py", "core/operation_contract.py", "agent/termination.py", "core/termination.py",
+        "agent/wall_trace.py",
         "core/feature_request.py", "core/plan_diagnostics.py", "core/plan_preflight.py",
         "core/feature_repair.py", "agent/feature_drafts.py", "agent/document_edit.py",
         "core/assembly_plan.py", "agent/assembly.py", "agent/assembly_constraints.py",
@@ -801,6 +830,8 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
               "instructions_id": hashlib.sha256(source.encode()).hexdigest()[:16],
               "max_calls_per_turn": MAX_CALLS,
               "rows": []}
+    if case_id is not None:
+        report["selected_case"] = case_id
     interrupted = _resume(previous, report, cases, geometry_dir) if previous is not None else None
     for case in cases:
         if interrupted and case["id"] != interrupted["id"]:
@@ -834,6 +865,7 @@ def main():
         raise SystemExit("Run with FreeCAD's python.exe -I -B -X utf8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--online", action="store_true")
+    parser.add_argument("--case", dest="case_id", help="Run just one case id within the selected suite.")
     parser.add_argument("--suite", choices=("baseline", "holdout", "profile", "pattern", "fresh", "transfer", "spatial", "relations"),
                         default="baseline",
                         help="Select one independent suite. Defaults to the original four tasks.")
@@ -859,7 +891,7 @@ def main():
             parser.error("Use --output and a new geometry directory in an existing folder.")
         args.geometry_dir.mkdir()
     with tempfile.TemporaryDirectory(prefix="cadagent_benchmark_", ignore_cleanup_errors=True) as folder:
-        report = run(Path(folder), args.online, args.suite, args.geometry_dir, previous)
+        report = run(Path(folder), args.online, args.suite, args.geometry_dir, previous, args.case_id)
         logging.shutdown()
     print(json.dumps({"suite": args.suite, "summary": report["summary"]}, ensure_ascii=False))
     if args.output:

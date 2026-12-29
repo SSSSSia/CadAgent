@@ -79,6 +79,7 @@ def _try_one(intent, model, evaluation, review, focus, failures):
     # A failed trial must not overwrite the original cached subgraphs.
     trial = evaluation.fork()
     targets = review.requirements.rows if review else ()
+    intent.trial_used = True
     candidate = feature_model._build(revised, submitted=True, evaluation=trial, requirements=targets)
     feature_model._confirm_geometry(candidate.shape, expected)
     if review:
@@ -134,12 +135,25 @@ def _locate_material(model, spec, nodes):
     return None
 
 
-def _locate_failures(model, failures):
+def _locate_failures(model, failures, traces=None):
     plan = decode(model.record)
     nodes = {n["id"]: n for n in plan["nodes"]}
     localized = []
     for index, row in enumerate(failures):
         spec = row["spec"]
+        if spec["kind"] == "opening" and row["measured"].get("missing_walls"):
+            from agent.wall_trace import trace
+            try:
+                evidence = trace(model, nodes, plan["output"], row) if index < 3 else None
+            except Exception:
+                evidence = None
+            if not evidence:
+                return ()  # Never infer the last cutter from a lost wall.
+            if traces is not None:
+                traces.append(evidence)
+            if row["measured"].get("material_span") and evidence["earlier"]:
+                return ()  # An additional obstruction can have a different cause.
+            row = {**row, "spec": {**spec, "node": evidence["node"]}}
         if (index < 3 and row["status"] == "fail" and "radius" in spec and spec["kind"] in ("filled", "void")
                 and "location" not in row["measured"]):
             try:
@@ -156,9 +170,9 @@ def check_private(intent, model, args, evaluation, review):
     failures = intent.check(model.shape, model)
     if not failures:
         return model
-    focus = _locate_failures(model, failures)
+    traces = []
+    focus = _locate_failures(model, failures, traces)
     if evaluation and "plan" in args and not intent.trial_used:
-        intent.trial_used = True
         try:
             candidate = _try_one(intent, model, evaluation, review, focus, failures)
         except Exception:
@@ -179,4 +193,11 @@ def check_private(intent, model, args, evaluation, review):
                 hint = str(exc)[:900]
         except Exception:
             pass  # Optional localization must not hide the failed measurements.
-    raise intent.rejection(failures, focus=focus, hint=hint)
+    if traces:
+        import json
+        hint += " Wall loss traced to cut operands in world mm: " + json.dumps(
+            traces, ensure_ascii=False, separators=(",", ":"))
+    error = intent.rejection(failures, focus=focus, hint=hint)
+    if traces:
+        error.diagnostic["wall_sources"] = ["upstream" if r["earlier"] else "last" for r in traces]
+    raise error

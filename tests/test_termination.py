@@ -76,6 +76,23 @@ def test_local_drivers_preserve_formulas_and_are_isolated():
             extend_endpoint(invalid, "b", "-Y", 1)
 
 
+def test_single_local_driver_can_move_boundary_and_span_without_rewriting_expressions():
+    plan = _plan(op="box", size=[8, "$length", 11], origin=[
+        0, dict(terms={"@a.center.Y": 1, "length": -1}, offset=3), 4])
+    plan["params"] = dict(length=11)
+    revised, events = _assert_endpoint(plan, "-Y")
+    assert revised["params"]["length"] == 14.25 and revised["nodes"] == plan["nodes"]
+    assert [e["driver"] for e in events] == ["length", "length"]
+    plan["nodes"][1]["origin"][1]["terms"]["length"] = -.5
+    assert extend_endpoint(plan, "b", "-Y", 3.25) is None
+
+
+def test_never_choose_arbitrarily_between_independent_drivers():
+    plan = _plan(op="box", size=[8, dict(terms={"x": 1, "y": 1}), 11], origin=[0, -7, 4])
+    plan["params"] = dict(x=2, y=11)
+    assert extend_endpoint(plan, "b", "+Y", 1) is None
+
+
 def test_reject_incompatible_graphs_and_invalid_gap():
     plan = _plan(op="box", size=[6, 8, 10])
     for gap in (-1, 0, math.inf, math.nan, 1e-8):

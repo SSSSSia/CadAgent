@@ -18,8 +18,10 @@ _PATH = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*|\[(?:0|[1-9][0-9]{0,2})\]){0,6}")
 _SEGMENT = re.compile(r"(\w+)|\[([0-9]+)\]")
 
 
-def _invalid(message, path="repair"):
-    raise FeatureError("invalid_repair", message, path)
+def _invalid(message, path="repair", *, issue="format"):
+    error = FeatureError("invalid_repair", message, path)
+    error.diagnostic["repair_issue"] = issue
+    raise error
 
 
 def candidate_json(plan):
@@ -56,7 +58,7 @@ def _get(container, key):
         return container[key]
     if isinstance(key, str) and isinstance(container, dict) and key in container:
         return container[key]
-    _invalid("Path does not exist. Set the whole input field to add or replace it.", "repair.edits")
+    _invalid("Path does not exist. Set the whole input field to add or replace it.", "repair.edits", issue="path")
 
 
 def _edit(node, path, value):
@@ -84,12 +86,12 @@ def _edit(node, path, value):
 def repair_plan(encoded: str, patch: dict) -> dict:
     """Patch a detached JSON copy. The caller validates the draft ticket first."""
     if not isinstance(patch, dict) or patch.keys() - {"base", "edits", "params", "output"}:
-        _invalid("Use base and only edits, params or output.")
+        _invalid("Use base and only edits, params or output.", issue="fields")
     edits, params = patch.get("edits", []), patch.get("params", {})
     if not isinstance(edits, list) or not isinstance(params, dict):
         _invalid("edits must be a list and params must be a mapping.")
     if not 1 <= len(edits) + len(params) + int("output" in patch) <= _MAX_FIELDS:
-        _invalid(f"Change 1 to {_MAX_FIELDS} inputs per repair.")
+        _invalid(f"Change 1 to {_MAX_FIELDS} inputs per repair.", issue="count")
     plan = json.loads(encoded)
     nodes = {n["id"]: n for n in plan["nodes"]}
     if "output" in patch:
@@ -120,7 +122,7 @@ def repair_plan(encoded: str, patch: dict) -> dict:
     if candidate_json(plan) is None:
         _invalid("The edited graph cannot be addressed safely. Send a new complete plan.")
     if json.dumps(plan, sort_keys=True) == json.dumps(json.loads(encoded), sort_keys=True):
-        _invalid("The repair does not change the rejected graph.")
+        _invalid("The proposed values already match the retained graph. No input was changed.", issue="unchanged")
     return plan
 
 

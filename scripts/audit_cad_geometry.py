@@ -52,10 +52,11 @@ def _evidence(folder, ordinal, stage, row, load_shape, check, directions=None):
 
 def audit(report, folder, cases, load_shape, check, tolerance):
     if __package__:
-        from .benchmark_cad import _suite_info
+        from .benchmark_cad import _suite_info, select_cases
     else:
-        from benchmark_cad import _suite_info
+        from benchmark_cad import _suite_info, select_cases
     suite = report.get("suite")
+    cases = select_cases(cases, report.get("selected_case"))
     info = _suite_info(suite, cases)
     if (suite not in ("fresh", "holdout", "transfer", "spatial", "relations") or report.get("mode") not in ("scripted", "online")
             or report.get("report_version") != 3 or any(info[k] != report.get(k)

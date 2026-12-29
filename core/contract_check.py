@@ -13,7 +13,7 @@ from core.design_checks import measure_requirements
 from core.design_intent import DesignBrief
 from core.design_requirements import supported_requirement
 from core.feature_plan import FeatureError
-from core.local_changes import _volume, compare_changes, validate_regions
+from core.local_changes import _volume, compare_changes, delta_locations, validate_regions
 from core.operation_contract import construction
 from core.spatial_checks import _bounds, measure_spatial
 
@@ -96,17 +96,6 @@ def _axial_bores(shape):
         return dict(status="unconfirmed")
 
 
-def _locations(delta):
-    """Compact physical locations, never used to decide equivalence."""
-    if delta is None:
-        return []
-    try:
-        solids = sorted(delta.Solids, key=lambda s: s.Volume, reverse=True)[:8]
-        return [dict(volume_mm3=s.Volume, min_mm=lo, max_mm=hi) for s in solids for lo, hi in [_bounds(s)]]
-    except Exception:
-        return None
-
-
 def _compare(reference, shape, change=None):
     """Independent material equivalence or a bounded, non-empty edit."""
     describe(reference)
@@ -116,7 +105,7 @@ def _compare(reference, shape, change=None):
         ok = len(reference.Solids) == len(shape.Solids) and missing + extra <= REFERENCE_TOL_MM3
         return dict(kind="reference", status="pass" if ok else "fail", missing_mm3=missing,
                     extra_mm3=extra, expected_solids=len(reference.Solids), tolerance_mm3=REFERENCE_TOL_MM3,
-                    largest_missing=_locations(delta["removed"]), largest_extra=_locations(delta["added"]))
+                    largest_missing=delta_locations(delta["removed"]), largest_extra=delta_locations(delta["added"]))
     try:
         delta = compare_changes(reference, shape, change["regions"])
     except FeatureError as exc:
@@ -127,7 +116,8 @@ def _compare(reference, shape, change=None):
     ok = {"add": added > 0 and removed == 0, "remove": removed > 0 and added == 0,
           "change": added + removed > 0}[change["operation"]]
     return dict(kind="change", status="pass" if ok else "fail", operation=change["operation"],
-                added_mm3=added, removed_mm3=removed)
+                added_mm3=added, removed_mm3=removed, largest_added=delta_locations(delta['added']),
+                largest_removed=delta_locations(delta['removed']))
 
 
 def decision(rows):

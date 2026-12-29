@@ -7,7 +7,8 @@ import re
 from core.design_intent import distinct_requirements, spatial_point_spans
 from core.local_changes import _volume
 from core.spatial_checks import EPS, _bounds, _distance
-from core.termination import extend_endpoint
+from core.spatial_relations import backing_requirement, reverse_axis
+from core.termination import extend_endpoint, slide_tool
 
 
 def _literal_exit(request, spec):
@@ -73,11 +74,41 @@ def _swept_end(stock, cutter, shape, spec, span):
     return gap, expected
 
 
+def _reverse_exit(stock, cutter, shape, spec):
+    """Only translate the existing prism. Never mirror a part or guess a floor.
+
+    Opposite-handed datum errors have a unique distance if the given point
+    lies on a proven stock symmetry plane. Reflection is an independent proof
+    target only. The graph keeps its handedness, profile and existing drivers.
+    """
+    from FreeCAD import Vector
+    from agent.feature_model import _confirm_geometry
+
+    i = "XYZ".index(spec["axis"][1])
+    sign = 1 if spec["axis"][0] == "+" else -1
+    point = Vector(*spec["at"])
+    normal = Vector(*(sign if j == i else 0 for j in range(3)))
+    low, high = _bounds(stock)
+    if abs((low[i] + high[i]) / 2 - point[i]) > EPS:
+        return None
+    lo, hi = _bounds(cutter)
+    gap = sign * (2*point[i] - lo[i] - hi[i])
+    if gap <= 10 * EPS:
+        return None
+    _confirm_geometry(stock, stock.mirror(point, normal))
+    shifted = cutter.copy()
+    shifted.translate(normal * gap)
+    _confirm_geometry(shifted, cutter.mirror(point, normal))
+    expected = shape.mirror(point, normal)
+    _confirm_geometry(expected, stock.cut(shifted))
+    return gap, expected
+
+
 def resolve_exit(intent, plan, model, row, focus, review):
     """Only a private draft may have an end extended. Return a proof target too."""
     spec, reading = row["spec"], row["measured"]
     if (row["status"] != "fail" or len(focus) != 1 or not _literal_exit(intent.request, spec)
-            or reading.get("missing_walls") != [] or reading.get("material") is not False
+            or reading.get("material") is not False
             or reading.get("path_clearance", math.inf) > EPS or not reading.get("material_span")
             or (review and (review.guarded or any(
                 r["kind"] != "solid_count" for r in review.requirements.rows)))):
@@ -87,10 +118,18 @@ def resolve_exit(intent, plan, model, row, focus, review):
     name, = focus
     if out["op"] != "cut" or out["right"] != name or nodes[name]["op"] not in ("box", "cylinder", "extrude"):
         return None
-    proof = _swept_end(model.shapes[out["left"]], model.shapes[name], model.shape, spec, reading["material_span"])
+    opposite = bool(spec.get("backed") and backing_requirement(intent.request, spec["axis"])
+                    and reading.get("missing_walls") == [reverse_axis(spec["axis"])])
+    if not opposite and reading.get("missing_walls") != []:
+        return None
+    stock, cutter = model.shapes[out["left"]], model.shapes[name]
+    proof = _swept_end(stock, cutter, model.shape, spec, reading["material_span"])
+    if proof and opposite:
+        proof = _reverse_exit(stock, cutter, model.shape, spec)
     if proof:
         gap, expected = proof
-        corrected = extend_endpoint(plan, name, spec["axis"], gap)
+        solve = slide_tool if opposite else extend_endpoint
+        corrected = solve(plan, name, spec["axis"], gap)
         if corrected:
             revised, changes = corrected
             return revised, changes, expected

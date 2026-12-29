@@ -130,6 +130,106 @@ def _end_conditions(report):
     report(True, "Untrusted point, extra size, altered rebuild, lost wall, shared driver and split wall abstained")
 
 
+def _direction_controls(report):
+    import Part
+    from FreeCAD import Vector
+    from agent.feature_model import _confirm_geometry
+    from core.coordinates import AXES
+
+    at = [3, -2, 4]
+    low = [v-12 for v in at]
+    stock = [dict(id="input", op="box", size=[24]*3, origin=low)]
+    for key in "XYZ":
+        for sign in "+-":
+            axis = sign+key
+            direction = Vector(*AXES[axis.lstrip("+")])
+            tool = dict(op="cylinder", start=list(Vector(*at) + 6*direction),
+                        end=list(Vector(*at) - 14*direction), radius=3)
+            fixed = _resolve(_graph(tool, stock), axis, succeed=True)
+            source = Part.makeBox(24, 24, 24, Vector(*low))
+            expected = source.cut(Part.makeCylinder(3, 18, Vector(*at) - 6*direction, direction))
+            _confirm_geometry(fixed.shape, expected)
+            assert math.isclose(fixed.shape.Volume, 24**3-18*math.pi*9)
+            assert set(fixed.rebuilt) == {"tool", "result"}
+    report(True, "Six signed wrong-way exits transferred the same tool span with independent symmetry proof")
+
+    tool = dict(op="box", size=[10, 20, 8], origin=[-1, -8, 0])
+    good = _graph(tool, stock)
+    _resolve(good, "-Y", succeed=True)
+    _resolve(good, "-Y", succeed=False, text="从(3,-2,4)沿-Y开口",
+             probe=dict(kind="opening", at=at, axis="-Y", backed=True))  # model alone requested a floor
+    _resolve(good, "-Y", succeed=False, text="从(3,-1,4)沿-Y开口，反向有底。")  # wrong symmetry datum
+    asymmetric = [dict(stock[0], id="raw"), dict(id="other", op="box", origin=[-8, 6, -7], size=[2, 6, 3]),
+                  dict(id="input", op="cut", left="raw", right="other")]
+    _resolve(_graph(tool, asymmetric), "-Y", succeed=False)
+    report(True, "No floor from assumptions alone, no reflection across offset or asymmetric stock")
+
+    # A late, feasible new draft may still use its only speculative rebuild
+    # when an earlier diagnosis could not produce any trial at all.
+    from agent.feature_drafts import Evaluation
+    from agent.feature_model import _build
+    from agent.intent_review import IntentReview
+    from agent.spatial_repair import check_private
+    from core.feature_plan import FeatureError
+
+    intent = IntentReview("新建一个实体，从(3,-2,4)沿-Y开口，反向有底。")
+    bad = _graph(dict(tool, size=[10, 32, 8], origin=[-1, -18, 0]), stock)
+    intent.bind(dict(plan=bad, intent=dict(solids=1, assumptions=[])), None)
+    for plan in (bad, good):
+        evaluation = Evaluation()
+        draft = _build(plan, evaluation=evaluation)
+        try:
+            revised = check_private(intent, draft, dict(plan=plan), evaluation, None)
+        except FeatureError:
+            assert plan is bad and not intent.trial_used
+        else:
+            assert plan is good and intent.trial_used and revised is not draft
+    assert len(intent.adjustments) == 1
+    report(True, "An infeasible first submission left the one real private rebuild available for the next draft")
+
+
+def _traces(report):
+    from agent import feature_model
+    from agent.feature_drafts import Evaluation
+    from agent.intent_review import IntentReview
+    from agent.spatial_repair import check_private
+    from core.feature_plan import FeatureError
+
+    def diagnose(first, second):
+        graph = dict(nodes=[
+            dict(id="stock", op="box", size=[20]*3, origin=[-10]*3),
+            dict(id="u", op="box", **first), dict(id="partial", op="cut", left="stock", right="u"),
+            dict(id="v", op="box", **second), dict(id="out", op="cut", left="partial", right="v")],
+            output="out")
+        intent = IntentReview("创建单一实体，从原点沿-Z开口，反向有底。")
+        intent.bind(dict(plan=graph, intent=dict(assumptions=["测试"], solids=1)), None)
+        evaluation = Evaluation()
+        model = feature_model._build(graph, evaluation=evaluation)
+        original = model.shape.copy()
+        try:
+            check_private(intent, model, dict(plan=graph), evaluation, None)
+        except FeatureError as error:
+            feature_model._confirm_geometry(original, model.shape)
+            return error.diagnostic
+        raise AssertionError("A required wall was lost")
+
+    thru = dict(origin=[-3, -3, -11], size=[6, 6, 22])
+    other = dict(origin=[6, -2, -11], size=[2, 4, 6])
+    side = dict(origin=[2, -1, -2], size=[9, 2, 4])
+    for a, b, focus, label in ((thru, other, "u", "upstream"), (other, thru, "v", "last")):
+        issue = diagnose(a, b)
+        assert issue["focus"] == [focus] and issue["wall_sources"] == [label]
+        assert issue["wall_failures"] == [dict(rear=True, lateral=0, blocked=False)]
+    mixed = diagnose(thru, side)
+    assert "focus" not in mixed and "wall_sources" not in mixed
+    assert mixed["wall_failures"] == [dict(rear=True, lateral=1, blocked=False)]
+    # A second through cut also destroys the wall restored by dropping the first cut.
+    overlap = dict(origin=[-1, -1, -11], size=[6, 4, 22])
+    unresolved = diagnose(thru, overlap)
+    assert "focus" not in unresolved and "wall_sources" not in unresolved
+    report(True, "Upstream wall loss localized, unrelated last cut and ambiguous overlapping causes excluded")
+
+
 def _creation(report):
     import json
     import FreeCAD as App
@@ -202,6 +302,17 @@ def _creation(report):
             fresh()
         report(True, "Empty workspace and empty document created identical signed bores without a provider")
 
+        for description, shape in (
+            ("新建长方体从(1,2,3)到(5,6,7)厘米。", Part.makeBox(40, 40, 40, App.Vector(10, 20, 30))),
+            ("新建长方体从(1,2,3)mm到(5,6,7)厘米。", Part.makeBox(49, 58, 67, App.Vector(1, 2, 3))),
+            ("创建半径5mm圆柱，轴线从(1,2,3)到(5,6,7)cm。",
+             Part.makeCylinder(5, math.sqrt(4800), App.Vector(10, 20, 30), App.Vector(1, 1, 1))),
+        ):
+            dispatch(*begin(description), success=True)
+            _confirm_geometry(App.ActiveDocument.Objects[0].Shape, shape)
+            fresh()
+        report(True, "Point-pair units and explicit overrides on offset blocks and an oblique axis")
+
         for change in ("switch", "appeared", "substitute", "unknown", "unknown_new", "placed"):
             if change != "unknown_new":
                 doc = App.newDocument("Protected")
@@ -263,4 +374,6 @@ def _creation(report):
 
 def run_contracts(report):
     _end_conditions(report)
+    _traces(report)
+    _direction_controls(report)
     _creation(report)
