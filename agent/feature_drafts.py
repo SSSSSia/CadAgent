@@ -47,7 +47,7 @@ def _scope(doc):
 
 
 class DraftStore:
-    """At most the last rejected plan in one unchanged active document."""
+    """One repair base in an unchanged document. A failed trial may be discarded."""
 
     def __init__(self):
         self.clear()
@@ -55,10 +55,33 @@ class DraftStore:
     def clear(self):
         self.base = self.operation = self.signature = ""
         self.focus = ()
+        self.passed = frozenset()
         self.brief_pending = False
         self._document = self._version = self._encoded = self._evaluation = None
 
+    def _fresh(self, doc):
+        try:
+            return self._document is doc and self._version == _scope(doc)
+        except (ValueError, AttributeError, RuntimeError, TypeError, ReferenceError):
+            return False
+
+    def protects(self, doc):
+        return bool(self.passed and self._fresh(doc))
+
     def reject(self, plan, doc, evaluation, diagnostic):
+        passed = frozenset(diagnostic.get("passed_checks", ()))
+        if self.passed and self._fresh(doc):
+            if "passed_checks" in diagnostic:
+                lost = self.passed - passed
+                if lost:
+                    # A successful trial would have been published. Never
+                    # replace a measured draft with a regressed failed one.
+                    diagnostic["lost_checks"] = sorted(lost)
+                    return
+            else:
+                # A compilation or kernel failure has no new evidence.
+                diagnostic["kept_measured_draft"] = True
+                return
         if self.focus:
             # Keep the last buildable graph and its authorization boundary.
             # A failed trial may not widen or move the allowed inputs.
@@ -73,6 +96,7 @@ class DraftStore:
             self._encoded = encoded
             self._evaluation = evaluation
             self.brief_pending = diagnostic.get("code") == "invalid_intent"
+            self.passed = passed
             self.focus = tuple(diagnostic.get("focus", ()))
             if self.focus and not self.local_fields():
                 self.focus = ()
@@ -87,13 +111,9 @@ class DraftStore:
 
     def resume(self, patch, doc):
         if not self.base or patch.get("base") != self.base:
-            raise FeatureError("stale_repair", "Use the latest rejected draft id or send a complete plan.",
+            raise FeatureError("stale_repair", "Use the latest draft id for the retained graph or send a complete plan.",
                                "repair.base")
-        try:
-            fresh = self._document is doc and self._version == _scope(doc)
-        except (ValueError, AttributeError, RuntimeError, TypeError, ReferenceError):
-            fresh = False
-        if not fresh:
+        if not self._fresh(doc):
             self.clear()
             raise FeatureError("stale_repair", "Active document or output changed. Refresh the model.",
                                "repair.base")
@@ -106,6 +126,7 @@ class DraftStore:
         if self.focus:
             from core.spatial_repair import check_patch
             check_patch(json.loads(self._encoded), plan, self.focus)
+        if self.focus or self.passed:
             return plan, self._evaluation.fork()
         return plan, self._evaluation
 

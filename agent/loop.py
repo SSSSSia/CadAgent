@@ -530,8 +530,11 @@ class AgentLoop:
             parts.append("\nOnly resubmit the corrected intent with repair.base=" + self.drafts.base +
                          ". The unexecuted plan is cached. Do not repeat its nodes or parameters.")
         elif self.drafts.base:
-            parts.append("\nOnly the last rejected plan can be repaired. Its current repair.base is "
+            parts.append("\nOnly the retained draft can be repaired. Its current repair.base is "
                          + self.drafts.base + ". Keep its unaffected nodes and parameter bindings.")
+            if self.drafts.passed:
+                parts.append("\nRetained draft passed spatial indices " + json.dumps(sorted(self.drafts.passed))
+                             + ". Count is 0, checks start at 1. Preserve them on the next trial.")
         elif self._creating_graph():
             parts.append("\nGraph preflight: check all references, positive lengths, signed directions, "
                          "world origin and cutter overlap. Apply one connected plan. "

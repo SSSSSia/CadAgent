@@ -222,6 +222,38 @@ def verify_spatial_ui(panel, send, preview):
         assert not panel._loop.intent.adjustments and panel._loop.intent.fresh()
         print("PASS two independent faults delivered together over SSE, one combined patch, one committed shape",
               flush=True)
+
+        switch_test_session()
+        App.closeDocument(doc.Name)
+        doc = App.newDocument("RetainProgress")
+        tickets = []
+
+        def multiple_faults(payload):
+            name, args = create(payload, 10)
+            args["intent"]["checks"][3]["max"][2] = 27
+            args["intent"]["assumptions"][0] = "外形取 28 × 24 × 25 mm，保留 3 mm 底壁。"
+            return name, args
+
+        def trial(payload, recover=False):
+            message = payload["messages"][-1]["content"]
+            ticket = re.search(r"Draft ([a-f0-9]+) rejected", message)
+            assert ticket and "spatial_mismatch" in message
+            tickets.append(ticket[1])
+            if recover:
+                assert tickets[0] == tickets[1] and "Discarded trial" in message
+                assert "Retained draft passed spatial indices" in payload["messages"][0]["content"]
+            return "apply_features", dict(repair=dict(base=ticket[1],
+                params={"cutLength": 22} if recover else {"width": 27},
+                edits=[dict(node="stock", path="size[2]", value=25 if recover else 9)]))
+
+        send("新建一个有 +Z 开口的实体，两侧连成一体。",
+             [multiple_faults, trial, lambda p: trial(p, True)], planned=True)
+        obj, = doc.Objects
+        assert panel._loop.budget.calls == 3 and len(panel._session.code_history) == 1
+        assert decode(obj.CadAgentPlan)["params"]["width"] == 28
+        assert math.isclose(obj.Shape.Volume, 28*24*25 - math.pi*100*22, abs_tol=1e-6)
+        assert panel._loop.intent.fresh() and not panel._loop.drafts.base
+        print("PASS regressed trial discarded, same draft ticket used for recovery, one checked output", flush=True)
     finally:
         panel.pages.setCurrentIndex(0)
         App.closeDocument(doc.Name)

@@ -189,6 +189,7 @@ def _test_edits(report):
             mismatch = tools._tool_apply_features(json.dumps(dict(plan=plan, intent=proposed)))
             assert "target_mismatch" in mismatch and stamp() == original and not review.live, mismatch
             assert all(r["status"] == "pass" for r in review.readings)
+            assert drafts.passed == set(range(len(review.readings))) and not review.live
         report(True, "An equal-volume shift passes local probes but fails the final independent material check")
         reset()
         drafts, review = DraftStore(), IntentReview("创建一个开口朝+Z的实体")
@@ -211,6 +212,47 @@ def _test_edits(report):
         report(True, "Unbound parameter and blocked path diagnosed in one rejection, no private preview published")
 
         reset()
+        # Ambiguous multi-branch failures allow a general patch or a new graph.
+        # A failed trial losing known-good checks must replace neither the
+        # original inputs nor the private shapes used by the next attempt.
+        for kind in ("patch", "plan", "document"):
+            drafts, review = DraftStore(), IntentReview("创建开口朝+Z的实体")
+            contract = checks()
+            contract["checks"].extend([
+                dict(kind="void", at=[10, 10, 11]),
+                dict(kind="bounds", min=[0, 0, 0], max=[20, 20, 22])])
+            original = stamp()
+            first = apply(plan=graph(14, 6), intent=contract)
+            base = drafts.base
+            assert base and not drafts.focus and drafts.passed == {0, 2, 3}, first
+            assert stamp() == original
+            previous = drafts._evaluation.shapes["stock"]
+            edit = dict(node="stock", path="size[2]", value=8)
+            if kind == "document":
+                doc = App.newDocument("OtherTarget")
+                assert "stale_repair" in apply(repair=dict(base=base, edits=[edit]))
+                assert not drafts.base and not drafts.passed and not doc.Objects
+                reset()
+                report(True, "Changing documents invalidated the measured repair base and its cache")
+                continue
+            if kind == "patch":
+                worse = apply(repair=dict(base=base, params={"w": 19}, edits=[edit]))
+            else:
+                replacement = graph(14, 6)
+                replacement["nodes"][0]["size"][2] = 8
+                replacement["params"]["w"] = 19
+                worse = apply(plan=replacement)
+            assert worse.diagnostic["lost_checks"] == [3] and "Discarded trial" in worse, worse
+            assert drafts.base == base and drafts._evaluation.shapes["stock"] is previous
+            assert review.readings[3]["status"] == "fail" and stamp() == original
+            fixed = apply(repair=dict(base=base, params={"span": 19}, edits=[dict(edit, value=22)]))
+            assert fixed.startswith("OK:") and review.fresh() and not drafts.base, fixed
+            obj, = App.ActiveDocument.Objects
+            assert decode(obj.CadAgentPlan)["params"] == {"w": 20, "span": 19}
+            assert math.isclose(obj.Shape.Volume, 20*20*22 - 19*36*math.pi, abs_tol=1e-6)
+            report(True, f"Regressed {kind} reported lost checks, next patch used earlier measurements and inputs")
+            reset()
+
         drafts, review = DraftStore(), IntentReview("新建两个区域连成一体")
         split = dict(nodes=[
             dict(id="left", op="box", size=[10, 10, 10]),

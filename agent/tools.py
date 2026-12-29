@@ -680,7 +680,8 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
     keep_drivers = bool(review and review.live and review.operation != "remove")
     driver_guard = None
     if drafts is not None and (not structured or request_form != "repair"):
-        drafts.clear()
+        if not (structured and intent and "plan" in args and drafts.protects(target_doc)):
+            drafts.clear()
     if structured:
         evaluation = None
         if deferred:
@@ -707,7 +708,14 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                 from agent.spatial_repair import check_private
                 model = check_private(intent, model, args, evaluation, review)
             if review is not None and not review.guarded:
-                feature_model.check_candidate(model, review)
+                try:
+                    feature_model.check_candidate(model, review)
+                except feature_model.FeatureError as exc:
+                    # A complete spatial match is still just a private draft
+                    # if the separate user-target comparison rejects it.
+                    if intent:
+                        exc.diagnostic["passed_checks"] = list(range(len(intent.readings)))
+                    raise
         except Exception as exc:
             if evaluation is not None:
                 if intent and not keep_drivers and isinstance(exc, feature_model.FeatureError):

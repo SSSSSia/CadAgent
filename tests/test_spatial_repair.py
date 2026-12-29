@@ -137,6 +137,34 @@ def test_private_draft_scope_survives_illegal_patch(monkeypatch):
     assert not store.base and not store.focus
 
 
+def test_preserve_passing_indices_but_accept_progress_and_expire_on_document_change(monkeypatch):
+    version = [1]
+    monkeypatch.setattr("agent.feature_drafts._scope", lambda doc: version[0])
+    store = DraftStore()
+    evaluation = Evaluation()
+    original = {"code": "spatial_mismatch", "passed_checks": [0, 2]}
+    store.reject(plan(), None, evaluation, original)
+    ticket = store.base
+    assert ticket and store.protects(None) and not store.focus
+    patch = {"base": ticket, "params": {"h": 9}}
+    changed, cache = store.resume(patch, None)
+    assert cache is not evaluation
+    cache.shapes["tool"] = object()
+    for failed in ({"code": "kernel_error"}, {"code": "unused_parameter"},
+                   {"code": "target_mismatch", "stage": "preflight"},
+                   {"code": "spatial_mismatch", "passed_checks": [0, 1]}):
+        store.reject(changed, None, cache, failed)
+        assert failed.get("kept_measured_draft") or failed.get("lost_checks") == [2]
+        assert store.base == ticket and not evaluation.shapes
+    store.reject(changed, None, cache, {"code": "spatial_mismatch", "passed_checks": [0, 1, 2]})
+    assert store.base != ticket and store.passed == {0, 1, 2}
+    version[0] += 1
+    assert not store.protects(None)
+    with pytest.raises(FeatureError, match="changed"):
+        store.resume({**patch, "base": store.base}, None)
+    assert not store.base and not store.passed
+
+
 def test_hidden_shared_parameter_change_cannot_escape_scope():
     draft = plan()
     # Both values can change together without changing the other branch's resolved size.

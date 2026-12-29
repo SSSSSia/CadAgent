@@ -346,7 +346,7 @@ def system_prompt(react=False, available_tools=None, *, bounded=False, compact=F
         grammar = _P_GRAPH if react else _P_GRAPH_WIRE
         features = (_P_FEATURE_CREATE if creating else _P_FEATURE_EDIT) + grammar
         if repair:
-            features = ("apply_features: prefer repair on the latest rejected graph. Only set changed "
+            features = ("apply_features: prefer repair on the retained graph. Only set changed "
                         "inputs by node id and path. Keep other nodes. Use a new full plan to change topology. "
                         "Do not mix request forms.\n" + grammar)
         if scoped:

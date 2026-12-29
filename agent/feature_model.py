@@ -50,6 +50,12 @@ class Rejection(str):
             message += ("\nThe rejected graph also has spatial conflicts (private preview, world mm). "
                         "Index 0 is solid count, checks begin at 1. Fix inputs and bindings together. "
                         "No document was changed. " + json.dumps(delta, separators=(",", ":")))
+        if lost := details.get("lost_checks"):
+            message += ("\nDiscarded trial. Previously passing spatial indices now failed or uncertain: "
+                        + json.dumps(lost) + ". Next repair must use the retained earlier graph, "
+                        "not the last trial. Preserve those checks.")
+        elif details.get("kept_measured_draft"):
+            message += "\nDiscarded trial. Apply the next patch to the retained earlier measured graph."
         if drafts and drafts.base:
             message += drafts.hint()
         result = super().__new__(cls, message)

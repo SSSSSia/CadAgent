@@ -134,6 +134,9 @@ class IntentReview:
                              "Index 0 is solid count, checks begin at 1. "
                              "Keep criteria fixed. Repair only the implicated features. " + hint + " " + detail,
                              "intent.checks", node=node)
+        # Only the host can supply these indices. The same frozen brief is
+        # used for every attempt in the current turn.
+        error.diagnostic["passed_checks"] = [i for i, r in enumerate(self.readings) if r["status"] == "pass"]
         if focus:
             error.diagnostic["focus"] = list(focus)
         return error
