@@ -27,6 +27,39 @@ def test_graph_observation_stores_only_fixed_categories_and_counts():
         "form": "repair", "parameters": 1, "edits": 1, "preflight_rejection": True, "repair_available": True}
 
 
+def test_spatial_observation_counts_private_failures_without_copying_measurements():
+    result = SimpleNamespace(diagnostic=dict(
+        intent_issue="reference_conflict", reference_conflicts=[dict(reference={"secret": "hidden"})],
+        preview_failures=[{"node": "private"}, {"at": [5, 6, 7]}]))
+    observed = bench._graph_observation('{"plan":{}}', result)
+    assert observed == {"form": "plan", "parameters": 0, "intent_issue": "reference_conflict",
+                        "reference_conflicts": 1, "preview_failures": 2}
+
+
+def test_fault_slots_never_expose_node_or_values():
+    from agent.feature_model import Rejection
+    from core.feature_plan import FeatureError
+    payload = {"plan": {"nodes": [dict(id="unpublished", op="box", origin=["-$$a", 2, "secret string"],
+                                         size=[3, 4, 5])], "output": "unpublished"}}
+    exc = FeatureError("invalid_value", "bad", "unpublished.origin[0]", node="unpublished", operation="box")
+    diagnostic = Rejection(exc, plan=payload["plan"])
+    report = bench._graph_observation(json.dumps(payload), diagnostic)
+    assert report["fault_slot"] == "origin"
+    assert report["invalid_input_counts"] == {"string": 1, "formula_string": 1}
+    assert all(k not in json.dumps(report) for k in ("unpublished", "secret", "$$a"))
+    assert "secret string" not in str(diagnostic)
+
+
+def test_schema_issue_and_numeric_diagnostics_have_fixed_categories():
+    args = json.dumps({"intent": {}, "plan": {}})
+    diagnostic = {"path": "intent.checks[7]", "intent_issue": "overlap"}
+    note = SimpleNamespace(diagnostic=diagnostic, invalid_inputs=[{"issue": "sensitive"}, {}, 12])
+    assert bench._graph_observation(args, note) == {
+        "form": "plan", "parameters": 0, "fault_slot": "checks", "intent_issue": "overlap"}
+    diagnostic["intent_issue"] = "sensitive"
+    assert "sensitive" not in json.dumps(bench._graph_observation(args, note))
+
+
 def test_fixture_and_reference_are_not_passed_to_model(monkeypatch):
     action = SimpleNamespace(messages=[{"role": "user", "content": "synthetic"}], tools=[],
                              expected={"bounds": [1, 2, 3]}, fixture="local control")
@@ -127,6 +160,17 @@ def test_suite_fingerprint_matches_original_prompts_and_scores_independent_of_fi
     assert revised["controls_id"] != baseline["controls_id"]
     first["expected"]["volume"] += 1
     assert bench._suite_info("baseline", copy)["cases_id"] != baseline["cases_id"]
+
+
+@pytest.mark.parametrize("result", [None, False])
+def test_failed_base_skips_the_whole_edit_chain_without_losing_later_cases(result):
+    rows = [dict(id="a", turn=1, final_match=result)]
+    assert bench._skip_dependent(rows, "a", 2)
+    assert bench._skip_dependent(rows, "a", 3)
+    assert all(r["skipped"] == "no_valid_base" for r in rows[1:])
+    assert not bench._skip_dependent(rows, "b", 1)
+    rows.append(dict(id="b", turn=1, final_match=True))
+    assert not bench._skip_dependent(rows, "b", 2)
 
 
 def test_summary_keeps_failed_first_attempt_and_skipped_edit_in_denominators():

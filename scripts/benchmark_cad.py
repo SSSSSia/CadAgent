@@ -3,7 +3,7 @@
 Offline by default. --online uses the plugin's installed text client, in a
 separate process. Results never include messages, generated source, provider
 details or raw errors. No user documents, chat sessions or images are used.
-Run with bin/python.exe -I -B -X utf8 scripts/benchmark_cad.py [--suite holdout|profile|pattern|fresh|transfer] [--online].
+Run with bin/python.exe -I -B -X utf8 scripts/benchmark_cad.py [--suite holdout|profile|pattern|fresh|transfer|spatial] [--online].
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ _TRANSIENT = {"ConnectionError", "TimeoutExpired", "TimeoutError", "URLError", "
               "HTTP_503", "HTTP_504", "invalid_stream", "interrupted_stream", "incomplete_response"}
 HEADLESS_TOOLS = frozenset({"execute_code", "apply_features", "verify_geometry"})
 _DIAGNOSTIC_CODES = {
-    "stale_repair", "invalid_repair",
+    "stale_repair", "invalid_repair", "disconnected_join", "repair_scope", "invalid_intent", "frozen_intent", "spatial_mismatch",
     "invalid_request", "invalid_plan", "unknown_field", "invalid_value", "missing_parameter",
     "missing_node", "duplicate_node", "cycle", "unused_node", "limit", "stale_plan",
     "missing_plan", "empty_cut", "invalid_solid", "kernel_error", "unsupported_operation",
@@ -65,6 +65,26 @@ def _diagnostic(result):
     return {"code": code, "operation": op if type(op) is str and op in _OPERATIONS else ""}
 
 
+def _fault_slot(result):
+    """Keep schema field names only. Never log parameter names or raw model messages."""
+    import re
+    keys = {"size", "origin", "offset", "height", "radius", "axis", "direction", "anchor",
+            "start", "end", "step", "angle", "count", "profile", "distance", "left", "right",
+            "input", "terms", "reference", "output", "plan", "params", "repair", "assumptions",
+            "solids", "checks", "id", "op", "nodes", "intent", "edits", "base", "plane"}
+    info = getattr(result, "diagnostic", {})
+    if not isinstance(info, dict) or not isinstance(info.get("path"), str):
+        return ""
+    path = info["path"]
+    node = info.get("node")
+    if node and isinstance(node, str) and path.startswith(node + "."):
+        path = path[len(node)+1:]
+    if path.startswith("intent."):
+        path = path[len("intent."):]
+    field = re.split(r"[.\[]", path)[0]
+    return field if field in keys else ""
+
+
 def _graph_observation(raw, result):
     """Record the envelope and dependency counts, never argument strings, ids or coordinates."""
     from core.feature_request import decode_request
@@ -75,6 +95,8 @@ def _graph_observation(raw, result):
     except FeatureError as exc:
         return {"form": exc.diagnostic.get("request_form", "invalid")}
     entry = {"form": form}
+    if slot := _fault_slot(result):
+        entry["fault_slot"] = slot
     if form == "repair":
         patch = args["repair"]
         if isinstance(patch.get("edits"), list):
@@ -84,6 +106,18 @@ def _graph_observation(raw, result):
     diagnostic = getattr(result, "diagnostic", None)
     if type(diagnostic) is dict and diagnostic.get("stage") == "preflight":
         entry["preflight_rejection"] = True
+    # Counts are sufficient to audit diagnostic batching. Never export
+    # proposed coordinates, node names, or individual reference readings.
+    if type(diagnostic) is dict:
+        for key in ("preview_failures", "reference_conflicts"):
+            details = diagnostic.get(key)
+            if type(details) is list and 0 < len(details) <= 13:
+                entry[key] = len(details)
+    issue = diagnostic.get("intent_issue") if type(diagnostic) is dict else None
+    if type(issue) is str and issue in {
+            "format", "number", "vector", "kind", "fields", "node", "axis", "bounds", "overlap", "outside",
+            "count", "gap", "duplicate", "missing_relation", "reference_conflict"}:
+        entry["intent_issue"] = issue
     if getattr(result, "repair_base", ""):
         entry["repair_available"] = True
     plan = args.get("plan")
@@ -94,6 +128,12 @@ def _graph_observation(raw, result):
         if isinstance(params, dict):
             entry["parameters"] = len(params)
     issues = getattr(result, "reference_issues", [])
+    invalid = getattr(result, "invalid_inputs", [])
+    categories = {"string", "formula_string", "invalid_terms", "non_numeric"}
+    counts = Counter(i["issue"] for i in invalid if type(i) is dict and type(i.get("issue")) is str
+                     and i["issue"] in categories)
+    if counts:
+        entry["invalid_input_counts"] = dict(counts)
     if issues:
         entry["reference_errors"] = dict(Counter(
             issue["code"] for issue in issues if issue.get("code") in _DIAGNOSTIC_CODES))
@@ -190,6 +230,7 @@ def _summary(report):
         "preserve_edits": {"scheduled": report["expected_preserve_edits"], **measured(edits)},
         "agent_successes": sum(bool(r.get("agent_success")) for r in started),
         "measured_completions": sum("measured_finish" in r["events"] for r in started),
+        "assumption_summaries": sum("plan_review_finish" in r["events"] for r in started),
         "local_edits": sum("local_edit" in r["events"] for r in started),
         "additional_attempts": sum(max(0, r.get("attempts", 0) - 1) for r in started),
         "requests_after_last_commit": sum(r.get("requests_after_last_commit") or 0 for r in started),
@@ -297,7 +338,9 @@ def _request(action):
         response = subprocess.run(
             [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve()), "--provider"],
             input=json.dumps({"messages": action.messages, "tools": action.tools}).encode(),
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=105, check=True,
+            # Allow the installed client's default 180 s stream deadline and
+            # child startup/teardown. A guard shorter than that cut off live calls.
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=195, check=True,
         )
         return json.loads(response.stdout)
     except Exception as exc:
@@ -347,9 +390,11 @@ def _response_kind(data, extracting):
 
 def _stop_reason(action):
     if action.success:
+        if getattr(action, "planned_count", 0):
+            return "assumptions_pending"
         return "measured" if action.verified_count else "assistant"
     if action.summary in ("design_unknown", "design_fail", "design_stalled", "design_restored",
-                          "design_restore_failed", "design_conflict", "context_limit"):
+                          "design_restore_failed", "design_conflict", "context_limit", "intent_limit"):
         return action.summary
     return "incomplete"
 
@@ -409,7 +454,10 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
         if action.kind == LoopActionKind.FINISH:
             row["agent_success"] = bool(action.success)
             row["stop_reason"] = _stop_reason(action)
-            if action.success and action.verified_count:
+            if action.success and getattr(action, "planned_count", 0):
+                row["events"].append("plan_review_finish")
+                session.add_assistant_message({"content": action.summary})
+            elif action.success and action.verified_count:
                 row["events"].append("measured_finish")
                 session.add_assistant_message({"content": action.summary})
             elif not action.success and action.summary == "design_stalled":
@@ -477,18 +525,23 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
                     if name == "execute_code":
                         # Never exec provider source. Interpret a finite subset, then publish
                         # via the real transaction, quality gate, and live review binding.
-                        shape, updated = replay(json.loads(args)["code"], variables)
+                        from core.feature_request import load_unique
+                        envelope = load_unique(args)
+                        shape, updated = replay(envelope["code"], variables)
                         if shape is None:
                             raise Unsupported("no publishable shape")
                         tools._EXEC_NAMESPACE["_benchmark_output"] = shape
-                        payload = json.dumps({"code": "cq_show(_benchmark_output, 'Benchmark')"})
+                        trusted = {"code": "cq_show(_benchmark_output, 'Benchmark')"}
+                        if "intent" in envelope:
+                            trusted["intent"] = envelope["intent"]
+                        payload = json.dumps(trusted)
                     else:
                         envelope = json.loads(args)
                         row["events"].append("changes" if "changes" in envelope else
                                              "repair" if "repair" in envelope else "plan")
                         updated = {}
                         payload = args
-                    with reviewing(loop.review, loop.drafts):
+                    with reviewing(loop.review, loop.drafts, loop.intent):
                         result = tools.dispatch_tool(name, payload)
                     if name == "apply_features":
                         row.setdefault("graph_requests", []).append(_graph_observation(args, result))
@@ -548,23 +601,33 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
             row["bounds_mm"] = [round(getattr(bounds, k), 6)
                                 for k in ("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax")]
             row["volume_mm3"] = round(final.Volume, 6)
-    if loop.review and loop.review.report:
-        gaps = loop.review.report.get("gaps")
+    report = loop.design_report
+    if report:
+        gaps = report.get("gaps")
         if gaps:
             row["gaps"] = {k: gaps[k] for k in ("reasons", "retryable", "repairable")}
-        coverage = loop.review.report.get("coverage")
+        coverage = report.get("coverage")
         if coverage:
             row["coverage"] = {"complete": coverage["complete"], "reasons": coverage["reasons"],
-                               "uncovered_count": len(coverage["uncovered"]),
-                               "unconfirmed_count": len(coverage["unconfirmed"])}
+                               "uncovered_count": len(coverage.get("uncovered", [])),
+                               "unconfirmed_count": len(coverage.get("unconfirmed", []))}
         row["statuses"] = [s["status"] if s["status"] in ("pass", "fail", "unknown") else "unknown"
-                           for s in loop.review.report["rows"]]
+                           for s in report["rows"]]
         known = {"extent", "min", "max", "center", "volume", "solid_count", "outer_diameter",
                  "bore_group", "end_centers", "face_span", "material", "preserve"}
         row["review_issues"] = dict(Counter(
             status + ":" + (s["kind"] if s.get("kind") in known else "unknown")
-            for status, s in zip(row["statuses"], loop.review.report["rows"]) if status != "pass"
+            for status, s in zip(row["statuses"], report["rows"]) if status != "pass"
         ))
+    if loop.intent:
+        intent = loop.intent
+        row["spatial"] = {
+            "stage": intent.stage, "frozen": bool(intent.brief), "rejected": intent.failures,
+            "assumptions": len(intent.brief.data["assumptions"]) if intent.brief else 0,
+            "corrections": len(intent.adjustments),
+            "readings": [{"kind": r["spec"]["kind"], "status": r["status"]} for r in intent.readings],
+            "failure_modes": dict(Counter(why for why in intent.reasons)),
+        }
     row["outcome"] = _outcome(row)
     row["seconds"] = round(time.monotonic() - started + elapsed, 2)
     return row
@@ -600,6 +663,14 @@ def _resume(previous, report, cases, folder):
     return last
 
 
+def _skip_dependent(rows, case_id, turn):
+    """An unavailable base also invalidates every later dependent edit."""
+    if turn == 1 or rows[-1].get("final_match") is True:
+        return False
+    rows.append({"id": case_id, "turn": turn, "skipped": "no_valid_base", "outcome": "skipped"})
+    return True
+
+
 def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
     for key in ("FREECAD_USER_HOME", "FREECAD_USER_DATA", "FREECAD_USER_TEMP", "CADAGENT_DATA_DIR"):
         os.environ[key] = str(temp)
@@ -618,7 +689,10 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
     sys.path.insert(0, str(ROOT / "scripts"))
     from core.session import ChatSession
     from core import logger
-    from cad_benchmark_cases import CASES, HOLDOUT_CASES, PROFILE_CASES, PATTERN_CASES, FRESH_CASES, TRANSFER_CASES
+    from cad_benchmark_cases import (
+        CASES, HOLDOUT_CASES, PROFILE_CASES, PATTERN_CASES, FRESH_CASES, TRANSFER_CASES, SPATIAL_CASES,
+    )
+    from core.design_intent import GUIDE
     logger.log_info = logger.log_error = logger.log_warning = logger.log_quiet = lambda *_a, **_kw: None
     from agent import tools
     from agent.prompts import system_prompt
@@ -632,15 +706,21 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
     # Fingerprint only static instructions and synthetic inputs.
     modes = [dict(creating=new, repair=repair) for new in (False, True) for repair in (False, True)]
     modes.append(dict(bounded=True))
+    modes.extend((dict(creating=True, repair=True, scoped=True), dict(creating=True, repair=True, intent=True, brief_only=True)))
     source = json.dumps({
-        "messages": [system_prompt(react, HEADLESS_TOOLS, compact=True, python_help=help_needed, **mode)
+        "intent": [GUIDE, wire_tools(HEADLESS_TOOLS, creating=True, intent=True),
+                   wire_tools({"apply_features"}, creating=True, repair=True, scoped=True),
+                   wire_tools({"apply_features"}, creating=True, repair=True, intent=True, brief_only=True)],
+        "messages": [system_prompt(react, HEADLESS_TOOLS, compact=True, python_help=help_needed,
+                                   **{k: v for k, v in mode.items() if k != "intent"})
                      for react in (False, True) for help_needed in (False, True) for mode in modes],
         "schemas": [wire_tools(HEADLESS_TOOLS, detailed=detail, repair_op=op, **mode)
                     for detail in (False, True) for mode in modes
                     for op in (["", *sorted(_OPERATIONS)] if mode.get("repair") and detail else [""])],
     }, sort_keys=True)
     cases = {"baseline": CASES, "holdout": HOLDOUT_CASES, "profile": PROFILE_CASES,
-             "pattern": PATTERN_CASES, "fresh": FRESH_CASES, "transfer": TRANSFER_CASES}[suite]
+             "pattern": PATTERN_CASES, "fresh": FRESH_CASES, "transfer": TRANSFER_CASES,
+             "spatial": SPATIAL_CASES}[suite]
     evaluator = _source_id(ROOT / "scripts", (
         "benchmark_cad.py", "benchmark_subset.py", "cad_benchmark_cases.py",
     ))
@@ -654,6 +734,8 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
         "agent/request_context.py", "agent/request_scope.py", "agent/references.py", "agent/local_actions.py",
         "core/requirement_coverage.py", "core/context_history.py",
         "agent/design_review.py", "agent/design_state.py", "agent/verification.py",
+        "agent/intent_review.py", "agent/spatial_repair.py", "core/design_intent.py",
+        "core/spatial_checks.py", "core/spatial_repair.py",
         "core/coordinates.py", "core/feature_plan.py", "core/design_requirements.py",
         "core/planar_profile.py", "core/bore_edit.py", "core/face_span.py",
         "core/region_dimensions.py", "core/profile_dimensions.py", "core/pattern_dimensions.py",
@@ -680,9 +762,7 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
         doc = FreeCAD.newDocument("Synthetic")
         try:
             for index, turn in enumerate(case["turns"]):
-                if index and report["rows"][-1]["final_match"] is not True:
-                    report["rows"].append({"id": case["id"], "turn": index + 1,
-                                           "skipped": "no_valid_base", "outcome": "skipped"})
+                if _skip_dependent(report["rows"], case["id"], index + 1):
                     continue
                 row = _run_turn(turn, session, variables, doc, online, geometry_dir, len(report["rows"]) + 1,
                                 interrupted)
@@ -704,7 +784,7 @@ def main():
         raise SystemExit("Run with FreeCAD's python.exe -I -B -X utf8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--online", action="store_true")
-    parser.add_argument("--suite", choices=("baseline", "holdout", "profile", "pattern", "fresh", "transfer"),
+    parser.add_argument("--suite", choices=("baseline", "holdout", "profile", "pattern", "fresh", "transfer", "spatial"),
                         default="baseline",
                         help="Select one independent suite. Defaults to the original four tasks.")
     parser.add_argument("--provider", action="store_true", help=argparse.SUPPRESS)
