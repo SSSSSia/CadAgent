@@ -10,7 +10,21 @@ from agent.tool_defs import TOOL_DEFINITIONS, parameter_only
 
 # Opt-in capabilities with side effects or an external input. Other restrictions
 # (host, guard, vision loss, read-only) are enforced separately by AgentLoop.
+_SCREENSHOT = re.compile(
+    r"(?:^|[，,。；;！!\s]|请|帮我|给我|并|再|后|然后|需要|提供|生成|发我|保存|输出|来)"
+    r"(?:一张|一份|一个|个)?(?:截图|截屏)(?!文件|功能|中|里)|截(?:一张|个)图|"
+    r"(?:^|\b(?:take|send|give|provide|save|capture|include|please|and)\s+)"
+    r"(?:(?:me|a|the|one)\s+)*screenshots?\b", re.I)
+_CAPTURE = re.compile(
+    _SCREENSHOT.pattern +
+    r"|(?:视觉|目视|外观)(?:检查|核对|校验|分析|确认|验证)|(?:检查|核对|查看)(?:模型的?)?外观"
+    r"|\b(?:visual (?:inspection|check|review|analysis)|visually (?:inspect|check|review|verify)"
+    r"|(?:inspect|check|review) (?:the |its )?appearance)\b", re.I)
+_CAPTURE_DENIED = re.compile(
+    r"禁止|不要|不用|无需|不必|不允许|不需要|不做|不再|不准|不进行|不希望|别|取消|"
+    r"\b(?:no|not|never|without|skip|don['’]t|avoid)\b", re.I)
 _OPT_IN = {
+    "capture_view": _CAPTURE,
     "export_step": re.compile(r"导出|另存|保存为|输出(?:为|成|文件|[ ]*(?:step|stp|iges|igs|obj|stl))|"
                               r"\b(?:export|save\s+as)\b", re.I),
     "analyze_image": re.compile(
@@ -26,7 +40,7 @@ _OUTPUTS = {
                            r"(?:底|俯|顶|仰|主|前|后|左|右|等轴测)视图|"
                            r"\b(?:show|display|switch to) (?:the )?(?:top|bottom|front|back|left|right|"
                            r"rear|isometric) view\b", re.I),
-    "capture_view": re.compile(r"截图|截屏|\bscreenshot\b", re.I),
+    "capture_view": _SCREENSHOT,
 }
 
 
@@ -36,6 +50,17 @@ def requested_capability(name, request):
 
 
 def _requested(pattern, request):
+    if pattern in (_SCREENSHOT, _CAPTURE):
+        # The tool sends a viewport image to vision. Generic measurements or
+        # an attached reference do not authorize that. A visual inspection
+        # permits capture but does not promise delivery of a screenshot.
+        for clause in reversed(re.split(r"[，,。；;！!？?\n]|\.\s+", request)):
+            clause = clause.strip()
+            if _CAPTURE_DENIED.search(clause) and re.search(r"截图|截屏|\bscreenshots?\b", clause, re.I):
+                return False
+            if pattern.search(clause):
+                return not (_QUESTION.match(clause) or _CAPTURE_DENIED.search(clause))
+        return False
     # A later explicit instruction supersedes an earlier one. Only use verbs
     # for export: "不要导出 STEP" must not be undone by the file extension.
     mentions = list(pattern.finditer(request))

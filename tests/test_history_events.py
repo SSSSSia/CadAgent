@@ -94,6 +94,7 @@ def panel(monkeypatch):
     panel._current_session_id = panel._session.session_id
     panel._turn_active = False
     for name in ("chat_display", "_append_tool_msg", "_append_design_report", "_append_agent_msg",
+                 "_record_narration", "_flush_narration",
                  "_append_user_msg", "_reset_inspection", "_finish_history", "_sync_all_state",
                  "_reset_turn_state", "_append_system_msg", "_live_threads", "_update_token_label",
                  "_update_undo_button_state", "_on_new_session", "session_combo", "_store",
@@ -138,7 +139,7 @@ def test_deferred_reply_stays_separate_on_restore_with_ordinary_messages_intact(
     panel._append_agent_msg.assert_called_once_with("Regular reply")
 
 
-def test_replay_hides_intermediate_tool_prose_and_renders_host_report_once(panel):
+def test_replay_groups_intermediate_tool_prose_and_renders_host_report_once(panel):
     session = panel._session
     session.messages.extend([dict(batch("a"), content="Transient narration"), reply("a", "OK: committed")])
     session.add_assistant_message({"content": "Old host verdict"})
@@ -149,6 +150,7 @@ def test_replay_hides_intermediate_tool_prose_and_renders_host_report_once(panel
     panel._restore_chat_display(ChatSession.from_dict(session.to_dict()))
     panel._append_user_msg.assert_has_calls([call("Edit solid"), call("Please explain")])
     panel._append_tool_msg.assert_called_once_with(1, "apply_features", "Edit", "OK: committed", False)
+    panel._record_narration.assert_called_once_with("Transient narration")
     panel._append_agent_msg.assert_called_once_with("Explanation")
     panel._append_design_report.assert_called_once_with(dict(report, historical=True))
 
@@ -160,6 +162,106 @@ def test_replay_omits_tool_markup_without_changing_the_stored_reply(panel):
     panel._restore_chat_display(session)
     panel._append_agent_msg.assert_called_once_with("Explanation")
     assert session.messages[-1]["content"] == content
+
+
+@pytest.fixture
+def transcript(panel, monkeypatch):
+    monkeypatch.setitem(sys.modules, "PySide6", SimpleNamespace(QtCore=None))
+    monkeypatch.setitem(sys.modules, "PySide6.QtGui", SimpleNamespace(QTextCursor=None))
+    stream = load_module("history_stream", "ui", "panel_stream.py")._PanelStreamMixin
+    for name in ("_record_narration", "_flush_narration", "_append_user_msg"):
+        setattr(panel, name, getattr(stream, name).__get__(panel))
+    panel._insert_html = Mock()
+    panel._reply_notes = []
+    panel._narration = []
+    panel._note_to_link = None
+    return panel
+
+
+def test_tool_narration_survives_stall_and_reopen_without_turning_into_a_verdict(transcript):
+    panel = transcript
+    session = panel._session
+    first = "Initial assumptions\nHeight 24 mm\nWidth 12 mm"
+    notes = [first, "Try again", "This seems complete"] + [f"Another check {i}" for i in range(10)]
+    for index, text in enumerate(notes):
+        if index == 4:
+            session.add_feedback("Internal comparison hint")
+        session.messages.extend([dict(batch(str(index)), content=text), reply(str(index), "ERROR: internal")])
+        panel._record_narration(text)
+    panel._flush_narration()
+    panel._flush_narration()
+    live, = panel._reply_notes
+    assert all(live.count(text) == 1 for text in notes)
+    assert panel._note_to_link is None
+    assert "internal" not in live.lower()
+    assert panel._insert_html.call_count == 2
+    preview, link = [item.args[0] for item in panel._insert_html.call_args_list]
+    assert "Height 24 mm" in preview and "Width 12 mm" in preview
+    assert "This seems complete" not in preview and 'href="reply:0"' in link
+    panel._reply_notes.clear()
+    session.add_assistant_message({"content": "Stopped without verification."})
+    session.add_user_message("Another request")
+    session.messages.append(dict(batch("a"), content="second plan"))
+    before = deepcopy(session.to_dict())
+    panel._restore_chat_display(ChatSession.from_dict(session.to_dict()))
+    assert session.to_dict() == before
+    assert panel._reply_notes[0] == live and len(panel._reply_notes) == 2
+    assert "second plan" in panel._reply_notes[1]
+    panel._append_agent_msg.assert_called_once_with("Stopped without verification.")
+
+
+def test_incomplete_turn_followed_by_new_prompt_keeps_react_text_out_of_the_next_turn(transcript):
+    panel = transcript
+    session = panel._session
+    session.add_assistant_message({"content": 'First <TOOL name="edit">{"hidden":1}</TOOL>'})
+    session.add_feedback("[Tool Result for edit]:\nERROR: concealed", tool="edit")
+    session.add_user_message("Start again")
+    session.messages.append(dict(batch("a"), content="Second<tool_result>hidden</tool_result>"))
+    panel._restore_chat_display(session)
+    first, second = panel._reply_notes
+    assert "First" in first and "Second" not in first
+    assert "Second" in second and "First" not in second
+    assert "hidden" not in first + second and "concealed" not in first + second
+    assert not panel._narration
+
+
+def test_full_text_is_available_for_long_plans_without_raw_tool_markup(transcript):
+    panel = transcript
+    panel._note_to_link = 0
+    panel._reply_notes = ["Earlier deferred reply"]
+    text = "Plan<em>\n" + "Long line\n" * 100 + "End of plan"
+    panel._record_narration(text)
+    panel._record_narration('<tool name="create">{"secret_data":1}')
+    panel._record_narration("<tool_call><arguments>secret_data</arguments></tool_call>")
+    panel._flush_narration()
+    assert panel._reply_notes[0] == "Earlier deferred reply" and panel._note_to_link == 0
+    assert text in panel._reply_notes[1] and "secret_data" not in panel._reply_notes[1]
+    preview, link = [item.args[0] for item in panel._insert_html.call_args_list]
+    assert "&lt;em&gt;" in preview and "End of plan" not in preview
+    assert 'href="reply:1"' in link
+
+
+def test_rejected_answer_is_a_local_note_only_and_never_a_live_verdict(transcript):
+    import json
+    from ui.strings import t
+    session = transcript._session
+    claim = "All dimensions verified. " * 28
+    session.add_assistant_message({"content": claim})
+    session.discard_rejected_summary()
+    session.add_feedback("Internal retry")
+    session.add_assistant_message({"content": "Unconfirmed"})
+    session.set_system_prompt("Test")
+    restored = ChatSession.from_dict(json.loads(json.dumps(session.to_dict())))
+    assert restored.rejected_replies == [(2, claim)]
+    assert restored.get_last_assistant_text() == "Unconfirmed"
+    assert "All dimensions verified" not in str(restored.get_messages())
+    transcript._restore_chat_display(restored)
+    transcript._append_agent_msg.assert_called_once_with("Unconfirmed")
+    note, = transcript._reply_notes
+    assert t("chat_rejected") in note and claim.strip() in note
+    assert all("All dimensions verified" not in call.args[0] for call in transcript._insert_html.call_args_list)
+    restored.clear()
+    assert not restored.rejected_replies
 
 
 def test_react_results_and_retries_stay_out_of_chat_and_user_count(panel):

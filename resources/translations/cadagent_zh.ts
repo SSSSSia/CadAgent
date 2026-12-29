@@ -144,6 +144,21 @@
 <!-- key:chat_report -->
 </message>
 <message>
+<source>Modeling notes · Unverified</source>
+<translation>建模过程 · 尚未核验</translation>
+<!-- key:chat_process -->
+</message>
+<message>
+<source>[Rejected by verification · untrusted model reply]</source>
+<translation>【核对未通过 · 以下回复未采纳】</translation>
+<!-- key:chat_rejected -->
+</message>
+<message>
+<source>Full reply · {count} progress notes</source>
+<translation>完整回复 · {count} 条过程说明</translation>
+<!-- key:chat_full_reply -->
+</message>
+<message>
 <source>Session menu</source>
 <translation>会话管理</translation>
 <!-- key:panel_sessions -->
@@ -678,9 +693,14 @@
 <!-- key:design_measured_complete -->
 </message>
 <message>
-<source>Repeated checks found no new geometric evidence, so retries stopped. See the verification results for unconfirmed items.</source>
-<translation>多次检查未获得新的几何证据，已停止重试。未确认的项目见校验结果。</translation>
+<source>Repeated checks found no new evidence. Retries stopped. See Activity for details.</source>
+<translation>重复检查没有取得新证据，已停止重试。详情见执行记录。</translation>
 <!-- key:design_stalled -->
+</message>
+<message>
+<source>A candidate was created. Additional checks remain unresolved. See Activity for details.</source>
+<translation>已生成候选模型，附加核对未通过。详情见执行记录。</translation>
+<!-- key:design_unconfirmed_check -->
 </message>
 <message>
 <source>Local edit unconfirmed. Check the tool result and the current model before continuing.</source>

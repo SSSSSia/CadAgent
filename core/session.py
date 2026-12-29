@@ -53,6 +53,9 @@ class ChatSession:
         # Host feedback travels under the API's user role. Track its source
         # separately so provider messages stay unchanged, including on reload.
         self.feedback: dict[int, str] = {}
+        # Display-only text from completions the host refused. Keep it off
+        # the provider wire and out of accepted assistant messages.
+        self.rejected_replies: list[tuple[int, str]] = []
         self.summary: str = ""
         self.document_state: str = ""
         self.last_mode: str = "auto"
@@ -98,6 +101,7 @@ class ChatSession:
             else:
                 self.messages.insert(0, {"role": "system", "content": prompt})
                 self.feedback = {pos + 1: tool for pos, tool in self.feedback.items()}
+                self.rejected_replies = [(pos + 1, text) for pos, text in self.rejected_replies]
                 for report in self.design_reports:
                     report["after"] += 1
 
@@ -135,10 +139,12 @@ class ChatSession:
             return list(self.messages)
 
     def discard_rejected_summary(self):
-        """A rejected plain-text completion must not reappear on session reload."""
+        """Remove an untrusted claim from context, retaining a local audit note."""
         with self._lock:
             if self.messages and self.messages[-1].get("role") == "assistant" and not self.messages[-1].get("tool_calls"):
-                self.messages.pop()
+                text = self.messages.pop().get("content")
+                if self.messages and isinstance(text, str) and text.strip():
+                    self.rejected_replies.append((len(self.messages), text))
 
     def get_last_assistant_text(self) -> str:
         """获取最后一条 assistant 纯文本消息（用于 UI 显示）。"""
@@ -170,6 +176,7 @@ class ChatSession:
             system = self._system_prompt
             self.messages.clear()
             self.feedback.clear()
+            self.rejected_replies.clear()
             self.summary = ""
             self.document_state = ""
             self.parameters = {}
@@ -195,6 +202,7 @@ class ChatSession:
             "last_mode": self.last_mode,
             "messages": self.messages,
             "feedback": [[pos, tool] for pos, tool in self.feedback.items()],
+            "rejected_replies": [list(entry) for entry in self.rejected_replies],
             "parameters": self.parameters,
             "code_history": [list(entry) for entry in self.code_history],
             "persistent_vars": self.persistent_vars,
@@ -222,6 +230,13 @@ class ChatSession:
                         and isinstance(tool, str) and isinstance(session.messages[pos - 1], dict)
                         and session.messages[pos - 1].get("role") == "user"):
                     session.feedback[pos] = tool
+        replies = data.get("rejected_replies")
+        session.rejected_replies = [
+            (entry[0], entry[1]) for entry in replies
+            if isinstance(entry, (list, tuple)) and len(entry) == 2
+            and type(entry[0]) is int and 0 < entry[0] <= len(session.messages)
+            and isinstance(entry[1], str) and entry[1].strip()
+        ] if isinstance(replies, list) and isinstance(session.messages, list) else []
         session.summary = data.get("summary", "")
         session.document_state = data.get("document_state", "")
         session.last_mode = data.get("last_mode", "auto")

@@ -157,6 +157,7 @@ class AgentLoop:
         self._recent_errors: list[str] = []
         # Historical name. Both geometry tools now satisfy the edit prerequisite.
         self._execute_code_called: bool = False
+        self._published = False
         self._last_quality_passed: bool | None = None
         self._last_quality_summary: str = ""
         self._last_quality_issue: str = ""
@@ -449,8 +450,12 @@ class AgentLoop:
 
         if self._pending_verification is not None:
             fields = ", ".join(sorted(self._pending_verification)) or "requested fields"
-            parts.append(f"\nDocument verification incomplete. Retry verify_geometry with {fields}. "
-                         "Printed values cannot clear a failed check.")
+            if self._supplementary_check():
+                parts.append(f"\nUnresolved supplemental comparison: {fields}. Report the uncertainty. "
+                             "Do not repeat a failed check without new evidence or rebuild to match an assumption.")
+            else:
+                parts.append(f"\nDocument verification incomplete. Retry verify_geometry with {fields}. "
+                             "Printed values cannot clear a failed check.")
 
         if self._output_retry:
             parts.append("\nKeep the current result. Complete only the outstanding output actions.")
@@ -810,6 +815,7 @@ class AgentLoop:
                     if self.review and self._inspection_target:
                         self.review.on_edit(self._inspection_target)
                 if result.edited:
+                    self._published = True
                     self._completed_outputs.clear()
                     self._verified = None
                     if self.review and not result.reviewed:
@@ -928,12 +934,25 @@ class AgentLoop:
                                        summary=f"Verified {count} measured geometric constraints.")
         return None
 
+    def _open_creation(self):
+        """An explicit new design may have no numerical targets to extract."""
+        return (self.review is None and not self._read_only and not self._bounded
+                and requests_edit(self._request) and classify_revision(self._request) == "replace")
+
+    def _supplementary_check(self):
+        return bool(self._pending_verification is not None and self._open_creation()
+                    and self._clean_edit_target and not self._missing_outputs()
+                    and self._last_quality_passed is True)
+
     def _creating_graph(self):
         """Use a creation-only schema until the first published design, including retries."""
-        return bool(self.review and self.review.changes and not self._read_only and not self._bounded
-                    and not self.review.baseline and not self.review.target and not self._output_retry
-                    and classify_revision(self._request) not in ("edit", "preserve")
-                    and (self._available_tools is None or "apply_features" in self._available_tools))
+        if (self._read_only or self._bounded or self._output_retry
+                or self._available_tools is not None and "apply_features" not in self._available_tools):
+            return False
+        if self.review is None:
+            return self._open_creation() and not self._published
+        return bool(self.review.changes and not self.review.baseline and not self.review.target
+                    and classify_revision(self._request) not in ("edit", "preserve"))
 
     def _refresh_system_prompt(self) -> tuple[str, ...]:
         """Resolve one capability set for prompt, ReAct examples and native tools."""
@@ -1015,6 +1034,12 @@ class AgentLoop:
                 + ", ".join(missing) + ". Perform only these requested actions. Do not change the geometry."
             )
             return self.prepare_llm_call()
+        if self._supplementary_check():
+            # A comparison chosen without a design contract remains unresolved.
+            # Do not turn it into a mandatory repair or accept a success claim.
+            self._controller.session.discard_rejected_summary()
+            return self._finish_action(success=False, summary="design_unconfirmed_check",
+                                       iterations=self._iteration)
         if reason in ("design_fail", "design_unknown", "design_restored") and self.review:
             self._controller.session.discard_rejected_summary()
             # Ordinary successful tool calls reset _quality_gate_blocks. Limit

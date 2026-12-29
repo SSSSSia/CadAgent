@@ -5,6 +5,7 @@ import pytest
 
 from agent.controller import AgentController
 from agent.loop import AgentLoop, LoopActionKind, ToolExecution
+from agent.request_context import requested_capability, requested_outputs
 from agent.request_scope import inspection_request, unrequested_finish, view_only
 from agent.verification import GeometryResult
 from core.session import ChatSession
@@ -83,7 +84,8 @@ def test_explicit_finish_and_later_correction():
 
 def test_vision_outage_and_blocked_decoration_preserve_the_valid_edit():
     loop = _loop("old state")
-    loop.start("draw a part")
+    loop.start("draw a part and visually inspect it")
+    assert not loop.tool_restriction("capture_view", "{}")
     loop.update_document_context("measured new state")
     action = loop.handle_tool_results([
         _result("execute_code", "OK: Code executed."),
@@ -149,7 +151,8 @@ def test_explicit_inspection_preserves_document_and_undo_stack(request_text):
     action = loop.start(request_text)
     tools = {t["function"]["name"] for t in action.tools}
     assert not tools.intersection({"apply_features", "execute_code", "undo_last"})
-    assert {"capture_view", "set_view"} <= tools
+    assert "set_view" in tools and "capture_view" not in tools
+    assert loop.tool_restriction("capture_view", "{}")
     assert "measured state" in action.messages[0]["content"]
     assert "FIRST EXECUTION CHECKLIST" not in action.messages[0]["content"]
     loop.queue_steering("请用毫米报告")
@@ -164,6 +167,54 @@ def test_explicit_inspection_preserves_document_and_undo_stack(request_text):
         assert "verify_geometry" in retry.messages[-1]["content"]
         loop.handle_tool_results([_result("verify_geometry", GeometryResult("OK: measured", target="Doc.Body"))])
     assert _finish(loop).success
+
+
+@pytest.mark.parametrize("mode", ["auto", "react"])
+def test_visual_access_follows_explicit_steering_in_prompt_tools_and_dispatch(mode):
+    loop = _loop("existing part", mode)
+
+    def assert_access(action, enabled):
+        assert ("capture_view" in action.messages[0]["content"]) is enabled
+        assert bool(loop.tool_restriction("capture_view", "{}")) is not enabled
+        if mode == "auto":
+            assert ("capture_view" in {t["function"]["name"] for t in action.tools}) is enabled
+
+    assert_access(loop.start("画一个零件"), False)
+    loop.queue_steering("请做视觉检查")
+    assert_access(loop.prepare_llm_call(), True)
+    assert not loop._missing_outputs()
+    loop.queue_steering("不要再做视觉检查")
+    assert_access(loop.prepare_llm_call(), False)
+    loop.queue_steering("请给我一张截图")
+    assert_access(loop.prepare_llm_call(), True)
+    assert loop._missing_outputs() == {"capture_view"}
+    loop.queue_steering("取消截图")
+    assert_access(loop.prepare_llm_call(), False)
+    assert not loop._missing_outputs()
+
+
+@pytest.mark.parametrize("text", [
+    "根据截图建模", "参考图纸画一个零件", "如何截图", "不需要自动截图", "检查外形尺寸",
+    "请截图，取消截图", "请做视觉检查，不要截图", "不要做视觉检查或截图", "不要再进行外观检查",
+    "画一个零件，不做视觉检查",
+    "Use the attached screenshot as a reference", "How do I take a screenshot?",
+    "Please do not take a screenshot", "Generate a part without taking screenshots",
+    "Don't visually inspect it", "Take a screenshot. No screenshots please.",
+])
+def test_no_viewport_capture_for_references_questions_or_refusals(text):
+    assert not requested_capability("capture_view", text)
+    assert "capture_view" not in requested_outputs(text)
+
+
+@pytest.mark.parametrize("text,required", [
+    ("画一个零件，请做视觉检查", False), ("检查模型的外观", False), ("请做外观检查", False),
+    ("Do a visual inspection", False), ("Please visually check this", False),
+    ("截图", True), ("生成实体并截图", True), ("先不要截图，然后请截屏", True),
+    ("Take a screenshot", True), ("Send me a screenshot", True),
+])
+def test_explicit_visual_review_does_not_require_screenshot_delivery(text, required):
+    assert requested_capability("capture_view", text)
+    assert ("capture_view" in requested_outputs(text)) is required
 
 
 @pytest.mark.parametrize("text", [

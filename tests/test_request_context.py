@@ -89,13 +89,14 @@ def test_wire_plan_has_all_operations_and_field_names_even_before_a_repair():
     assert node(True)["additionalProperties"] is False
 
 
-def test_creation_is_bounded_by_the_published_host_state():
+@pytest.mark.parametrize("request_text", ["创建长20宽30高40的实体", "画一个零件", "Draw a component"])
+def test_creation_is_bounded_by_the_published_host_state(request_text):
     def feature(action):
         return next(t["function"]["parameters"] for t in action.tools
                     if t["function"]["name"] == "apply_features")
 
     original = json.dumps(TOOL_DEFINITIONS)
-    loop, first = start("创建长20宽30高40的实体")
+    loop, first = start(request_text)
     retry = loop.handle_tool_results([evidence("apply_features", "ERROR: invalid graph")])
     full = wire_tools({"apply_features"}, detailed=True)[0]["function"]["parameters"]
 
@@ -107,10 +108,29 @@ def test_creation_is_bounded_by_the_published_host_state():
         schema = feature(action)
         assert schema["required"] == ["plan"] and "changes" not in schema["properties"]
         assert operations(schema) == operations(full)
+        assert all("plane" not in props for ops, _, props in operations(schema) if "cylinder" in ops)
     assert "changes" in feature(loop.handle_tool_results([edit()]))["properties"]
     bounded = wire_tools({"apply_features"}, creating=True, bounded=True)[0]["function"]["parameters"]
     assert "plan" not in bounded["properties"] and "changes" in bounded["properties"]
     assert json.dumps(TOOL_DEFINITIONS) == original
+
+
+@pytest.mark.parametrize("mode", ["auto", "react"])
+def test_additional_comparison_without_user_targets_stays_incomplete_without_forced_retry(mode):
+    loop, _ = start("画一个零件", mode)
+    loop.handle_tool_results([edit()])
+    failure = GeometryResult("ERROR: unsupported comparison", target="Doc.Body", failed=True,
+                             attempted={"volume"}, mismatch=("Doc.Body", "volume", 17))
+    retry = loop.handle_tool_results([evidence("verify_geometry", failure)])
+    assert "supplemental comparison" in retry.messages[0]["content"]
+    loop.handle_tool_results([evidence("verify_geometry", GeometryResult(
+        "OK: one measurement", target="Doc.Body", checked=[{"size": [10, 20, 30]}]))])
+    outcome = finish(loop)
+    assert not outcome.success and outcome.summary == "design_unconfirmed_check"
+    assert loop.verification_notice[0] == "verification_incomplete"
+    assert loop._controller.session.rejected_replies[-1][1] == "Finished."
+    assert "Finished." not in str(loop._controller.session.get_messages())
+    assert not loop._controller.session.feedback or mode == "react"
 
 
 def test_wire_archive_omits_old_tools_preserves_answer_context_and_keeps_transcript():

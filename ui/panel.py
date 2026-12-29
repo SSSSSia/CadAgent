@@ -337,6 +337,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
                 log_error("Recovery via _finish_from_action failed; "
                           "falling back to direct UI restore")
         try:
+            self._flush_narration()
             self._append_system_msg(f"Internal error: {exc}")
         except Exception:
             pass
@@ -492,6 +493,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             # A completion rejected by the quality gate must not remain in
             # the chat as a final success message while the agent retries.
             has_streaming_text = bool(self._streaming_text and self._streaming_text.strip())
+            previous_replies = len(self._session.rejected_replies)
             action = self._loop.handle_stream_done(data, has_streaming_text)
             rejected = (action.kind != LoopActionKind.FINISH or
                         (action.kind == LoopActionKind.FINISH and not action.success
@@ -507,6 +509,11 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             else:
                 self._remove_streaming_bubble()
 
+            if action.kind == LoopActionKind.EXECUTE_TOOLS:
+                message = choices[0].get("message") or {}
+                self._record_narration(message.get("content"))
+            for _, text in self._session.rejected_replies[previous_replies:]:
+                self._record_narration(text, rejected=True)
             self._execute_action(action)
         except Exception as e:
             log_warning(f"Error in stream handler: {e}")
@@ -592,6 +599,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
 
     def _finish_from_action(self, action: LoopAction):
         """Agent loop complete — show results."""
+        self._flush_narration()
         log_info(
             "Agent finished: "
             f"success={action.success}, iterations={action.iterations}, "
@@ -604,6 +612,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             "local_restate": "local_restate",
             "Max iterations reached.": "request_limit",
             "design_stalled": "design_stalled",
+            "design_unconfirmed_check": "design_unconfirmed_check",
             "design_local_unconfirmed": "design_local_unconfirmed",
             "design_unknown": "design_unresolved", "design_fail": "design_discrepancy",
             "design_restored": "design_restored", "design_restore_failed": "design_restore_failed",
@@ -634,7 +643,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             if action.success and summarize_report(report)["state"] != "verified":
                 persisted["defer_reply"] = True
             self._session.design_reports.append(persisted)
-        if self._loop and self._loop.verification_notice:
+        if self._loop and self._loop.verification_notice and action.summary != "design_unconfirmed_check":
             key, values = self._loop.verification_notice
             self._append_system_msg(t(key, **values))
 
@@ -659,7 +668,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         outcome = "finished" if action.success else "failed"
         if action.summary == "Stopped by user.":
             outcome = "cancelled"
-        elif action.summary in ("design_unknown", "design_stalled") or (
+        elif action.summary in ("design_unknown", "design_stalled", "design_unconfirmed_check") or (
                 action.success and report and summarize_report(report)["state"] != "verified"):
             outcome = "incomplete"
         if any("feature_node" in entry for entry in self._journal.entries):
@@ -680,8 +689,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             self._show_turn_usage()
         if action.summary == "Stopped by user.":
             self._status_finish(False, t("status_interrupted", elapsed=elapsed_str))
-        elif ((action.summary in ("design_unknown", "design_stalled") and not action.success)
-              or (action.success and report and summarize_report(report)["state"] != "verified")):
+        elif outcome == "incomplete":
             self._status_finish(None, t("status_unverified", elapsed=elapsed_str))
         elif action.success:
             self._status_finish(True, t("status_done", elapsed=elapsed_str))
@@ -694,7 +702,9 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         if action.summary == "Stopped by user.":
             self._turn_note = t("panel_cancel")
         elif not report:
-            if not action.success:
+            if outcome == "incomplete":
+                self._turn_note = t("panel_no_pass")
+            elif not action.success:
                 self._turn_note = t("panel_failure")
             elif any(entry["status"] == "failed" for entry in self._journal.entries):
                 self._turn_note = t("panel_no_pass")

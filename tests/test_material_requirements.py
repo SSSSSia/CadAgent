@@ -122,7 +122,7 @@ def test_negative_span_binds_the_named_opening_in_global_units(face, value, side
 def test_restricted_hosts_filter_advertising_and_dispatch_even_with_react():
     for mode in ("auto", "react"):
         loop = AgentLoop(AgentController(ChatSession()), "", mode, available_tools=HEADLESS_TOOLS)
-        action = loop.start("创建长20宽30高40的实体")
+        action = loop.start("创建长20宽30高40的实体，请做视觉检查")
         if mode == "auto":
             assert {tool["function"]["name"] for tool in action.tools} == HEADLESS_TOOLS
         else:
@@ -133,5 +133,5 @@ def test_restricted_hosts_filter_advertising_and_dispatch_even_with_react():
         assert loop.tool_restriction("capture_view", "{}")
         assert not loop.tool_restriction("verify_geometry", "{}")
     workbench = AgentLoop(AgentController(ChatSession()), "")
-    tools = workbench.start("创建长20宽30高40的实体").tools
+    tools = workbench.start("创建长20宽30高40的实体，请做视觉检查").tools
     assert "capture_view" in {tool["function"]["name"] for tool in tools}

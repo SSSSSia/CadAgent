@@ -1,11 +1,31 @@
 """Streaming display and chat bubble helpers for AgentPanel."""
 from __future__ import annotations
 
+import re
+
 from PySide6 import QtCore
 from PySide6.QtGui import QTextCursor
 
 from ui.chat_renderer import esc, markdown_to_html
 from ui.report_state import summarize_report
+from ui.strings import t
+
+
+_TOOL_MARKUP = re.compile(
+    r"<(?P<tag>tools?|tool_calls?|tool_results?|function_call|arguments|parameters)\b"
+    r"(?:[^<>]*?/\s*>|[^<>]*>.*?(?:</(?P=tag)\s*>|\Z)|[^<>]*\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _display_prose(text):
+    """Display only assistant prose. Never read tool arguments or result messages."""
+    if not isinstance(text, str):
+        return ""
+    if "<" in text:
+        from agent.react_parser import strip_tool_tags
+        text = _TOOL_MARKUP.sub("", strip_tool_tags(text))
+    return text.strip()
 
 
 class _PanelStreamMixin:
@@ -13,7 +33,47 @@ class _PanelStreamMixin:
 
     # ---- Chat display helpers ----
 
+    def _record_narration(self, text, *, rejected=False):
+        """Preserve text accompanying a tool call, without treating it as a verdict."""
+        prose = _display_prose(text)
+        if not prose:
+            return
+        if rejected:
+            self._narration.append(t("chat_rejected") + "\n" + prose)
+            return  # Only inside the explicitly opened transcript, never an inline claim.
+        self._narration.append(prose)
+        # Keep an initial plan or assumptions visible. Brief transitions and
+        # later attempts share a single full-text link at the end of the turn.
+        if len(self._narration) != 1 or not ("\n" in prose or any(c.isdigit() for c in prose) or len(prose) > 80):
+            return
+        preview = "\n".join(prose.splitlines()[:10])[:400]
+        if len(preview) < len(prose):
+            preview += "…"
+        c = self._get_colors()
+        self._insert_html(
+            f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
+            f'<td style="padding:8px 6px;color:{c.text}">'
+            f'<span style="color:{c.status_idle};font-size:12px">{esc(t("chat_process"))}</span><br>'
+            f'{esc(preview)}</td></tr></table>')
+
+    def _flush_narration(self):
+        """Publish one immutable snapshot, independent of any deferred final reply."""
+        if not self._narration:
+            return
+        count = len(self._narration)
+        index = len(self._reply_notes)
+        lines = [f"{i}. {text}" for i, text in enumerate(self._narration, 1)]
+        self._reply_notes.append(t("chat_process") + "\n\n" + "\n\n".join(lines))
+        self._narration.clear()
+        c = self._get_colors()
+        self._insert_html(
+            f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
+            f'<td style="padding:4px 6px;font-size:13px">'
+            f'<a style="color:{c.button_primary}" href="reply:{index}">'
+            f'{esc(t("chat_full_reply", count=count))} ›</a></td></tr></table>')
+
     def _append_user_msg(self, text):
+        self._flush_narration()
         c = self._get_colors()
         body = esc(text.strip())
         self._insert_html(
@@ -137,7 +197,8 @@ class _PanelStreamMixin:
         end = min(self._stream_replace_end, max(0, max_pos))
         if end < start:
             end = start
-        bubble = self._agent_html(self._streaming_text)
+        prose = _display_prose(self._streaming_text)
+        bubble = self._agent_html(prose) if prose else ""
         cursor = QTextCursor(doc)
         cursor.setPosition(start)
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)

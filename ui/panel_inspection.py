@@ -59,6 +59,7 @@ class _PanelInspectionMixin:
         self._active_doc_id = None
         self._reports = []
         self._reply_notes = []
+        self._narration = []
         self._note_to_link = None
         self.btn_usage.setToolTip("")
         self._draft_index = None
@@ -86,6 +87,7 @@ class _PanelInspectionMixin:
         self._finish_history_display()
 
     def _begin_activity(self, mode="agent", limit=0):
+        self._flush_narration()
         self._clear_location()
         self._poll_inspection()
         self._note_to_link = None
@@ -339,6 +341,7 @@ class _PanelInspectionMixin:
             f'<span style="font-size:13px">{"　".join(links)}</span></td></tr></table>')
 
     def _defer_reply(self, text):
+        self._flush_narration()
         if text:
             self._note_to_link = len(self._reply_notes)
             self._reply_notes.append(text)

@@ -125,6 +125,9 @@ class _PanelSessionMixin:
         reports = {}
         for report in session.design_reports:
             reports.setdefault(report["after"], []).append(report)
+        rejected = {}
+        for pos, text in session.rejected_replies:
+            rejected.setdefault(pos, []).append(text)
         try:
             steps = tool_steps(session.messages, session.feedback)
             for index, msg in enumerate(session.messages, 1):
@@ -134,8 +137,10 @@ class _PanelSessionMixin:
                     content = ""
                 if role == "user" and content and index not in session.feedback:
                     self._append_user_msg(content)
-                elif (role == "assistant" and content and not msg.get("tool_calls")
-                      and not session.feedback.get(index + 1)):
+                elif role == "assistant" and content and (msg.get("tool_calls") or session.feedback.get(index + 1)):
+                    self._record_narration(content)
+                elif role == "assistant" and content:
+                    self._flush_narration()
                     batch = reports.get(index, ())
                     if any(r.get("defer_reply") is True for r in batch):
                         self._defer_reply(content)
@@ -147,8 +152,12 @@ class _PanelSessionMixin:
                             self._append_agent_msg(content)
                 for step in steps.get(index, ()):
                     self._append_tool_msg(*step)
+                for text in rejected.get(index, ()):
+                    self._record_narration(text, rejected=True)
                 for report in reports.get(index, ()):
+                    self._flush_narration()
                     self._append_design_report({**report, "historical": True})
+            self._flush_narration()
         finally:
             self._finish_history()
         if self.chat_display.document().isEmpty():

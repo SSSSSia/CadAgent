@@ -352,7 +352,7 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     ]
     # Keep this run deliberately incomplete. A material specification
     # cannot be verified by the five dimensional measurements below.
-    send(request + "，材质为铝合金", [
+    send(request + "，材质为铝合金，请做视觉检查", [
         targets, execute(base), execute(drill), ("capture_view", {}),
         execute("cq_show(p.fillet(1, edges='vertical'), 'Unwanted')"),
     ])
@@ -370,6 +370,8 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     assert "Finished." not in panel.chat_display.toPlainText() and panel._reply_notes[-1] == "Finished."
     assert not panel._journal.show_usage
     assert "Transient tool narration" not in panel.chat_display.toPlainText()
+    assert "完整回复" in panel.chat_display.toPlainText()
+    assert any("Transient tool narration" in note for note in panel._reply_notes)
     assert "次请求" not in panel.status_label.text()
     if preview:
         capture(panel, preview, "partial")
@@ -1237,6 +1239,8 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     panel._restore_chat_display(restored)
     assert "CAD QUALITY GATE:" not in panel.chat_display.toPlainText()
     assert "请导出当前实体为 STEP" in panel.chat_display.toPlainText()
+    assert restored.rejected_replies and restored.rejected_replies[-1][1] == "Finished."
+    assert any("以下回复未采纳" in text and "Finished." in text for text in panel._reply_notes)
     print("PASS internal retry preserved for the model, hidden on reload and excluded from user turns", flush=True)
     assert {x["function"]["name"] for x in requests[-2]["tools"]} == {"export_step"}
     assert not requests[-1].get("tools") and stamp() == saved
