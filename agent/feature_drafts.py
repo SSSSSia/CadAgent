@@ -199,9 +199,9 @@ class DraftStore:
             # Unlike guessed node names, these keys never depend on language.
             # The same driver always refers to the same editable number.
             slots = {}
-            for field in fields:
-                key = field["driver"] or (field["node"], field["path"])
-                field["slot"] = slots.setdefault(key, f"v{len(slots)+1}")
+            for entry in fields:
+                key = entry["driver"] or (entry["node"], entry["path"])
+                entry["slot"] = slots.setdefault(key, f"v{len(slots)+1}")
         return fields
 
     def hint(self):
