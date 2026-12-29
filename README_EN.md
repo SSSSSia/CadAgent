@@ -128,6 +128,21 @@ For feature plans, the host can choose interior points before constructing a sol
 - Omitting `at` or `to` in a graph check is equivalent to `"auto"`. When all recognized relations are openings with explicit world points and directions, the host can supply those checks if the graph only declares assumptions and a solid count. A supplied list must still cover the user’s requirements.
 - Preserve user-specified coordinates. Ambiguous regions, unresolved attachments and inconclusive searches require a more specific feature or literal XYZ. Without a cutter the host only tries the center of an exact envelope for air. Python extensions use literal XYZ. Successful samples cover the listed locations and relationships only.
 
+### Positioning by two references
+
+`attach` moves a copy of the input. Existing world-space `anchor` and reference centroids keep their meaning. Alternatively, use `source` to select geometry on the input and `reference.node` for the target. Both selectors support `{"kind":"bounds","at":["min","center","max"]}` for low X, center Y and high Z. Omit `align` to translate only. The optional `offset` is in world XYZ.
+
+```json
+{"id":"placed","op":"attach","input":"part",
+ "source":{"kind":"plane","direction":"-Z"},
+ "reference":{"node":"base","kind":"plane","direction":"X"},
+ "align":"mate","gap":0}
+```
+
+- `mate` opposes two outward plane normals. Offset is in-plane and `gap` is nonnegative. Trimmed faces must overlap in projection. The solver also checks the minimum distance and solid interference.
+- `coaxial` aligns circle, cylinder or straight edge axes. Supply both directions and only offset along the target axis. Coaxiality alone does not prove fit.
+- Alignment uses the minimum rotation with a deterministic perpendicular axis for a half turn. There is no separate twist angle. Disambiguate selectors by radius, position, distance or adjacency. Placements that depend on actual faces cannot supply pre-build measurement points or length references.
+
 ### Linking checks to geometry
 
 In **Checks**, use **Highlight** to mark matching faces temporarily or **Zoom to feature** to frame them. Select a face or an edge in FreeCAD and use **Find selected geometry** to bring matching checks to the top. Clear the highlight or leave Checks to remove the overlay. The geometry, existing selection and undo history stay intact. The camera keeps the last framing.

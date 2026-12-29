@@ -37,7 +37,7 @@ def _dimension(path):
     if path.split("[")[0] in {
         "size", "origin", "height", "radius", "start", "end", "profile", "distance", "offset",
         "step", "anchor", "reference.position", "reference.radius", "reference.adjacent.radius",
-        "reference.distance",
+        "reference.distance", "source.position", "source.radius", "source.adjacent.radius", "source.distance", "gap",
     }:
         return "length"
     return "unknown"

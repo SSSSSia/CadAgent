@@ -301,7 +301,8 @@ def driver_guard(doc, live):
     if not state or state["identity"] != live["identity"] or state["target"] != live["target"]:
         return None
     plan = state["plan"]
-    if not plan.get("params") and not any(node.get("dimensions") for node in compile_plan(plan)):
+    if not plan.get("params") and not any(
+            node.get("dimensions") or node["op"] == "attach" for node in compile_plan(plan)):
         return None
     return state, _output(doc, state["target"].partition(".")[2])[1].copy()
 

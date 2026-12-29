@@ -17,7 +17,7 @@ def scalar_slots(node, fields):
     # names, selector labels, offsets of affine expressions or their factors.
     for key in sorted(fields):
         value = node.get(key)
-        if key in ("radius", "height", "angle", "count", "distance"):
+        if key in ("radius", "height", "angle", "count", "distance", "gap"):
             yield key, value
         elif key in ("size", "origin", "start", "end", "offset", "step", "anchor"):
             if key != "anchor" or node["op"] == "attach":
@@ -25,13 +25,13 @@ def scalar_slots(node, fields):
         elif key == "profile" and isinstance(value, list) and 3 <= len(value) <= 129:
             for i, point in enumerate(value):
                 yield from _vector(f"profile[{i}]", point, 2)
-        elif key == "reference" and isinstance(value, dict):
-            yield from _vector("reference.position", value.get("position"))
-            yield "reference.distance", value.get("distance")
-            yield "reference.radius", value.get("radius")
+        elif key in ("reference", "source") and isinstance(value, dict):
+            yield from _vector(key + ".position", value.get("position"))
+            yield key + ".distance", value.get("distance")
+            yield key + ".radius", value.get("radius")
             adjacent = value.get("adjacent")
             if isinstance(adjacent, dict):
-                yield "reference.adjacent.radius", adjacent.get("radius")
+                yield key + ".adjacent.radius", adjacent.get("radius")
 
 
 def parse_dimension(value):

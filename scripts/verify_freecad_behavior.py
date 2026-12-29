@@ -1855,6 +1855,8 @@ def main():
         run_spatial_checks(_report)
         from verify_feature_links import run_feature_links
         run_feature_links(_report, workdir)
+        from verify_placements import run_placements
+        run_placements(_report, workdir)
     finally:
         _close_all_documents()
         logging.shutdown()  # release the temporary log file before Windows deletes it

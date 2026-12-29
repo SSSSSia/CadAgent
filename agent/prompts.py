@@ -84,6 +84,10 @@ _P_LINKS = """\
 Prefer feature links over hand-calculated coordinates. For lengths use "@id.center.X" \
 (min/max/center/size, X/Y/Z) or {"terms":{"@id.size.Z":1,"t":-1},"offset":1}. \
 Use exact upstream world bounds, typically before cuts. No cycles or arithmetic strings.
+attach may replace anchor with a source selector on input. Both ends accept kind bounds, \
+at=[min|center|max per XYZ]. Optional align=mate opposes two planes with nonnegative gap \
+and in-plane offset. align=coaxial matches cylinder/circle/line axes with signed directions \
+and axial offset. Both rotate the input. Omit align for translation.
 """
 
 _P_GRAPH = _P_LINKS + """\

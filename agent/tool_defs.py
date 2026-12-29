@@ -40,14 +40,18 @@ _SELECTOR = {
     "direction": {"type": "string", "enum": ["X", "Y", "Z", "-X", "-Y", "-Z"]},
     "radius": _SCALAR,
 }
-_REFERENCE = {
-    "type": "object", "required": ["kind", "node"], "additionalProperties": False,
+_SOURCE = {
+    "type": "object", "required": ["kind"], "additionalProperties": False,
     "properties": {
-        **_SELECTOR, "node": _ID, "position": _VECTOR, "distance": _SCALAR,
+        **_SELECTOR, "kind": {"type": "string", "enum": [*_SELECTOR["kind"]["enum"], "bounds"]},
+        "at": {"type": "array", "items": {"type": "string", "enum": ["min", "center", "max"]},
+               "minItems": 3, "maxItems": 3, "description": "Only for bounds. Anchors in world XYZ order."},
+        "position": _VECTOR, "distance": _SCALAR,
         "adjacent": {"type": "object", "properties": _SELECTOR,
                      "required": ["kind"], "additionalProperties": False},
     },
 }
+_REFERENCE = {**_SOURCE, "required": ["kind", "node"], "properties": {**_SOURCE["properties"], "node": _ID}}
 _SIGNED_AXIS = {"type": "string", "enum": ["X", "Y", "Z", "-X", "-Y", "-Z"], "default": "Z"}
 _PATTERN = {
     "input": {**_ID, "description": "One solid seed. Members must stay separate, without touching or overlapping."},
@@ -135,7 +139,9 @@ _PLAN = {
                 }, ["profile", "axis"]),
                 _node(["translate"], {"input": _ID, "offset": _VECTOR}, ["input", "offset"]),
                 _node(["attach"], {"input": _ID, "reference": _REFERENCE,
-                                   "anchor": _VECTOR, "offset": _VECTOR}, ["input", "reference"]),
+                                   "anchor": _VECTOR, "source": _SOURCE, "offset": _VECTOR,
+                                   "align": {"type": "string", "enum": ["mate", "coaxial"]},
+                                   "gap": _SCALAR}, ["input", "reference"]),
                 _node(["linear_pattern"], {
                     **_PATTERN,
                     "step": {**_VECTOR, "description": "Nonzero XYZ displacement between successive members."},

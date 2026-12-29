@@ -29,7 +29,7 @@ _FIELDS = {
     "linear_pattern": {"input", "count", "step"},
     "polar_pattern": {"input", "count", "origin", "axis", "angle"},
     "translate": {"input", "offset"},
-    "attach": {"input", "reference", "anchor", "offset"},
+    "attach": {"input", "reference", "anchor", "source", "align", "gap", "offset"},
     "cut": {"left", "right"},
     "union": {"left", "right"},
     "intersect": {"left", "right"},
@@ -84,7 +84,7 @@ def _resolve_profile(raw, name, scalar):
         raise FeatureError("invalid_profile", str(exc), f"{name}.profile") from exc
 
 
-def resolve_reference(raw, name, scalar, xyz, *, require_node=True):
+def resolve_reference(raw, name, scalar, xyz, *, require_node=True, field="reference"):
     """Only semantic geometry filters are persisted. Never accept subshape indices."""
     def selector(value, field, *, nested=False):
         path = f"{name}.{field}"
@@ -112,19 +112,76 @@ def resolve_reference(raw, name, scalar, xyz, *, require_node=True):
             result["radius"] = scalar(value["radius"], f"{field}.radius", positive=True)
         return result
 
-    ref = selector(raw, "reference")
+    ref = selector(raw, field)
     if require_node:
-        ref["node"] = _name(raw.get("node"), f"{name}.reference.node")
+        ref["node"] = _name(raw.get("node"), f"{name}.{field}.node")
     if "position" in raw:
-        ref["position"] = xyz(raw["position"], "reference.position")
-        ref["distance"] = scalar(raw.get("distance", 1e-5), "reference.distance")
+        ref["position"] = xyz(raw["position"], f"{field}.position")
+        ref["distance"] = scalar(raw.get("distance", 1e-5), f"{field}.distance")
         if ref["distance"] < 0:
-            raise FeatureError("invalid_value", "Distance must be nonnegative.", f"{name}.reference.distance")
+            raise FeatureError("invalid_value", "Distance must be nonnegative.", f"{name}.{field}.distance")
     elif "distance" in raw:
-        raise FeatureError("invalid_value", "Distance requires a reference position.", f"{name}.reference.distance")
+        raise FeatureError("invalid_value", "Distance requires a reference position.", f"{name}.{field}.distance")
     if "adjacent" in raw:
-        ref["adjacent"] = selector(raw["adjacent"], "reference.adjacent", nested=True)
+        ref["adjacent"] = selector(raw["adjacent"], f"{field}.adjacent", nested=True)
     return ref
+
+
+def _attachment(node, scalar, xyz):
+    """Two selectors belong to different shapes. The source is always on input."""
+    name = node["id"]
+
+    def reject(field, why):
+        raise FeatureError("invalid_value", why, f"{name}.{field}")
+
+    def endpoint(field):
+        raw = node.get(field)
+        target = field == "reference"
+        if not isinstance(raw, dict) or raw.get("kind") != "bounds":
+            return resolve_reference(raw, name, scalar, xyz, require_node=target, field=field)
+        keys = {"kind", "at"}
+        if target:
+            keys.add("node")
+        _check_keys(raw, keys, f"{name}.{field}")
+        at = raw.get("at", ["center"] * 3)
+        if not isinstance(at, list) or len(at) != 3 or any(k not in ("min", "center", "max") for k in at):
+            reject(field + ".at", "Use three bounds anchors in XYZ order: min, center or max.")
+        ref = dict(kind="bounds", at=at.copy())
+        if target:
+            ref["node"] = _name(raw.get("node"), f"{name}.reference.node")
+        return ref
+
+    result = dict(input=_name(node.get("input"), f"{name}.input"), reference=endpoint("reference"))
+    result["offset"] = xyz(node.get("offset", [0, 0, 0]), "offset")
+    if "anchor" in node:
+        if "source" in node:
+            reject("anchor", "Use either an explicit world anchor or a source selector.")
+        result["anchor"] = xyz(node["anchor"], "anchor")
+    if "source" in node:
+        result["source"] = endpoint("source")
+    if "align" in node:
+        mode = node["align"]
+        if mode not in ("mate", "coaxial"):
+            reject("align", "Use mate, coaxial or omit align for translation only.")
+        if "source" not in node:
+            reject("source", "Alignment needs a source selector on the input.")
+        for field in ("source", "reference"):
+            ref = result[field]
+            if mode == "mate" and ref["kind"] != "plane":
+                reject(field + ".kind", "A planar mate requires two plane selectors.")
+            if mode == "coaxial":
+                if ref["kind"] not in ("cylinder", "line", "circle"):
+                    reject(field + ".kind", "Choose a cylinder, circle or straight edge for a coaxial fit.")
+                if "direction" not in ref:
+                    reject(field + ".direction", "Give both axes a signed direction to fix orientation.")
+        result["align"] = mode
+    if "gap" in node:
+        if node.get("align") != "mate":
+            reject("gap", "The gap is for planar mates only. Use a world offset for translation.")
+        result["gap"] = scalar(node["gap"], "gap")
+        if result["gap"] < 0:
+            reject("gap", "Use a nonnegative face gap.")
+    return result
 
 
 def _header(node):
@@ -279,11 +336,7 @@ def _resolve_node(node, params, dimensions):
         resolved["input"] = _name(node.get("input"), f"{name}.input")
         resolved["offset"] = vector("offset")
     elif op == "attach":
-        resolved["input"] = _name(node.get("input"), f"{name}.input")
-        resolved["reference"] = resolve_reference(node.get("reference"), name, scalar, xyz)
-        resolved["offset"] = vector("offset", [0, 0, 0])
-        if "anchor" in node:
-            resolved["anchor"] = vector("anchor")
+        resolved.update(_attachment(node, scalar, xyz))
     else:
         for field in ("left", "right"):
             resolved[field] = _name(node.get(field), f"{name}.{field}")

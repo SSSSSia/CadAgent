@@ -23,9 +23,29 @@ def _label(op):
     return _tr(labels.get(op, op), op.replace("_", " ").title())
 
 
+def _selector_text(spec):
+    kind = spec["kind"]
+    if kind == "bounds":
+        labels = {"min": _tr("最小", "min"), "center": _tr("居中", "center"), "max": _tr("最大", "max")}
+        return "  ".join(f"{axis} {labels[k]}" for axis, k in zip("XYZ", spec["at"]))
+    titles = {"plane": _tr("平面", "Plane"), "line": _tr("直边", "Line"),
+              "cylinder": _tr("圆柱面", "Cylinder"), "circle": _tr("圆边", "Circle")}
+    parts = [titles[kind]]
+    if "direction" in spec:
+        parts.append((_tr("法向 ", "normal ") if kind == "plane" else _tr("轴向 ", "axis ")) + spec["direction"])
+    if "radius" in spec:
+        parts.append(f'R {spec["radius"]:.7g} mm')
+    if "position" in spec:
+        pt = ", ".join(f"{x:.7g}" for x in spec["position"])
+        parts.append(f'({pt}) ± {spec["distance"]:.7g} mm')
+    if "adjacent" in spec:
+        parts.append(_tr("相邻 ", "next to ") + _selector_text(spec["adjacent"]))
+    return "  ".join(parts)
+
+
 class _Node(W.QGraphicsRectItem):
-    def __init__(self, dialog, feature, number):
-        super().__init__(0, 0, 172, 64)
+    def __init__(self, dialog, feature, number, width):
+        super().__init__(0, 0, width, 64)
         self.dialog, self.name = dialog, feature.name
         self.setCursor(C.Qt.PointingHandCursor)
         self.setToolTip(escape(feature.name))
@@ -33,11 +53,12 @@ class _Node(W.QGraphicsRectItem):
         self.title = W.QGraphicsSimpleTextItem(self)
         self.top.setPos(12, 7)
         self.title.setPos(12, 31)
-        self.top.setText(f"{number:02d}    " + _label(feature.operation))
+        header = f"{number:02d}    " + _label(feature.operation)
+        self.top.setText(G.QFontMetrics(self.top.font()).elidedText(header, C.Qt.ElideRight, width-20))
         font = self.title.font()
         font.setBold(True)
         self.title.setFont(font)
-        self.title.setText(G.QFontMetrics(font).elidedText(feature.name, C.Qt.ElideRight, 148))
+        self.title.setText(G.QFontMetrics(font).elidedText(feature.name, C.Qt.ElideRight, width-20))
 
     def mousePressEvent(self, event):
         if event.button() == C.Qt.LeftButton:
@@ -61,7 +82,7 @@ class ProcessDialog(W.QDialog):
             f"QTabWidget::pane {{border:1px solid {c.border};}}"
             f"QTabBar::tab:selected, QPushButton:hover {{color:{c.button_primary};"
             f"border-color:{c.button_primary};}}")
-        self.features = features(state["plan"]) if state else {}
+        self.features = features(state["plan"], selector_text=_selector_text) if state else {}
         self.params = state["plan"].get("params", {}) if state else {}
         self.focus_name = ""
         self.nodes, self.paths = {}, []
@@ -162,25 +183,28 @@ class ProcessDialog(W.QDialog):
         depth = {}
         for f in self.features.values():
             depth[f.layer] = max(depth.get(f.layer, 0), f.lane + 1)
+        # Reduce empty horizontal space before shrinking the text on deeper graphs.
+        width, gap = (116, 36) if len(depth) >= 5 else (172, 82)
         for n, f in enumerate(self.features.values(), 1):
-            block = self.nodes[f.name] = _Node(self, f, n)
-            block.setPos(254 * f.layer, 94 * (f.lane - (depth[f.layer] - 1) / 2))
+            block = self.nodes[f.name] = _Node(self, f, n, width)
+            block.setPos((width+gap) * f.layer, 94 * (f.lane - (depth[f.layer] - 1) / 2))
             self.scene.addItem(block)
         for target, f in self.features.items():
             end = self.nodes[target].pos()
             for i, (role, source) in enumerate(f.parents):
                 start = self.nodes[source].pos()
-                x, y = start.x()+172, start.y()+32
+                x, y = start.x()+width, start.y()+32
                 u, v = end.x(), end.y() + 8 + 48*(i+1)/(len(f.parents)+1)
                 path = G.QPainterPath(C.QPointF(x, y))
                 if f.layer == self.features[source].layer + 1:
-                    path.cubicTo(x+44, y, u-44, v, u, v)
+                    path.cubicTo(x+gap/2, y, u-gap/2, v, u, v)
                 else:
                     top = -max(depth.values())*47 - 16 - 8*i
-                    path.lineTo(x+25, y)
-                    path.lineTo(x+25, top)
-                    path.lineTo(u-25, top)
-                    path.lineTo(u-25, v)
+                    turn = gap / 3
+                    path.lineTo(x+turn, y)
+                    path.lineTo(x+turn, top)
+                    path.lineTo(u-turn, top)
+                    path.lineTo(u-turn, v)
                     path.lineTo(u, v)
                 path.moveTo(u-8, v-5)
                 path.lineTo(u, v)
@@ -230,7 +254,16 @@ class ProcessDialog(W.QDialog):
         downstream = descendants(self.features, name)
         children = "　".join(self._link(p) for p in downstream)
         drivers = "　".join(f"{escape(k)} = {self.params[k]:.9g}" for k in f.drivers)
-        values = "　".join(escape(k + " " + v) for k, v in f.values)
+        names = {"source": _tr("源参照", "Source"), "reference": _tr("目标参照", "Target"),
+                 "gap": _tr("间距", "Gap"), "offset": _tr("世界偏移", "World offset")}
+
+        def display(k, v):
+            if k == "align":
+                return _tr("平面配合", "Plane mate") if v == "mate" else _tr("共轴", "Coaxial")
+            key = names.get(k, k) if f.operation == "attach" else k
+            return key + " " + v + (" mm" if k in ("gap", "offset") else "")
+
+        values = ("<br>" if f.operation == "attach" else "　").join(escape(display(k, v)) for k, v in f.values)
         links = "<br>".join(escape(link) for link in f.links)
         html = [f"<p><b>{escape(name)}　·　{_label(f.operation)}</b></p>"]
         for label, text in ((_tr("依赖", "Depends on"), parents),

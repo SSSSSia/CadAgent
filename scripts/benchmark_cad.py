@@ -38,7 +38,7 @@ _DIAGNOSTIC_CODES = {
     "ambiguous_target", "target_mismatch", "invalid_profile", "missing_reference",
     "ambiguous_reference", "invalid_regions", "outside_regions", "comparison_failed",
     "protected_target_mismatch", "protected_change", "unresolved_requirement",
-    "unresolved_dimension", "dimension_mismatch",
+    "unresolved_dimension", "dimension_mismatch", "placement_mismatch",
     "measurement_unavailable", "preservation_unknown", "rollback_failed", "unused_parameter", "lost_binding",
 }
 _OPERATIONS = {"box", "cylinder", "extrude", "revolve", "translate", "cut", "union", "intersect",
@@ -755,7 +755,7 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
         "core/material_requirements.py", "core/material_checks.py",
         "core/explicit_dimensions.py", "core/design_checks.py", "core/design_preservation.py",
         "core/geometry_checks.py", "core/geometry_analyzer.py", "core/token_budget.py",
-        "core/local_changes.py", "agent/feature_references.py", "core/edit_scope.py",
+        "core/local_changes.py", "agent/feature_references.py", "agent/placement.py", "core/edit_scope.py",
     ))
     report = {"mode": "online" if online else "scripted", "freecad": FreeCAD.Version()[:3],
               "report_version": 3, "evaluator_id": evaluator, "backend_id": backend,

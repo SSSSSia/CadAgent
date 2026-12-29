@@ -42,6 +42,12 @@ def _drivers(plan):
     return fields, {key for factors, _ in fields.values() for key in factors if not key.startswith("@")}
 
 
+def placement_links(plan):
+    """Semantic attachments remain drivers even on a plan with no numeric parameters."""
+    return {n["id"]: (n["input"], n.get("source"), n["reference"], n.get("align"))
+            for n in plan["nodes"] if n["op"] == "attach"}
+
+
 def compile_submission(plan, *, preserve=None):
     """Validate new graphs without changing v1 decoding or replay of saved files."""
     nodes = compile_plan(plan)
@@ -49,6 +55,12 @@ def compile_submission(plan, *, preserve=None):
     spare = set(plan.get("params", {})) - used
     if preserve is not None:
         compile_plan(preserve)
+        placements = placement_links(plan)
+        for key, spec in placement_links(preserve).items():
+            if placements.get(key) != spec:
+                raise FeatureError("lost_binding", "Protected edit would remove or reassign a placement. "
+                                   "Keep both selectors and their alignment.", f"{key}.reference",
+                                   node=key, operation="attach")
         old, active = _drivers(preserve)
         changed = {key for key, value in old.items() if fields.get(key) != value}
         # Also prevent a formerly independent driver becoming shared.

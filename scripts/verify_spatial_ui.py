@@ -262,6 +262,11 @@ def verify_spatial_ui(panel, send, preview):
 
         switch_test_session()
         App.closeDocument(doc.Name)
+        doc = App.newDocument("PairedPlacement")
+        _verify_placement_ui(panel, send, preview, doc)
+
+        switch_test_session()
+        App.closeDocument(doc.Name)
         doc = App.newDocument("LinkedGeometry")
         _verify_linked_ui(panel, send, preview, doc)
     finally:
@@ -318,6 +323,59 @@ def _verify_anchor_ui(panel, send, doc):
     for excess in (reference.cut(obj.Shape), obj.Shape.cut(reference)):
         assert not excess.isNull() and excess.isValid() and not excess.Solids and abs(excess.Volume) < 1e-6
     print("PASS joint graph and brief repair via SSE, fixed world coordinate and two material differences", flush=True)
+
+
+def _verify_placement_ui(panel, send, preview, doc):
+    from PySide6.QtWidgets import QApplication
+    from agent.feature_model import editor_state
+    from core.snapshot import snapshot_count
+    from ui.process_dialog import ProcessDialog
+    from verify_placements import linked_plan, check_linked
+
+    initial = snapshot_count()
+
+    def bad(payload):
+        schema = next(f["function"]["parameters"] for f in payload["tools"]
+                      if f["function"]["name"] == "apply_features")
+        variants = schema["properties"]["plan"]["properties"]["nodes"]["items"]["anyOf"]
+        attach, = [v["properties"] for v in variants if "attach" in v["properties"]["op"]["enum"]]
+        assert "source" in attach and "mate" in attach["align"]["enum"]
+        graph = linked_plan()
+        graph["params"]["lift"] = 40
+        return "apply_features", dict(plan=graph, intent=dict(solids=1,
+            assumptions=["附加区域与侧面配合。"], checks=[dict(kind="opening", axis="+Z"),
+            dict(kind="filled", at="@block.min.Z")]))
+
+    def fix(payload):
+        message = payload["messages"][-1]["content"]
+        base = re.search(r"Draft ([a-f0-9]+) rejected", message)
+        assert base and "placement_mismatch" in message
+        assert not doc.Objects and snapshot_count() == initial
+        return "apply_features", dict(repair=dict(base=base[1], params=dict(lift=1)))
+
+    send("新建沿 +Z 开口的实体，侧面增加一块凸起。", [bad, fix], planned=True)
+    obj, = doc.Objects
+    check_linked(obj.Shape)
+    assert panel._loop.intent.fresh() and panel._loop.budget.calls == 2
+    assert len(panel._session.code_history) == 1 and snapshot_count() == initial + 1
+    state = editor_state(doc)
+    assert state["plan"] == linked_plan()
+    process = ProcessDialog(panel, state, panel._journal)
+    try:
+        process.show()
+        QApplication.processEvents()
+        process.select("joint")
+        process.fit()
+        description = process.detail.toPlainText()
+        assert all(s in description for s in ("平面配合", "源参照", "目标参照", "法向 -Z", "法向 X"))
+        assert not process.detail.horizontalScrollBar().maximum()
+        if preview:
+            path = preview.with_name(preview.stem + "-placements.png")
+            assert not path.exists() and process.grab().save(str(path), "PNG")
+    finally:
+        process.close()
+        process.deleteLater()
+    print("PASS paired placement rejected before publication and recovered over SSE with one commit", flush=True)
 
 
 def _verify_linked_ui(panel, send, preview, doc):

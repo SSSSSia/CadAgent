@@ -91,11 +91,11 @@ def _candidates(shape, reference):
                 continue
         if adjacent and not any(_matches(other, adjacent) for other in neighbours(part)):
             continue
-        yield center
+        yield part
 
 
-def reference_point(shape, reference, path):
-    """Resolve one centroid, including across documents. Never guess a face index."""
+def reference_part(shape, reference, path):
+    """Resolve exactly one live topological element without a persistent index."""
     matches = _candidates(shape, reference)
     target = next(matches, None)
     if target is None:
@@ -107,8 +107,17 @@ def reference_point(shape, reference, path):
     return target
 
 
+def reference_point(shape, reference, path):
+    """Legacy graph and assembly selectors keep their centroid semantics."""
+    return reference_part(shape, reference, path).CenterOfMass
+
+
 def attach(node, shapes):
-    """Translate a copy of the input to the unique matching centroid, in world XYZ."""
+    """Translate an existing anchor or solve a paired placement on a copy."""
+    if "source" in node or node["reference"]["kind"] == "bounds":
+        from agent.placement import place
+        return place(node, shapes)
+
     from FreeCAD import Vector
 
     reference = node["reference"]

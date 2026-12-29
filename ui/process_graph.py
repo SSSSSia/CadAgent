@@ -46,7 +46,7 @@ def _value(value):
     return str(value)
 
 
-def features(plan):
+def features(plan, *, selector_text=None):
     compiled = compile_plan(plan)
     params = parameter_index(plan.get("params", {}), plan)
     drivers = {n["id"]: [] for n in compiled}
@@ -74,7 +74,8 @@ def features(plan):
         level = levels[name]
         lane = lanes.get(level, 0)
         lanes[level] = lane + 1
-        values = tuple((k, _value(v)) for k, v in node.items()
+        values = tuple((k, selector_text(v) if selector_text and k in ("reference", "source") else _value(v))
+                       for k, v in node.items()
                        if k not in {"id", "op", "input", "left", "right", "dimensions"})
         result[name] = Feature(name, node["op"], inputs[name], tuple(children[name]), tuple(drivers[name]),
                                level, lane, values, tuple(links[name]))

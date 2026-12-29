@@ -1655,8 +1655,8 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:feature_op_attach -->
 </message>
 <message>
-<source>Position the input relative to a unique geometric reference on another feature.</source>
-<translation>根据另一特征上唯一匹配的几何参照定位输入实体。</translation>
+<source>Use a point or bounds anchor, mate two planes or align two axes. Only the input moves.</source>
+<translation>按点或边界定位、配合两平面或对齐两条轴线。仅移动输入实体。</translation>
 <!-- key:feature_hint_attach -->
 </message>
 <message>

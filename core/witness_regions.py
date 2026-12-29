@@ -12,7 +12,7 @@ import re
 
 from core.coordinates import AXES, to_local
 from core.feature_plan import FeatureError, PATTERN_OPS, compile_plan
-from core.plan_preflight import Envelope, preflight
+from core.plan_preflight import Envelope, placement_offset, preflight
 
 
 class Unavailable(ValueError):
@@ -103,14 +103,20 @@ class Regions:
             raise
         except (ValueError, ArithmeticError, TypeError) as exc:
             raise FeatureError("invalid_plan", "Repair the graph before generating points.") from exc
-        self.nodes = {n["id"]: n for n in nodes}
+        # Translate determinate bounds placements only in this private sampler.
+        # Do not guess the centroid or orientation of an unevaluated B-rep.
+        self.nodes = {}
+        for n in nodes:
+            if n["op"] == "attach" and (offset := placement_offset(n, self.bounds)) is not None:
+                n = dict(id=n["id"], op="translate", input=n["input"], offset=offset)
+            self.nodes[n["id"]] = n
         self.output = nodes[-1]["id"]
         self.work = 0
         self.cache = {}
         self.parents = {name: [] for name in self.nodes}
         # Count material paths only, from the final output backwards.
         live = {self.output}
-        for node in reversed(nodes):
+        for node in reversed(self.nodes.values()):
             if node["id"] not in live:
                 continue
             for source in _children(node):

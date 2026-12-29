@@ -155,6 +155,35 @@ def _boolean(node, left, right):
     return Envelope(left.lo, left.hi, tight)
 
 
+def anchor_point(box, at):
+    """A declarative world-space anchor, independent of topology and mass."""
+    return tuple({"min": box.lo[i], "center": box.midpoint(i), "max": box.hi[i]}[key]
+                 for i, key in enumerate(at))
+
+
+def placement_offset(node, known):
+    """Only deterministic translations can position pre-build measurements."""
+    if node["op"] == "translate":
+        return node["offset"]
+    if node["op"] != "attach" or node["reference"]["kind"] != "bounds":
+        return None
+    ref = node["reference"]
+    dest = known[ref["node"]]
+    if not dest or not all(dest.tight):
+        return None
+    source = node.get("source")
+    if source and source["kind"] != "bounds":
+        return None
+    anchor = node.get("anchor")
+    if anchor is None:
+        seed = known[node["input"]]
+        if not seed or not all(seed.tight):
+            return None
+        anchor = anchor_point(seed, source["at"] if source else ["center"] * 3)
+    target = anchor_point(dest, ref["at"])
+    return tuple(t + d - a for t, d, a in zip(target, node["offset"], anchor, strict=True))
+
+
 def _propagate(node, known):
     op = node["op"]
     if op == "box":
@@ -164,14 +193,13 @@ def _propagate(node, known):
         return _cylinder(node)
     if op in ("extrude", "revolve"):
         return _swept(node)
-    if op == "attach":
-        return None  # The selected face/edge centroid requires actual geometry.
     if "input" in node:
         seed = known[node["input"]]
         if seed is None:
             return None
-        if op == "translate":
-            return seed.shifted(node["offset"])
+        if op in ("translate", "attach"):
+            delta = placement_offset(node, known)
+            return seed.shifted(delta) if delta is not None else None
         return _pattern(node, seed)
     left, right = known[node["left"]], known[node["right"]]
     if left is not None and right is not None:
