@@ -1325,6 +1325,11 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_backed -->
 </message>
 <message>
+<source>Check locations were selected from the user-defined reference solid before modeling.</source>
+<translation>测量点在建模前取自用户尺寸确定的参考实体。</translation>
+<!-- key:intent_reference_points -->
+</message>
+<message>
 <source>The plan appears open. Check the seal assumption before building.</source>
 <translation>方案预判存在出口，请在建模前核对密闭假设</translation>
 <!-- key:intent_predicted_open -->

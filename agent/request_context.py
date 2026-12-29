@@ -271,6 +271,7 @@ def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=F
             brief = intent_schema(features=name == "apply_features", automatic=automatic)
             if anchored and name == "apply_features":
                 brief["required"].remove("checks")
+                del brief["properties"]["checks"]
             fields = {"intent": brief, **params["properties"]}
             tool = {**tool, "function": {**fn, "parameters": {
                 **params, "properties": fields, "required": ["intent", *params.get("required", [])]}}}

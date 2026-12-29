@@ -1861,6 +1861,8 @@ def main():
         run_functional(_report, workdir)
         from verify_projections import run_projections
         run_projections(_report)
+        from verify_reference_points import run_reference_points
+        run_reference_points(_report)
     finally:
         _close_all_documents()
         logging.shutdown()  # release the temporary log file before Windows deletes it

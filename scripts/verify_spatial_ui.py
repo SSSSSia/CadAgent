@@ -268,6 +268,11 @@ def verify_spatial_ui(panel, send, preview):
 
         switch_test_session()
         App.closeDocument(doc.Name)
+        doc = App.newDocument("ReferencePoints")
+        _verify_reference_ui(panel, send, doc)
+
+        switch_test_session()
+        App.closeDocument(doc.Name)
         doc = App.newDocument("PairedPlacement")
         _verify_placement_ui(panel, send, preview, doc)
 
@@ -339,6 +344,31 @@ def _verify_anchor_ui(panel, send, doc):
     for excess in (reference.cut(obj.Shape), obj.Shape.cut(reference)):
         assert not excess.isNull() and excess.isValid() and not excess.Solids and abs(excess.Volume) < 1e-6
     print("PASS joint graph and brief repair via SSE, fixed world coordinate and two material differences", flush=True)
+
+
+def _verify_reference_ui(panel, send, doc):
+    from ui.strings import t
+
+    def graph(payload):
+        tool = next(f["function"] for f in payload["tools"] if f["function"]["name"] == "apply_features")
+        brief = tool["parameters"]["properties"]["intent"]
+        assert set(brief["properties"]) == set(brief["required"]) == {"solids", "assumptions"}
+        return "apply_features", dict(intent=dict(solids=1, assumptions=[]),
+            plan=dict(nodes=[dict(op="box", id="raw", origin=[3, -12, 9], size=[40, 28, 24]),
+                             dict(op="box", id="tool", origin=[7, -4, 12], size=[9, 13, 18]),
+                             dict(op="cut", id="end", left="raw", right="tool")], output="end"))
+
+    send("创建长方体，最小角点 (3,-12,9)，沿 XYZ 正方向的尺寸为40×28×24 mm。"
+         "从中减去最小角点为 (7,-4,12)、尺寸9×13×18 mm 的长方体，形成封闭空腔。",
+         [graph], planned=True)
+    obj, = doc.Objects
+    assert obj.Shape.isValid() and math.isclose(obj.Shape.Volume, 40*28*24-9*13*18, abs_tol=1e-6)
+    intent = panel._loop.intent
+    assert intent.using_reference and intent.fresh() and panel._loop.budget.calls == 1
+    assert intent.brief.data["checks"] == [dict(kind="sealed_void", at=[11.5, 2.5, 21])]
+    assert panel._reports[-1]["rows"][0]["status"] == "pass"
+    assert t("intent_reference_points") in panel.check_display.toPlainText()
+    print("PASS host supplied coordinates from the reference, measured complete material and independent cavity", flush=True)
 
 
 def _verify_placement_ui(panel, send, preview, doc):

@@ -658,6 +658,7 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
         row["spatial"] = {
             "stage": intent.stage, "frozen": bool(intent.brief), "rejected": intent.failures,
             "preflight_rejected": intent.preflight_failures,
+            "reference_points": intent.using_reference,
             "assumptions": len(intent.brief.data["assumptions"]) if intent.brief else 0,
             "automatic_points": len(intent.brief.witnesses) if intent.brief else 0,
             "corrections": len(intent.adjustments),
@@ -779,7 +780,7 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None):
         "agent/design_review.py", "agent/design_state.py", "agent/verification.py",
         "agent/intent_review.py", "agent/spatial_repair.py", "agent/cut_review.py", "core/design_intent.py",
         "core/spatial_checks.py", "core/spatial_relations.py", "core/spatial_repair.py", "core/witness_regions.py",
-        "core/feature_dimensions.py",
+        "core/feature_dimensions.py", "core/reference_points.py",
         "core/coordinates.py", "core/feature_plan.py", "core/design_requirements.py",
         "core/planar_profile.py", "core/bore_edit.py", "core/face_span.py",
         "core/region_dimensions.py", "core/profile_dimensions.py", "core/pattern_dimensions.py",

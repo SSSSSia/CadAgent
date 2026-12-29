@@ -213,6 +213,8 @@ def test_only_complete_user_anchors_can_supply_a_missing_check_list():
         if fn["name"] in ("apply_features", "execute_code"):
             required = fn["parameters"]["properties"]["intent"]["required"]
             assert ("checks" in required) == (fn["name"] == "execute_code")
+            keys = fn["parameters"]["properties"]["intent"]["properties"]
+            assert ("checks" in keys) == (fn["name"] == "execute_code")
     review = IntentReview(text)
     empty = dict(assumptions=[], solids=1)
     review.bind(dict(intent=empty, plan=graph()), None)
@@ -232,6 +234,31 @@ def test_repeating_a_user_location_keeps_one_required_check(checks):
     review.bind(dict(intent=dict(assumptions=[], solids=1, **checks), plan=graph()), None)
     assert review.brief.data["checks"] == [dict(kind="opening", at=[0, 0, 0], axis="+X")]
     assert not review.brief.witnesses
+
+
+def test_fixed_points_are_per_request_and_never_drop_a_submitted_obligation():
+    text = "沿 -X 开口"
+    ordinary = wire_tools({"apply_features"}, creating=True, intent=True)
+    fixed = wire_tools({"apply_features"}, creating=True, intent=True, anchored=True)
+    assert "checks" not in fixed[0]["function"]["parameters"]["properties"]["intent"]["properties"]
+    assert "checks" in ordinary[0]["function"]["parameters"]["properties"]["intent"]["properties"]
+    assert wire_tools({"apply_features"}, creating=True, intent=True) == ordinary
+    review = IntentReview("从 (5,15,10) " + text)
+    extra = dict(kind="filled", at=[2, 19, 20])
+    review.bind(dict(plan=graph(), intent=request(dict(kind="opening", axis="-X"), extra)), None)
+    assert review.brief.data["checks"][-1] == extra
+    assert not review.using_reference
+
+
+def test_unknown_additional_dimensions_never_authorize_reference_coordinates():
+    from core.reference_points import reference_points
+    material = dict(kind="material", regions=[dict(type="box", low=[-1]*3, high=[2]*3)])
+    assert not reference_points([material, dict(kind="unknown")], [dict(kind="connected")])
+    assert not reference_points([material], [dict(kind="opening", axis="+Y")])
+    review = IntentReview("两侧连成一体", reference_rows=[dict(material, inherited=True)])
+    assert not review.anchors
+    with pytest.raises(FeatureError):
+        review.bind(dict(plan=graph(), intent=dict(assumptions=[], solids=1)), None)
 
 
 def _start(request):

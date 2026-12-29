@@ -75,8 +75,8 @@ class _Spatial:
             return False, None, {"location": "outside_bounds", "clearance": clearance}
         return ok, owner, {"material": owner is not None, "clearance": clearance}
 
-    def _sealed(self, at):
-        """A bounded component of the complement proves isolation, even off axis."""
+    def air_components(self):
+        """Compute the validated complement once for both classification and sampling."""
         import Part
         from FreeCAD import Vector
 
@@ -91,7 +91,15 @@ class _Spatial:
             if not math.isclose(air.Volume + self.shape.Volume, outer.Volume, abs_tol=1e-6, rel_tol=1e-8):
                 raise ValueError("incomplete complement")
             self.air = air.Solids
-        part, = (s for s in self.air if s.isInside(Vector(*at), self.tol, False))
+        return self.air
+
+    def _sealed(self, at):
+        """A bounded component of the complement proves isolation, even off axis."""
+        from FreeCAD import Vector
+        part, = (s for s in self.air_components() if s.isInside(Vector(*at), self.tol, False))
+        return self.bounded_air(part)
+
+    def bounded_air(self, part):
         low, high = _bounds(part)
         return all(a >= u-self.tol and b <= v+self.tol
                    for a, b, u, v in zip(low, high, self.low, self.high))

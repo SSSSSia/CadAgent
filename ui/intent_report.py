@@ -174,6 +174,8 @@ def render_intent(data, colors, *, past=False):
             html.append("<br>• " + escape(note))
     html.append(f'<br><span style="color:{muted}">{t("intent_scope")}</span></p>')
     html.append("<p><b>" + t(title.get(str(stage), "intent_pending")) + "</b></p>")
+    if data.get("reference_points") is True:
+        html.append(f'<p style="color:{muted}">{t("intent_reference_points")}</p>')
     for row in _items(data, "clearances")[:32]:
         try:
             text = t("intent_protected_cut", source=row["source"], index=row["instance"],

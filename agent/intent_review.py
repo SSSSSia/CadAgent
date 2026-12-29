@@ -60,11 +60,17 @@ def _anchor_conflicts(request, plan):
 class IntentReview:
     """Only the synchronous host can bind, measure and publish these hypotheses."""
 
-    def __init__(self, request, *, dimensional=False):
+    def __init__(self, request, *, dimensional=False, reference_rows=()):
         self.request = request
         requirements = list(distinct_requirements(request))
         self.anchors = (requirements if 0 < len(requirements) <= MAX_CHECKS and all(
             p.get("kind") == "opening" and "at" in p and "axis" in p for p in requirements) else [])
+        self._reference_points = False
+        self.using_reference = False
+        if reference_rows and not self.anchors:
+            from core.reference_points import reference_points
+            self.anchors = reference_points(reference_rows, requirements)
+            self._reference_points = bool(self.anchors)
         # Keep literal fields available for user coordinates, image/selection
         # references and dimensions even if extraction only covered part of them.
         self._prefer_automatic = not dimensional and not re.search(r"\d|\[(?:mark|image)\b", request, re.I)
@@ -110,12 +116,16 @@ class IntentReview:
                 required.append({"solids": count["value"]})
             guide = GUIDE.partition("\n")[2] if brief_only else GUIDE
             if self.anchors:
-                guide += ("\nFor apply_features the host supplies the explicit checks below. "
-                          "Omit checks unless adding further requirements. If provided, include the explicit "
-                          "checks too. Keep every fixed point clear.")
+                # The graph tool has no check list when every explicit relation
+                # is already grounded. Keep the extension interface independent.
+                guide = ("Supply intent={assumptions:[brief design choices in the user's language],"
+                         "solids:final solid count} with apply_features. The host supplies the fixed checks "
+                         "in world mm. Keep their positions unchanged. Publish one complete result. "
+                         "For execute_code only, also include intent.checks with the fixed checks. "
+                         "Fixed checks: " + json.dumps(self.anchors, separators=(",", ":")))
             else:
                 guide += "\n" + (RELATION_GUIDE if self.automatic else POINT_GUIDE)
-            guide += "\n" + CHECK_GUIDE
+                guide += "\n" + CHECK_GUIDE
             return "\n" + guide + ("\nExplicit relations: " + json.dumps(required) if required else "")
         action = ("Already measured on the document. Do not rebuild. Report the assumptions and limits."
                   if self.live else "Repair the geometry only. Omit intent. The original checks still apply.")
@@ -129,9 +139,11 @@ class IntentReview:
             try:
                 rows = review.requirements.rows if review else []
                 payload = args.pop("intent", None)
+                from_reference = False
                 if (self.anchors and "code" not in args and "plan" in args and isinstance(payload, dict)
                         and payload.keys() == {"assumptions", "solids"}):
                     payload = dict(payload, checks=self.anchors)
+                    from_reference = self._reference_points
                 if self.brief and self.brief.witnesses:
                     # Never resample after a repair, even when the original
                     # symbolic declaration is repeated alongside a new graph.
@@ -141,6 +153,9 @@ class IntentReview:
                 plan = args.get("plan") if "code" not in args and not self.brief else None
                 proposed = DesignBrief.freeze(self.request, rows, payload, plan=plan)
                 if not self.brief:
+                    if from_reference and len([r for r in rows if r["kind"] == "material"]) != 1:
+                        raise FeatureError("invalid_intent", "The reference is unavailable. Supply explicit checks.",
+                                           "intent")
                     _preflight_reference(proposed, rows)
             except FeatureError as exc:
                 if not self.brief and exc.diagnostic["code"] != "invalid_intent":
@@ -174,6 +189,8 @@ class IntentReview:
             if proposed.witnesses:
                 from copy import deepcopy
                 self._proposal = deepcopy(payload)
+            if not self.brief:
+                self.using_reference = from_reference
             self.brief = proposed
 
     def check(self, shape, model=None):
@@ -239,8 +256,10 @@ class IntentReview:
                     self.failures += 1
                     raise ValueError("Additional independent solid output. Keep intermediate shapes "
                                      "in memory and publish only the complete result.")
+        if self.using_reference and not review:
+            raise FeatureError("measurement_unavailable", "The original material reference is missing.", "output")
         if review:
-            check_targets(shape, review, name)
+            check_targets(shape, review, name, require_material=self.using_reference)
         failures = self.check(shape, model)
         if failures:
             raise self.rejection(failures)
@@ -281,6 +300,7 @@ class IntentReview:
         else:
             report["intent"] = {
                 "stage": self.stage, "sources": list(self.brief.sources),
+                "reference_points": self.using_reference,
                 "assumptions": self.brief.data["assumptions"], "readings": self.readings,
                 "adjustments": self.adjustments.copy(), "refills": [dict(r) for r in self.refills],
                 "clearances": [dict(r) for r in self.clearances],

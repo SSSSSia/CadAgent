@@ -242,7 +242,9 @@ class AgentLoop:
                     self.review = None
             fixed = self.review and any(r.get("kind") not in ("unknown", "solid_count")
                                         for r in self.review.requirements.rows)
-            self.intent = IntentReview(self._request, dimensional=bool(fixed))
+            reference = (self.review.requirements.rows if self.review and not self.review.collecting
+                         and not self.review.live and not self.review.inherited else ())
+            self.intent = IntentReview(self._request, dimensional=bool(fixed), reference_rows=reference)
 
     @property
     def verification_notice(self):

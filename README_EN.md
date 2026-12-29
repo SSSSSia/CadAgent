@@ -111,6 +111,8 @@ The top strip shows the current verification state. A verified result covers the
 - The agent offers `capture_view` only for requested screenshots or visual review.
 - **Measure** reads the current solid locally and keeps your draft. The local comparison command currently takes Chinese input, such as `核对当前模型的整体尺寸是否为 40×25×8 mm`. Each local reading covers only the values it measured.
 
+When all explicit relations have fixed user coordinates and directions or can be independently located on a fully specified reference solid, the feature tool uses host-selected checks. Reference points are labeled in **Checks** and require a full material comparison as well. Missing references, multiple possible cavities or unrecognized dimensions disable reference sampling. Additional submitted checks remain binding.
+
 ### Openings, paths and cut volumes
 
 - `open_void` requires a connection to the exterior, including through a winding passage. `sealed_void` requires isolation. A predicted opening at an automatic point can flag a questionable sealing assumption before modeling. Only the resulting shape can supply evidence.
