@@ -106,6 +106,50 @@ def _intervals(shape):
         return "unavailable"
 
 
+def _check_body_joins(nodes, shapes, output):
+    """Check new single-body unions before a later addition can mask a failed join.
+
+    A group of tools used on the right of a cut, or a pattern of instances,
+    may legitimately remain separate. Only follow the material of the output.
+    Saved plans are replayed with their original semantics.
+    """
+    if len(shapes[output].Solids) != 1:
+        return  # Final multibody results have their own quality and assembly rules.
+    body = {output}
+    by_id = {n["id"]: n for n in nodes}
+    for node in reversed(nodes):
+        name, op = node["id"], node["op"]
+        if name not in body:
+            continue
+        if op in ("translate", "attach"):
+            body.add(node["input"])
+        elif op == "cut":
+            body.add(node["left"])
+        elif op == "union":
+            a, b = node["left"], node["right"]
+            body.update((a, b))
+            if len(shapes[name].Solids) == 1 or any(len(shapes[k].Solids) != 1 for k in (a, b)):
+                continue
+            from agent.cad_helpers import _union_diagnostic
+            try:
+                detail = _union_diagnostic(shapes[a], shapes[b])
+            except Exception:
+                detail = ""
+            sources = []
+            for key in (a, b):
+                source = by_id[key]
+                if source["op"] == "cut":
+                    stock, tool = shapes[source["left"]], shapes[source["right"]]
+                    sources.append(f"Check {key}: stock XYZ {_intervals(stock)}, cutter XYZ {_intervals(tool)}.")
+            raise FeatureError(
+                "disconnected_join",
+                f"{name}: {a} and {b} remain separate. A later operation masks this. {detail} "
+                + " ".join(sources) + " Check cut direction and anchors. If a bridge is intentional, "
+                "join it first and then add the other body. Keep requested dimensions.",
+                name, node=name, operation=op,
+            )
+
+
 def _cut(node, left, right):
     # A positive total volume difference can mask a missing hole. Check every
     # solid in the cutter, including patterns that have subsequently moved.
@@ -331,6 +375,8 @@ def _build(plan, previous=None, dirty=None, *, submitted=False, preserve=None, r
                                node=name, operation=node["op"]) from exc
         cache[name] = shape
         rebuilt.append(name)
+    if submitted:
+        _check_body_joins(nodes, cache, plan["output"])
     return Model(record, cache, rebuilt)
 
 

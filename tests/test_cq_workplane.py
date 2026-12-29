@@ -1514,6 +1514,26 @@ def test_workplane_origin_two_tuple_shifts_inside_the_plane():
     assert Workplane("XZ").workplane(origin=(4, 5))._origin == pytest.approx((4, 0, 5))
 
 
+@pytest.mark.parametrize("plane,expected", [
+    ("XY", (12, 23, 39)), ("XZ", (12, 11, 33)), ("YZ", (19, 22, 33)),
+])
+def test_shifted_frame_uses_local_offsets_and_keeps_the_existing_body(plane, expected):
+    base = Workplane(plane, origin=(10, 20, 30)).box(3, 4, 5)
+    placed = base.workplane(offset=5).center(1, 2).transformed(offset=(1, 1, 4))
+    assert placed._origin == pytest.approx(expected)
+    assert base._origin == (10, 20, 30) and placed.val() is base.val()
+
+
+def test_offset_frame_does_not_silently_ignore_rotation_or_shift_pending_profiles():
+    with pytest.raises(NotImplementedError):
+        Workplane().transformed(rotate=(0, 90, 0))
+    for offset in ((2, 3), (1, 2, float("inf"))):
+        with pytest.raises(ValueError):
+            Workplane().transformed(offset=offset)
+    with pytest.raises(ValueError, match="before drawing"):
+        Workplane().circle(3).center(1, 2)
+
+
 def test_profile_branches_do_not_share_points():
     base = Workplane("XY")
     first = base.moveTo(1, 2)

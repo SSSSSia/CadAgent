@@ -10,6 +10,8 @@ bad shapes silently.
 """
 from __future__ import annotations
 
+import math
+
 import FreeCAD
 import Part
 
@@ -40,6 +42,48 @@ def extract_solid(shape):
     return solids[0]
 
 
+def _union_diagnostic(a, b):
+    """Explain a disconnected result in the operands' common coordinate frame."""
+    boxes = []
+    for shape in (a, b):
+        bb = shape.optimalBoundingBox(False, False)
+        bounds = [(getattr(bb, axis + "Min"), getattr(bb, axis + "Max")) for axis in "XYZ"]
+        if not all(math.isfinite(lo) and math.isfinite(hi) and lo <= hi for lo, hi in bounds):
+            return ""
+        boxes.append(bounds)
+
+    def ranges(bounds):
+        return " ".join(f"{axis}[{lo:.12g},{hi:.12g}]" for axis, (lo, hi) in zip("XYZ", bounds))
+
+    text = f"Union inputs (mm): A {ranges(boxes[0])}; B {ranges(boxes[1])}."
+    gaps, touching = [], []
+    # This tolerance classifies the diagnostic only. The kernel decides whether to merge.
+    tol = 1e-7
+    for axis, (lo, hi), (other_lo, other_hi) in zip("XYZ", *boxes):
+        gap = max(lo, other_lo) - min(hi, other_hi)
+        if gap > tol:
+            gaps.append(f"{axis}={gap:.12g}")
+        elif gap >= -tol:
+            touching.append(axis)
+    if gaps:
+        return text + " Bounding-box gaps (mm): " + ", ".join(gaps) + "."
+    if touching:
+        text += " Bounding boxes only touch within tolerance along " + ", ".join(touching) + "."
+    else:
+        text += " Bounding boxes overlap; this does not prove material overlap."
+    # Curved or hollow shapes may remain separated even when all projections overlap.
+    try:
+        distance = a.distToShape(b)[0]
+        if math.isfinite(distance) and distance >= 0:
+            if distance > tol:
+                return text + f" Minimum shape distance: {distance:.12g} mm."
+            return text + " Near-zero shape distance; point or edge contact alone cannot join solids."
+    except Exception:
+        # An optional OCC query on a failed boolean must not hide the original error.
+        pass
+    return text
+
+
 def safe_fuse(a, b):
     """Fuse two shapes and extract a single solid result.
 
@@ -47,7 +91,18 @@ def safe_fuse(a, b):
     Raises ValueError if fuse produces null/compound/multi-solid result.
     """
     result = a.fuse(b)
-    return extract_solid(result)
+    try:
+        return extract_solid(result)
+    except ValueError as exc:
+        if not str(exc).startswith("Expected 1 solid, got "):
+            raise
+        try:
+            detail = _union_diagnostic(a, b)
+        except Exception:
+            detail = ""
+        if not detail:
+            raise
+        raise ValueError(f"{exc}\n{detail}") from None
 
 
 def safe_cut(a, b):

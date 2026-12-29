@@ -188,14 +188,15 @@ def test_valueerror_null_shape_hint():
 
 
 def test_valueerror_expected_1_solid_hint():
-    """ValueError: Expected 1 solid from safe_fuse must suggest helpers."""
+    """A failed union needs diagnosis of its actual inputs, regardless of the model."""
     err = ValueError(
         "Expected 1 solid, got 2. Shapes must physically overlap "
         "for fuse to merge into one solid."
     )
     hint, fixed = error_hint(err, "cup_body = safe_fuse(cup_body, handle)")
     assert "overlap" in hint.lower()
-    assert "make_arc_handle" in hint or "make_box_handle" in hint
+    assert "operands" in hint and "previous cuts" in hint
+    assert "handle" not in hint and "2mm" not in hint
     assert fixed is None
 
 

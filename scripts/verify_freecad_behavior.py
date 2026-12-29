@@ -1849,6 +1849,8 @@ def main():
         run_assembly_checks(_report, workdir)
         from verify_replay import run_replay_checks
         run_replay_checks(_report, workdir)
+        from verify_body_joins import run_body_checks
+        run_body_checks(_report)
     finally:
         _close_all_documents()
         logging.shutdown()  # release the temporary log file before Windows deletes it

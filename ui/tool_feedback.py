@@ -64,6 +64,7 @@ _ISSUES = {
     "rollback_failed": "rollback",
     "invalid_profile": "profile",
     "empty_cut": "empty_cut",
+    "disconnected_join": "disconnected_join",
 }
 
 # Each pair is the short diagnosis and a suggested action in one language.
@@ -100,6 +101,8 @@ _REMEDIES = {
                  ("Recovery unconfirmed", "Pause edits and compare each affected document with its last valid version.")),
     "profile": (("轮廓无效", "检查顶点顺序、自交、重复点和轮廓所在平面。"),
                 ("Invalid profile", "Check point order, self-intersections, duplicate points and the profile plane.")),
+    "disconnected_join": (("合并后仍有分离实体", "后续操作掩盖了间隙。检查切削方向和基准位置，有连接件时先合并连接件。"),
+                          ("Disconnected join", "Check cuts and anchors. Join a connecting feature first.")),
     "empty_cut": (("切除未去除材料", "检查工具体和目标体是否相交，核对起点、切削方向和深度。"),
                   ("Cut removed no material", "Check stock and cutter overlap, start, direction and depth.")),
     "permission": (("操作超出当前要求", "核对最新指令，只执行明确要求的操作。"),

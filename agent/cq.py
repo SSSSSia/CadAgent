@@ -807,6 +807,22 @@ class Workplane:
 
     # -- Workplane offset ---------------------------------------------------
 
+    def center(self, x: float, y: float) -> Workplane:
+        """Shift the sketch origin by local U and V before drawing."""
+        return self.transformed(offset=(x, y, 0))
+
+    def transformed(self, rotate=(0, 0, 0), offset=(0, 0, 0)) -> Workplane:
+        """Translate a named plane in its local frame without moving existing solids."""
+        angles, delta = _xyz(rotate), _xyz(offset)
+        if len(angles) != 3 or len(delta) != 3 or not all(map(math.isfinite, (*angles, *delta))):
+            raise ValueError("transformed requires finite local XYZ triples.")
+        if any(angles):
+            raise NotImplementedError("Only local offsets are supported. Rotate a solid with rotate() instead.")
+        if self._pending or self._locations or self._profile:
+            raise ValueError("Move the workplane origin before drawing a profile or placing an array.")
+        shift = _rotate_vec(*delta, self._plane)
+        return self.workplane(origin=tuple(a + b for a, b in zip(self._origin, shift)))
+
     def workplane(self, offset: float = 0, origin=None) -> Workplane:
         """Create a new workplane on the same named plane.
 
