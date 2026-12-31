@@ -672,3 +672,52 @@ def run_section_edits(report, workdir):
         App.closeDocument(doc.Name)
         tools.clear_persistent_vars()
         tools.set_code_history([])
+
+
+def _main():
+    """Run the neutral geometry/wording controls on one backend without a provider."""
+    import argparse
+    import json
+    from pathlib import Path
+    import sys
+    import tempfile
+
+    if not sys.flags.isolated or not __debug__:
+        raise SystemExit("Use isolated FreeCAD Python with assertions enabled")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from benchmark_feature_relations import BASE, _sources
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", action="store_true", help="Use the pinned backend before section checks")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="section_controls_", ignore_cleanup_errors=True) as tmp:
+        root = Path(tmp).resolve()
+        digest = _sources(root, args.baseline)
+        # Importing FreeCAD may prepend installed workbench paths. Resolve
+        # the two packages first and verify every loaded submodule as well.
+        import agent
+        import core
+        import FreeCAD as App
+        if (App.GuiUp or App.listDocuments() or not Path(App.getUserAppDataDir()).resolve().is_relative_to(root)
+                or not all(Path(pkg.__file__).resolve().is_relative_to(root / "src") for pkg in (agent, core))):
+            raise SystemExit("Unexpected document or package location")
+        rows = [dict(input=key, measured=actual, expected=wanted, match=actual == wanted)
+                for key, actual, wanted in inspect_targets()]
+        for name, module in list(sys.modules.items()):
+            if name.split(".")[0] in ("agent", "core") and module is not None:
+                if not Path(module.__file__).resolve().is_relative_to(root / "src"):
+                    raise SystemExit("Mixed plugin versions")
+        passed = sum(row["match"] for row in rows)
+        print(digest, f"{passed}/{len(rows)} outcomes match")
+        if args.output:
+            record = dict(backend=digest, base=BASE if args.baseline else None, version=App.Version()[:3],
+                          rows=rows, verified_module_origins=True)
+            with args.output.open("x", encoding="utf-8") as output:
+                json.dump(record, output, indent=2, allow_nan=False)
+        if len(rows) != len(CONTROLS)*len(REQUESTS) or not args.baseline and passed != len(rows):
+            raise SystemExit("Section controls failed")
+
+
+if __name__ == "__main__":
+    _main()
