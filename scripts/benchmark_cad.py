@@ -474,7 +474,8 @@ def _archive_shape(row, shape, folder, ordinal, stage):
         row.setdefault("archive_errors", []).append(stage)
 
 
-def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=1, interrupted=None):
+def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=1, interrupted=None,
+              *, score=None):
     from agent import tools
     from agent.controller import AgentController
     from agent.document_edit import reviewing
@@ -488,7 +489,7 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
         try:
             _, shape = _output(doc, "")
             _archive_shape(row, shape, geometry_dir, ordinal, stage)
-            return assess(shape, turn["expected"])
+            return (score or assess)(shape, turn["expected"])
         except Exception:
             return ["no_unique_valid_shape"]
 
