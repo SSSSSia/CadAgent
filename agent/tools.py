@@ -677,7 +677,7 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         supplied = "intent" in args
         try:
             intent.bind(args, review)
-            if structured and supplied and intent.brief:
+            if supplied and intent.brief:
                 from agent.build_events import notify, proposed_checks
                 if revised_opening:
                     notify("opening", revised_opening["kind"])

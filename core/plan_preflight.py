@@ -159,6 +159,37 @@ def _boolean(node, left, right):
     return Envelope(left.lo, left.hi, tight)
 
 
+def limiting_intersections(source, axis, nodes, known):
+    """Trace material inputs in the same frame, excluding cutters and reference edges.
+
+    Only report reductions of *planned envelopes*. An actual intersection
+    may be much smaller or empty, even when both envelopes overlap.
+    """
+    i = _AXES.index(axis)
+    todo, seen, trims = [source], set(), []
+    while todo and len(trims) < 3:
+        key = todo.pop()
+        if key in seen or not (box := known.get(key)):
+            continue
+        seen.add(key)
+        node = nodes[key]
+        op = node["op"]
+        if op in ("translate", "attach", "add_arch", "linear_pattern"):
+            todo.append(node["input"])
+        elif op == "cut":
+            todo.append(node["left"])
+        elif op in ("union", "intersect"):
+            left, right = node["left"], node["right"]
+            todo.extend((right, left))
+            if op == "intersect":
+                span = box.hi[i] - box.lo[i]
+                for name in (left, right):
+                    before = known.get(name)
+                    if before and (length := before.hi[i] - before.lo[i]) > span + _TOL:
+                        trims.append(dict(node=key, source=name, before=length, after=span))
+    return trims[:3]
+
+
 def anchor_point(box, at):
     """A declarative world-space anchor, independent of topology and mass."""
     return tuple({"min": box.lo[i], "center": box.midpoint(i), "max": box.hi[i]}[key]

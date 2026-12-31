@@ -14,8 +14,10 @@ def place_arch(node, box):
     """Resolve the datum before evaluating any shapes, also on parameter edits."""
     from core.feature_plan import FeatureError
 
-    def reject(field, reason):
-        raise FeatureError("invalid_value", reason, f"{node['id']}.{field}")
+    def reject(field, reason, **details):
+        error = FeatureError("invalid_value", reason, f"{node['id']}.{field}")
+        error.diagnostic.update(stage="preflight", **details)
+        raise error
 
     if not box:
         reject("input", "No analytic support bounds. Use arc_sweep with literal points and a union.")
@@ -34,9 +36,18 @@ def place_arch(node, box):
     if any(abs(v) > 1e6 for v in center):
         reject("offset", "Place the mounting datum within ±1e6 mm.")
     for i in range(3):
-        if i != s and min(center[i]-box.lo[i], box.hi[i]-center[i]) <= (node["span"]/2 if i == a else 0):
-            reject("span", "Both foot centers must fall inside the support side. "
-                           f"Reduce span or change axis or offset. Support bounds: {box.intervals()} mm.")
+        if i != s and not box.lo[i] < center[i] < box.hi[i]:
+            reject("offset", f"Mount center outside the planned support on {'XYZ'[i]}. "
+                   f"Move it inside {box.intervals()} mm.", conflict="placement")
+    limit = 2 * min(center[a] - box.lo[a], box.hi[a] - center[a])
+    if node["span"] >= limit:
+        minimum = 2 * (node["radius"] + 1e-4)
+        remedy = (f"Require {minimum:.9g} < span < {limit:.9g} mm at this offset."
+                  if minimum < limit else "No span fits here at this radius.")
+        reject("span", f"Requested {node['axis']} span {node['span']:.9g} mm. {remedy} "
+               f"Planned support {node['input']} bounds: {box.intervals()} mm. "
+               "Check the support, axis and mounting position. Bounds alone do not prove contact.",
+               conflict="span_bounds", axis=node["axis"], requested=node["span"], limit=limit)
     # The datum is a mounting surface. The caller supplies the usable gap,
     # independent of the absolute location and thickness of the support.
     depth = min(node["radius"]/4, (box.hi[s]-box.lo[s])/4, .5)

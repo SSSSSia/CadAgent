@@ -32,7 +32,7 @@ from agent.verification import GeometryResult, comparison_fields, measure_design
 from agent.design_review import DesignReview, needs_review
 from agent.feature_drafts import DraftStore
 from agent.intent_review import IntentReview
-from core.design_intent import needs_intent
+from core.design_intent import explicit_solid_count, needs_intent
 from agent.design_state import capture_design, same_output
 from agent.semantic_edit import resolve_protected_edit
 from core.design_requirements import classify_revision
@@ -274,6 +274,8 @@ class AgentLoop:
             return "ERROR: Read-only request. Use the document measurements. No geometry was changed."
         if self._steering:
             return "ERROR: Request revised. Wait for the latest instructions before executing more tools."
+        if self.intent and self.intent.replanning and name != "execute_code":
+            return "ERROR: The unbuilt draft expired. Use one execute_code call with a fresh checked design."
         if self._output_retry and name not in self._missing_outputs():
             return "ERROR: Only the outstanding output actions are available. Keep the current geometry."
         if self._bounded:
@@ -522,7 +524,7 @@ class AgentLoop:
                                  "Report unresolved gaps without rebuilding. "
                                  "Uncovered offsets in the request are zero-based, end exclusive: "
                                  + json.dumps(gaps, separators=(",", ":")))
-        if self._checks.repeats:
+        if self._checks.repeats and not (self.intent and self.intent.replanning):
             parts.append("\nThe same tool sequence returned unchanged evidence. Do not repeat it. "
                          "Complete outstanding tasks, correct a confirmed mismatch, or report unknowns now.")
 
@@ -781,6 +783,14 @@ class AgentLoop:
                     iterations=self._iteration,
                 )
 
+        # A valid first bind releases the provisional tool filter. Reject a
+        # whole mixed batch here, before any subsequent call could see that.
+        parsed = parse_react_tool_calls(content) if self._mode == "react" and not has_tools else []
+        if self.intent and self.intent.replanning:
+            batch = assistant_msg.get("tool_calls") or parsed
+            if batch and (len(batch) != 1 or batch[0]["function"]["name"] != "execute_code"):
+                return self._finish_action(success=False, summary="preflight_limit", iterations=self._iteration)
+
         # --- Tool calling mode (native API) ---
         if finish_reason == "tool_calls":
             self._mode = "tool_calling"
@@ -792,7 +802,6 @@ class AgentLoop:
 
         # --- ReAct mode: check for <tool> tags ---
         if self._mode == "react":
-            parsed = parse_react_tool_calls(content)
             if parsed:
                 return LoopAction(
                     kind=LoopActionKind.EXECUTE_TOOLS,
@@ -996,6 +1005,10 @@ class AgentLoop:
             if self.intent.restoration_failed:
                 return self._finish_action(success=False, summary="design_restore_failed", iterations=self._iteration)
             if not self.intent.brief and self.intent.preflight_failures >= 3:
+                if self._try_concept_replan(executions):
+                    # Even an identical failed graph can be retired. Only the
+                    # alternate method is available on the next request.
+                    return None
                 return self._finish_action(success=False, summary="preflight_limit", iterations=self._iteration)
             if self.intent.failures >= 3 and not self.intent.live:
                 return self._finish_action(success=False, summary="intent_limit", iterations=self._iteration)
@@ -1058,6 +1071,29 @@ class AgentLoop:
                                        summary=f"Verified {count} measured geometric constraints.")
         return None
 
+    def _try_concept_replan(self, executions):
+        """Spend one existing call slot on a different construction, never on a fourth graph patch."""
+        intent = self.intent
+        if (intent.replanning or not intent.concept or not self._open_creation() or self._published
+                or intent.live or intent.brief or intent.anchors or intent.failures >= 3
+                or explicit_solid_count(self._request)
+                or self._pending_verification is not None or self._unchanged_edits >= 2
+                or self.drafts.focus or self.drafts.passed or self.drafts.protected_cuts
+                or self.drafts.brief_pending or self.tool_restriction("execute_code", "{}")
+                or not executions or not all(ex.tool_name == "apply_features" and ex.is_error
+                                             and getattr(ex.result, "diagnostic", None) for ex in executions)):
+            return False
+        # A requested modeling method is part of the deliverable. A script
+        # cannot promise an editable feature graph or parameter bindings.
+        if re.search(r"参数化|特征树|特征图|脚本|代码|apply_features|execute_code|python|cadquery|"
+                     r"\b(?:parametric|feature (?:tree|graph)|script|code)\b", self._request, re.I):
+            return False
+        # No checks have frozen and no edit ran. Drop only the unmeasured ticket.
+        # Normal call limits, tool restrictions and transactional validation still apply.
+        self.drafts.clear()
+        intent.replanning = True
+        return True
+
     def _open_creation(self):
         """An explicit new design may have no numerical targets to extract."""
         return (self.review is None and not self._read_only and not self._bounded
@@ -1070,7 +1106,7 @@ class AgentLoop:
 
     def _creating_graph(self):
         """Use a creation-only schema until the first published design, including retries."""
-        if (self._read_only or self._bounded or self._output_retry
+        if (self._read_only or self._bounded or self._output_retry or self.intent and self.intent.replanning
                 or self._available_tools is not None and "apply_features" not in self._available_tools):
             return False
         if self.review is None:
@@ -1082,7 +1118,7 @@ class AgentLoop:
         """Resolve one capability set for prompt, ReAct examples and native tools."""
         names = (t["function"]["name"] for t in TOOL_DEFINITIONS)
         enabled = tuple(name for name in names if not self.tool_restriction(name, "{}"))
-        python_help = self._repair_tool == "execute_code" or bool(
+        python_help = bool(self.intent and self.intent.replanning) or self._repair_tool == "execute_code" or bool(
             re.search(r"python|cadquery|cq\.|assemble_links|装配|\bassembly\b", self._request, re.I))
         template = system_prompt(self._mode == "react", enabled, bounded=self._bounded, compact=True,
                                  python_help=python_help, creating=self._creating_graph(),
@@ -1148,6 +1184,9 @@ class AgentLoop:
         success=False to prevent infinite retry loops where the agent
         cannot fix the quality issue.
         """
+        if self.intent and self.intent.replanning:
+            self._controller.session.discard_rejected_summary()
+            return self._finish_action(success=False, summary="preflight_limit", iterations=self._iteration)
         if reason == "missing_output":
             self._controller.session.discard_rejected_summary()
             missing = sorted(self._missing_outputs())

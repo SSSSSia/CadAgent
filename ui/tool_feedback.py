@@ -73,6 +73,55 @@ _ISSUES = {
     "backing_removed": "backing_removed",
 }
 
+# Shared, display-only labels. None of these errors establish that a shape
+# was built or measured. Keep identifiers and repair instructions out of Chat.
+PLAN_REASONS = {
+    "missing_parameter": ("方案引用了未定义的参数", "The plan refers to an undefined parameter"),
+    "unused_parameter": ("方案中有未使用的参数", "The plan includes an unused parameter"),
+    "missing_node": ("方案引用了不存在的部件", "The plan refers to a missing feature"),
+    "duplicate_node": ("方案中有重名的建模步骤", "Two steps share a name"),
+    "unused_node": ("部分建模步骤未用于最终造型", "Some steps do not contribute to the output"),
+    "cycle": ("建模步骤相互依赖，无法确定先后顺序", "The build steps have a circular dependency"),
+    "invalid_request": ("建模指令格式有误", "The modeling request has an invalid format"),
+    "invalid_plan": ("建模步骤的编排有误", "The build plan is invalid"),
+    "invalid_value": ("建模参数的取值或格式有误", "A modeling parameter is outside its range or malformed"),
+    "unknown_field": ("建模步骤中有无法识别的参数", "A step contains an unrecognized field"),
+    "invalid_profile": ("轮廓不符合建模要求", "The proposed profile is invalid"),
+    "unsupported_operation": ("当前工具不支持该建模操作", "This modeling operation is unsupported"),
+    "unresolved_dimension": ("无法从已有步骤确定所需尺寸", "Earlier steps do not establish the required dimension"),
+    "invalid_repair": ("无法按这次修改更新方案", "The revision could not be applied"),
+    "stale_repair": ("修改所依据的草稿已经失效", "The draft for this revision is no longer current"),
+    "repair_scope": ("这次修改超出了允许调整的范围", "The revision exceeds the allowed scope"),
+}
+
+
+def span_trim(data):
+    """Only attribute this ceiling to a trim when their planned lengths agree."""
+    trims = data.get("trims")
+    if not isinstance(trims, list):
+        return False
+    return any(isinstance(t, dict) and type(t.get("after")) in (int, float)
+               and t["after"] == data.get("limit") for t in trims[:3])
+
+
+def span_warning(data):
+    """Accept only a proposed dimension and its strict upper bound, also on replay."""
+    axis, requested, limit = (data.get(key) for key in ("axis", "requested", "limit"))
+    if (type(axis) is not str or axis not in ("X", "Y", "Z")
+            or not all(type(x) in (float, int) and 0 < x < 1e12 for x in (requested, limit))
+            or requested < limit):
+        return ""
+    # Preserve the strict inequality even when the limit is close to a round number.
+    a, b = (str(int(x)) if int(x) == x else str(x) for x in (requested, limit))
+    if data.get("trim") is True or span_trim(data):
+        if current_lang() == "zh":
+            return f"求交后 {axis} 向 ≤ {b} mm，跨度 {a} mm 过大"
+        return f"Intersection leaves at most {b} mm along {axis}. The {a} mm span cannot fit."
+    if current_lang() == "zh":
+        return f"拟定 {axis} 向跨度 {a} mm，此处须小于 {b} mm"
+    return f"Planned span along {axis} is {a} mm and must be less than {b} mm here"
+
+
 # Each pair is the short diagnosis and a suggested action in one language.
 _REMEDIES = {
     "backing_removed": (("后续切削可能切穿原有壁面。", "保留壁厚，或明确指定贯通。"),
@@ -159,7 +208,7 @@ _ADDRESS = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*|\[[0-9]{1,3}\]){0,6}")
 _PATH_FIELDS = frozenset("""
     plan nodes id op input output params changes repair base edits document regions min max
     intent assumptions solids checks at to gap
-    origin anchor size axis start end height radius angle count step profile plane distance
+    origin anchor size axis start end height radius angle count step profile plane distance span
     offset left right reference direction position adjacent kind terms
 """.split())
 
@@ -244,7 +293,17 @@ def tool_feedback(name, result, is_error, desc="") -> dict[str, str]:
         issue = _ISSUES.get(code) if type(code) is str else None
         if issue:
             detail, advice = _REMEDIES[issue][lang]
+            if code in PLAN_REASONS:
+                detail = PLAN_REASONS[code][lang]
             stage = ("预检", "Preflight")[lang] if info.get("stage") == "preflight" else ""
+            if (name == "apply_features" and code == "invalid_value" and info.get("conflict") == "span_bounds"
+                    and (warning := span_warning(info))):
+                stage, detail = ("预检", "Preflight")[lang], warning
+                advice = (("这是方案估算，尚未测量实体。先检查求交是否误删了所需材料，再重试。",
+                           "Plan only. Check if the intersection would remove required material before retrying.")
+                          if span_trim(info) else
+                          ("此处依据方案计算，尚未测量实体。可调整跨度、方向或连接位置后重试。",
+                           "Plan only. No solid measured. Revise the span, axis or mounting position and retry."))[lang]
             detail = " · ".join(filter(None, (stage, detail, code, _address(info))))
         elif live and result.mismatch:
             detail, advice = _REMEDIES["mismatch"][lang]

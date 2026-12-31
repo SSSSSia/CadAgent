@@ -400,3 +400,58 @@ def verify_conflict_ui(panel, send, preview, doc, *, through):
     assert "历史" in panel.result_badge.text() and len(doc.Objects) == 1
     print("PASS opening conflict, preflight and live retry, independent ray and volume, history",
           "through" if through else "recess", flush=True)
+
+
+def verify_replan_ui(panel, send, doc):
+    """Replay three failed attempts, then switch construction in a real document."""
+    import math
+    import Part
+    from FreeCAD import Vector
+    from core.snapshot import snapshot_count
+    from ui.report_state import summarize_report
+
+    def rejected(span):
+        graph = dict(params={"width": 48}, output="end", nodes=[
+            dict(id="raw", op="box", size=[{"terms": {"$width": 1}}, 20, 10]),
+            dict(id="mask", op="box", size=[12, 20, 10]),
+            dict(id="base", op="intersect", left="raw", right="mask"),
+            dict(id="end", op="add_arch", input="base", side="+Z", axis="X", span=span, radius=2, gap=10),
+        ])
+        return "apply_features", dict(intent=dict(assumptions=[], solids=1), plan=graph)
+
+    def alternate(payload):
+        tool, = payload["tools"]
+        assert tool["function"]["name"] == "execute_code"
+        assert "checks" in tool["function"]["parameters"]["properties"]["intent"]["required"]
+        assert all("raw 48 -> base at most 12" in m["content"] for m in payload["messages"] if m["role"] == "tool")
+        return "execute_code", dict(
+            code="a = Part.makeBox(48, 20, 24)\nb = Part.makeBox(28, 22, 14, FreeCAD.Vector(10,-1,5))\n"
+                 "result, = a.cut(b).Solids\ncq_show(result, 'Result')",
+            intent=dict(assumptions=["两端以横梁相连，中间留出通道。"], solids=1, checks=[
+                dict(kind="connected", at=[5, 10, 10], to=[43, 10, 10]),
+                dict(kind="clear_path", at=[24, 1, 10], to=[24, 19, 10]),
+                dict(kind="material_path", at=[4, 10, 22], to=[44, 10, 22]),
+            ]))
+
+    before = snapshot_count()
+    send("帮我设计一个小物件", [rejected(36), rejected(36), rejected(24), alternate], planned=True)
+    assert panel._loop.budget.calls == 4 and panel._loop.intent.preflight_failures == 3
+    assert snapshot_count() == before + 1 and len(panel._session.code_history) == 1
+    obj, = doc.Objects
+    shape = obj.Shape
+    shape.check(True)
+    assert shape.isValid() and len(shape.Solids) == 1
+    assert math.isclose(shape.Volume, (48*24 - 28*14)*20, abs_tol=1e-6)
+    line = Part.makeLine(Vector(24, 10, -1), Vector(24, 10, 25))
+    assert math.isclose(shape.common(line).Length, 10, abs_tol=1e-6)
+    through = Part.makeLine(Vector(24, -1, 10), Vector(24, 21, 10))
+    assert not shape.common(through).Edges
+    report = panel._session.design_reports[-1]
+    assert report["intent"]["stage"] == "document" and not report["coverage"]["complete"]
+    assert all(r["status"] == "pass" for r in report["intent"]["readings"])
+    chat = panel.chat_display.toPlainText()
+    assert all(text in chat for text in ("求交", "（2 次）", "24 mm", "换方案", "净空"))
+    assert report["intent"]["graph_checks"] is False
+    status = summarize_report(report)
+    assert status["state"] == "partial" and panel.result_badge.text() == status["title"]
+    print("PASS preflight replan, one measured solid and one undo entry", flush=True)

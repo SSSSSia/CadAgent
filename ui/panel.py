@@ -423,6 +423,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
     def _start_llm_call(self, action: LoopAction):
         """Kick off a background streaming LLM API call."""
         self._progress.request(design=bool(self._loop.intent and self._loop.intent.concept),
+                               replan=bool(self._loop.intent and self._loop.intent.replanning),
                                dimensions=bool(action.extracting or self._loop.review))
         self._journal.begin_request(action.extracting, self._loop.budget.last_layers)
         self._render_activity()
@@ -606,7 +607,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
                 if tool_result:
                     self._progress.event("restricted", None)
                 else:
-                    with observing(self._build_event if tool_name == "apply_features" else None):
+                    track = tool_name == "apply_features" or (tool_name == "execute_code" and self._loop.intent)
+                    with observing(self._build_event if track else None):
                         tool_result = dispatch_panel_tool(self._loop, tool_name, tool_args)
                 is_error = tool_result.startswith("ERROR") or tool_result.startswith("FAIL")
                 if is_error:

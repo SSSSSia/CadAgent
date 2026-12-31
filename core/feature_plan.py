@@ -522,6 +522,11 @@ def _compile(plan: dict, changed: Iterable[str]) -> tuple[list[dict], list[str]]
                 node = place_arch(node, known[node["input"]])
         except FeatureError as exc:
             exc.diagnostic.update(node=name, operation=raw["op"])
+            if exc.diagnostic.get("conflict") == "span_bounds":
+                from core.plan_preflight import limiting_intersections
+                trims = limiting_intersections(node["input"], node["axis"], by_id, known)
+                if trims:
+                    exc.diagnostic["trims"] = trims
             raise
         by_id[name] = node
         if used & dirty:

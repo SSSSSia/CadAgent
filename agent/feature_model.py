@@ -30,6 +30,13 @@ class Rejection(str):
                            path="plan", node="", operation="")
         message = ("ERROR: Feature plan rejected before editing. "
                    f"[{details['code']}] {details['path']}: {exc}")
+        if trims := details.get("trims"):
+            message += (f"\nUpstream intersect reduces planned {details['axis']} extents (mm): "
+                        + ", ".join(f"{t['source']} {t['before']:.9g} -> {t['node']} at most "
+                                    f"{t['after']:.9g}" for t in trims)
+                        + ". Only shared material survives, possibly much less. No geometry measured. "
+                        "Check whether this trim was intended before changing the span. "
+                        "If it removes required material, rebuild the support and submit a complete plan.")
         issues = []
         invalid = []
         if plan is not None and details["code"] in {
@@ -81,7 +88,7 @@ class Rejection(str):
                 and any(i["code"] in ("unused_node", "duplicate_node") for i in issues)):
             message += ("\nNo edit. Send a complete corrected plan without repair. Remove unused nodes and "
                         "parameters. An input patch cannot remove nodes.")
-        elif drafts and drafts.base:
+        elif drafts and drafts.base and not (trims and not drafts.focus and not drafts.brief_pending):
             message += drafts.hint()
         result = super().__new__(cls, message)
         result.diagnostic = details.copy()

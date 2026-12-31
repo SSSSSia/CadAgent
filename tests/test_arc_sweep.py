@@ -135,3 +135,37 @@ def test_mount_datum_tracks_the_parent_and_span_edits_stay_local():
     plan["params"]["depth"] = 57
     assert Arch.from_node(compile_submission(plan)[-1]).origin == (0, 39, 47)
     assert all(v.dimension == "length" for v in parameter_index(plan["params"], plan).values())
+
+
+@pytest.mark.parametrize("axis,offset,limit", [("X", [6, 0, 0], 48), ("Y", [0, -8, 0], 24)])
+def test_span_bound_is_strict_about_the_offset_datum(axis, offset, limit):
+    with pytest.raises(FeatureError) as error:
+        compile_plan(arch(axis=axis, offset=offset, span=limit))
+    info = error.value.diagnostic
+    assert (info["conflict"], info["stage"], info["axis"]) == ("span_bounds", "preflight", axis)
+    assert info["requested"] == info["limit"] == limit and "trims" not in info
+    compile_plan(arch(axis=axis, offset=offset, span=limit - .1))
+    with pytest.raises(FeatureError) as outside:
+        compile_plan(arch(offset=[0, -20, 0]))
+    assert outside.value.diagnostic["path"] == "b.offset"
+    assert "limit" not in outside.value.diagnostic
+
+
+def test_span_feedback_traces_only_planned_material_not_cutters_or_reference_inputs():
+    from agent.feature_model import Rejection
+
+    p = arch(input="stock", span=36)
+    base, mount = p["nodes"]
+    p["nodes"] = [base,
+                  dict(id="mask", op="box", origin=[-7, 10, 0], size=[14, 55, 40]),
+                  dict(id="trim", op="intersect", left="a", right="mask"),
+                  dict(id="small", op="box", origin=[-4, 10, 0], size=[8, 55, 40]),
+                  dict(id="tool", op="intersect", left="small", right="mask"),
+                  dict(id="stock", op="cut", left="trim", right="tool"), mount]
+    with pytest.raises(FeatureError) as error:
+        compile_plan(p)
+    result = Rejection(error.value, plan=p)
+    assert result.diagnostic["limit"] == 14
+    assert result.diagnostic["trims"] == [dict(node="trim", source="a", before=60, after=14)]
+    assert "a 60 -> trim at most 14" in result and "No geometry measured" in result
+    assert "14" in str(result) and "36" in str(result)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open-ended creations can try one alternative construction with explicit checks after three failed graph preflights. The workbench shows when it switches methods and groups repeated findings.
+- Connection diagnostics identify upstream intersections and strict span limits. Numeric formulas accept either name or $name for a declared parameter and reject conflicting coefficients.
 - Open-ended requests can produce editable drafts with host-selected checks for material, joints and passages. The workbench separates design assumptions from geometry measured in the document.
 - Added rigid rotation about a pivot, round arc sweeps and curved connections relative to a support. Existing saved workflows can still use the legacy Python helpers.
 - Chat now has a collapsible timeline and a separate measurement summary. The dock keeps Activity in the menu, offers an editable retry after a stopped design and follows the latest message across layout changes.

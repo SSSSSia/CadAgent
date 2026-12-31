@@ -119,6 +119,9 @@ def repair_plan(encoded: str, patch: dict) -> dict:
             _invalid("Repair paths overlap. Write each field once.", "repair.edits")
         written.append(point)
         _edit(nodes[name], path, row["value"])
+    # Work on the detached proposal only, after applying new declarations.
+    from core.feature_request import normalize_term_keys
+    normalize_term_keys(plan)
     if candidate_json(plan) is None:
         _invalid("The edited graph cannot be addressed safely. Send a new complete plan.")
     if json.dumps(plan, sort_keys=True) == json.dumps(json.loads(encoded), sort_keys=True):

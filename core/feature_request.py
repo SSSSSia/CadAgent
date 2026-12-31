@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 
-from core.feature_plan import FeatureError
+from core.feature_dimensions import scalar_slots
+from core.feature_plan import FeatureError, _FIELDS
 
 
 _PLAN = {"params", "nodes", "output"}
@@ -37,6 +38,29 @@ def load_unique(raw):
         _reject("invalid_json", "Malformed feature arguments.")
 
 
+def normalize_term_keys(plan):
+    """Normalize explicit $name aliases in a fresh submission, never saved data."""
+    params, nodes = plan.get("params"), plan.get("nodes")
+    if not isinstance(params, dict) or not params or not isinstance(nodes, list):
+        return
+    aliases = {"$" + key: key for key in params if key.isidentifier()}
+    for index, node in enumerate(nodes):
+        if not isinstance(node, dict) or not isinstance(node.get("op"), str):
+            continue
+        for path, value in scalar_slots(node, _FIELDS.get(node["op"], ())):
+            if not isinstance(value, dict) or value.keys() - {"terms", "offset"}:
+                continue
+            terms = value.get("terms")
+            if not isinstance(terms, dict) or aliases.keys().isdisjoint(terms):
+                continue
+            # Rebuild in the submitted order so floating point sums do not change.
+            canonical = {aliases.get(key, key): factor for key, factor in terms.items()}
+            if len(canonical) != len(terms):
+                _reject("conflicting_terms", "Do not specify both name and $name in terms. "
+                        "Use one coefficient per parameter.", f"plan.nodes[{index}].{path}.terms")
+            value["terms"] = canonical
+
+
 def decode_request(raw):
     """Return (canonical arguments, input form). The full compiler still runs.
 
@@ -63,6 +87,7 @@ def decode_request(raw):
         return args, "changes"
     if keys <= _PLAN and {"nodes", "output"} <= keys:
         plan = {k: args.pop(k) for k in tuple(args) if k in _PLAN}
+        normalize_term_keys(plan)
         return {**args, "plan": plan}, "flat_graph"
     if "plan" not in keys:
         _reject("missing_plan", "Missing plan object. Place params, nodes and output inside plan.")
@@ -78,4 +103,5 @@ def decode_request(raw):
         form = "sibling_params"
     elif keys != {"plan"}:
         _reject("extra_fields", "Unknown or conflicting fields outside plan. Only document and description are optional.")
+    normalize_term_keys(plan)
     return {**args, "plan": plan}, form

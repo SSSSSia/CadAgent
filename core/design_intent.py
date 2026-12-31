@@ -548,4 +548,5 @@ clear_path or material_path tests the entire segment between the at and to endpo
 sections with material and clear signed axis lists ([] if unused) for rays starting in air,
 connected for two regions of one solid, separated with gap for separate solids.
 Signed axes are +X,-X,+Y,-Y,+Z,-Z. execute_code checks require literal interior XYZ in at
-and also to for pairs. No automatic sampling in Python."""
+and also to for pairs. Put both path endpoints strictly inside the model bounding box.
+No automatic sampling in Python."""

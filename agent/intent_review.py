@@ -86,6 +86,7 @@ class IntentReview:
         self.stage = "pending"
         self.failures = 0
         self.preflight_failures = 0
+        self.replanning = False
         self.adjustments = []
         self.trial_used = False
         self.preview_used = False
@@ -125,6 +126,11 @@ class IntentReview:
             if count := explicit_solid_count(self.request):
                 required.append({"solids": count["value"]})
             guide = GUIDE.partition("\n")[2] if brief_only else GUIDE
+            if self.replanning:
+                return ("\n" + GUIDE + "\nThe previous feature plans never built. Start over from the user's "
+                        "request with one execute_code call. Use a simpler construction and keep all requested "
+                        "functions. Include 1-12 intent.checks with literal world mm points for the essential "
+                        "material, connections and usable spaces. The host checks the result.\n" + CHECK_GUIDE)
             if self.anchors:
                 # The graph tool has no check list when every explicit relation
                 # is already grounded. Keep the extension interface independent.
@@ -228,6 +234,7 @@ class IntentReview:
                 self.using_reference = from_reference
                 self.derived = derived
             self.brief = proposed
+            self.replanning = False
 
     def check(self, shape, model=None):
         """Check a candidate before graph publication or transaction commit."""

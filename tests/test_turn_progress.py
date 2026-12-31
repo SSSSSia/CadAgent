@@ -115,6 +115,84 @@ def test_preflight_is_not_a_failed_measurement(code, conflict, expected):
     assert "4 → 2" in str(rows) and "Never" not in str(rows)
 
 
+@pytest.mark.parametrize("axis", ("X", "Y", "Z"))
+def test_plan_rejections_explain_each_attempt_without_promoting_predictions(axis, monkeypatch):
+    from ui.tool_feedback import tool_feedback
+    from ui.turn_progress import step_rows
+
+    progress = TurnProgress()
+    for span in (None, 72, 36):
+        progress.start("apply_features")
+        error = FeatureError("missing_parameter" if span is None else "invalid_value",
+                             "Untrusted 900 mm <img>", "component.span", node="component")
+        if span is not None:
+            error.diagnostic.update(conflict="span_bounds", axis=axis, requested=span, limit=36,
+                                    private_text="Do not display")
+        result = Rejection(error)
+        feedback = tool_feedback("apply_features", result, True)
+        progress.finish("apply_features", result, feedback["status"])
+        progress.request()
+        assert progress.phase == "adapt"
+        text = progress.live()[1]
+        assert text in feedback["detail"] and "Untrusted" not in str(feedback)
+        if span:
+            assert f"{axis} 向跨度 {span} mm" in text and "小于 36 mm" in text
+            assert "尚未测量" in feedback["advice"] and "重试" in feedback["advice"]
+            assert "mm" not in tool_feedback("apply_features", str(result), True)["detail"]
+        else:
+            assert "未定义的参数" in text
+    saved = json.loads(json.dumps(progress.report_progress()))
+    rows = step_rows(saved["steps"])
+    assert len(rows) == len(set(rows)) == 3 and all(label == "预检" for label, _ in rows)
+    assert "mm" not in rows[0][1] and recap(saved, past=True) == rows
+    for raw in ("component", "900", "img", "Do not display", "实测", "复测"):
+        assert raw not in str(saved) + str(rows)
+    monkeypatch.setenv("CADAGENT_LANG", "en")
+    restored = step_rows(saved["steps"])
+    assert all(label == "Preflight" for label, _ in restored)
+    assert "undefined parameter" in restored[0][1] and "less than 36 mm" in restored[-1][1]
+    assert progress.live()[1] == restored[-1][1]
+    progress.start("apply_features")
+    progress.event("build", None)
+    progress.event("measure", None)
+    assert progress.phase == "measure" and not progress.rechecked
+
+
+@pytest.mark.parametrize("axis,requested,limit", [
+    ("+Z", 60, 30), ("<b>bad", 60, 30), (["X"], 60, 30), ("Y", True, 1), ("Z", 60, True),
+    ("Z", float("nan"), 1), ("X", 60, float("inf")), ("Y", 60, 0), ("Z", 4, 5),
+    ("Z", 10**24, 1), ("Y", "60", 30),
+])
+def test_invalid_span_metadata_never_appears_in_live_or_restored_steps(axis, requested, limit):
+    from ui.tool_feedback import tool_feedback
+    from ui.turn_progress import step_rows
+
+    error = FeatureError("invalid_value", "60 mm")
+    fields = dict(axis=axis, requested=requested, limit=limit)
+    error.diagnostic.update(conflict="span_bounds", **fields)
+    result = Rejection(error)
+    p = TurnProgress()
+    p.start("apply_features")
+    p.finish("apply_features", result, "failed")
+    assert not p.steps[0].keys() & fields.keys()
+    restored = step_rows([dict(p.steps[0], **fields)])
+    for text in (p.live()[1], str(restored), tool_feedback("apply_features", result, True)["detail"]):
+        assert "mm" not in text and "<b>" not in text
+
+
+@pytest.mark.parametrize("code,expected", [
+    ("invalid_value", "取值"), ("unknown_field", "无法识别"), ("missing_node", "不存在"),
+    ("unsupported_operation", "不支持"), ("repair_scope", "范围"), ("cycle", "相互依赖"),
+])
+def test_other_plan_errors_keep_a_specific_cause_without_exposing_tool_arguments(code, expected):
+    p = TurnProgress()
+    p.start("apply_features")
+    p.finish("apply_features", Rejection(FeatureError(code, "raw 100 mm", "private.arg")), "failed")
+    row, = recap(p.report_progress())
+    assert row[0] == "预检" and expected in row[1]
+    assert all(value not in str(row) for value in ("private", "raw", "100", code))
+
+
 def test_later_preflight_failure_replaces_an_earlier_miss_without_claiming_remeasurement():
     p = TurnProgress()
     with observing(p.event):
@@ -405,3 +483,24 @@ def test_checks_surface_mismatches_before_assumptions_about_probes():
     positions = [html.index(t(label)) for label in labels]
     assert positions == sorted(positions)
     assert t("intent_live") not in html and data == old
+
+
+def test_repeat_preflights_group_only_matching_bounds_and_keep_each_host_event():
+    from ui.turn_progress import step_rows
+
+    p = TurnProgress()
+    for value in (34, 34, 22):
+        exc = FeatureError("invalid_value", "private", "b.span")
+        exc.diagnostic.update(stage="preflight", conflict="span_bounds", axis="Y", requested=value, limit=20,
+                              trims=[dict(source="private", node="b", before=70, after=20)])
+        p.start("apply_features")
+        p.finish("apply_features", Rejection(exc), "failed")
+    p.request(replan=True)
+    assert p.phase == "replan" and not p.updated
+    saved = p.report_progress()
+    assert len(saved["steps"]) == 4 and "private" not in str(saved)
+    from ui.turn_progress import group_preflights
+    a, b, c = group_preflights(step_rows(saved["steps"]))
+    assert "求交" in a[1] and "34 mm" in a[1] and "（2 次）" in a[1]
+    assert "22 mm" in b[1] and "（2 次）" not in b[1]
+    assert c[0] == "换方案" and "实测" not in str([a, b, c])

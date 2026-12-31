@@ -393,6 +393,11 @@ def verify_spatial_ui(panel, send, preview):
         verify_open_ui(panel, send, preview, doc)
         switch_test_session()
         App.closeDocument(doc.Name)
+        doc = App.newDocument("AlternateConstruction")
+        from verify_open_design import verify_replan_ui
+        verify_replan_ui(panel, send, doc)
+        switch_test_session()
+        App.closeDocument(doc.Name)
         doc = App.newDocument("TextModel")
         verify_react_ui(panel, send, preview, doc)
         switch_test_session()

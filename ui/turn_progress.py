@@ -6,6 +6,7 @@ from html import escape
 from agent.build_events import Build
 from agent.verification import GeometryResult
 from ui.strings import current_lang, t
+from ui.tool_feedback import PLAN_REASONS, span_trim, span_warning
 
 
 def _say(zh, en):
@@ -15,6 +16,7 @@ def _say(zh, en):
 _PHASE = {
     "start": ("正在理解你的要求", "Reading your request"),
     "design": ("正在构思造型", "Planning the shape"),
+    "replan": ("正在换一种方法重新设计", "Rethinking the construction"),
     "dimension": ("正在整理尺寸和位置", "Planning dimensions and placement"),
     "adapt": ("正在根据检查结果调整方案", "Revising the design after checks"),
     "review": ("正在处理上一步的结果", "Reviewing the last result"),
@@ -50,6 +52,8 @@ _ACTIONS = {
     "intersect": ("保留重叠部分", "Keep the overlap"),
 }
 _ISSUES = {
+    **PLAN_REASONS,
+    "span_bounds": ("拟定的跨度不符合当前位置的限制", "The planned span does not fit at this location"),
     "no_floor": ("凹腔底部此处余料为 0 mm", "No material below the recess at this point"),
     "no_back": ("凹腔背面此处余料为 0 mm", "No material behind the recess at this point"),
     "bodies": ("实测实体数量与方案不符", "The solid count differed from the plan"),
@@ -137,12 +141,16 @@ def _issue(name, result):
     if isinstance(info, dict):
         if info.get("join_gap"):
             return "gap"
+        code = info.get("code")
+        if name == "apply_features" and code == "invalid_value" and info.get("conflict") == "span_bounds":
+            return "span_bounds"
+        if code == "missing_parameter":
+            return code
         if info.get("operation") == "attach":
             return "placement"
-        code = info.get("code")
         if info.get("stage") == "preflight":
             conflict = info.get("conflict")
-            if conflict in ("gap", "bounds", "passage", "blocked_reverse", "blocked_exit"):
+            if conflict in ("gap", "bounds", "passage", "blocked_reverse", "blocked_exit", "placement"):
                 return conflict
             if code == "empty_cut":
                 return "out_of_reach"
@@ -150,6 +158,8 @@ def _issue(name, result):
                 return "seat" if info.get("operation") == "add_arch" else "gap"
         if code in ("disconnected_join", "backing_removed", "empty_cut", "invalid_solid", "invalid_intent",
                     "clearance_refilled", "protected_change", "target_mismatch"):
+            return code
+        if type(code) is str and code in PLAN_REASONS:
             return code
     return {"apply_features": "proposal", "capture_view": "view", "verify_geometry": "check"}.get(name, "failed")
 
@@ -181,7 +191,11 @@ class TurnProgress:
             data["steps"] = list(self.steps)
         return data
 
-    def request(self, *, design=False, dimensions=False):
+    def request(self, *, design=False, dimensions=False, replan=False):
+        if replan:
+            self.phase = "replan"
+            self._step("replan")
+            return
         self.phase = ("adapt" if self.finding and not self.updated else "review"
                       if self.observation else "design" if design else "dimension" if dimensions else "start")
 
@@ -260,7 +274,12 @@ class TurnProgress:
                 issue = "restricted" if self._restricted else _issue(name, result)
                 if not self._miss:
                     preflight = name == "apply_features" and not self._built and not self._restricted
-                    self._step("preflight" if preflight else "reject", issue=issue)
+                    extra = {}
+                    if preflight and issue == "span_bounds" and span_warning(result.diagnostic):
+                        extra = {key: result.diagnostic[key] for key in ("axis", "requested", "limit")}
+                        if span_trim(result.diagnostic):
+                            extra["trim"] = True
+                    self._step("preflight" if preflight else "reject", issue=issue, **extra)
                 new_rejection = self.attempt is not self.rejected and issue not in ("proposal", "failed")
                 if not self.measured_miss or new_rejection or self.updated:
                     self.finding = issue
@@ -292,6 +311,8 @@ class TurnProgress:
 
     def live(self):
         detail = _say(*_ISSUES[self.observation]) if self.observation else ""
+        if self.observation == "span_bounds" and self.steps and self.steps[-1].get("issue") == self.observation:
+            detail = span_warning(self.steps[-1]) or detail
         if self.phase == "design" and not detail:
             detail = _say("未指定的尺寸先按草案处理，建好后可以继续改。",
                           "Unspecified dimensions are provisional and can be revised.")
@@ -451,6 +472,9 @@ def step_rows(steps):
                 continue
             label = _say("计划", "Plan")
             text = _say("试建后检查", "Build, then check ") + _say("、", ", ").join(names)
+        elif kind == "replan":
+            label = _say("换方案", "Replan")
+            text = _say("原方案无法执行，换一种方法重新设计", "The plan could not run. Trying another construction.")
         elif kind in ("build", "retry"):
             label = _say("建模", "Build") if kind == "build" else _say("再试", "Retry")
             text = _describe(step.get("actions")) or _say("试建几何形体", "Try building the shape")
@@ -461,6 +485,8 @@ def step_rows(steps):
             label = (_say("预检", "Preflight") if kind == "preflight" else _say("复测", "Recheck")
                      if kind == "recheck" else _say("发现", "Found"))
             text = _say(*_ISSUES[issue])
+            if kind == "preflight" and issue == "span_bounds":
+                text = span_warning(step) or text
             span = step.get("barrier")
             if (kind in ("miss", "recheck") and issue in ("blocked", "obstructed")
                     and isinstance(span, list) and len(span) == 2
@@ -542,6 +568,21 @@ def _value_html(value):
     return escape(value).replace("\n", "<br>")
 
 
+def group_preflights(rows):
+    """Group identical adjacent observations on display, retaining every event in history."""
+    from itertools import groupby
+
+    result = []
+    for row, group in groupby(rows):
+        same = list(group)
+        if row[0] == _say("预检", "Preflight") and len(same) > 1:
+            count = _say(f"（{len(same)} 次）", f" ({len(same)} times)")
+            result.append((row[0], row[1] + count))
+        else:
+            result.extend(same)
+    return result
+
+
 def trail_html(rows, colors, index, collapsed):
     """Only host events appear in this disclosure. The outcome stays outside."""
     label = escape(t("chat_trail"))
@@ -556,6 +597,7 @@ def trail_html(rows, colors, index, collapsed):
              f'<a {target} style="color:{color};text-decoration:none">&nbsp; · &nbsp;{count}'
              f'&nbsp;&nbsp;&nbsp;{action}</a></td></tr>']
     if not collapsed:
+        rows = group_preflights(rows)
         for i, (label, text) in enumerate(rows):
             accent = _row_color(label, colors)
             bottom = 10 if i == len(rows)-1 else 5

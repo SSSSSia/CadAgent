@@ -1936,8 +1936,8 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_hypothesis -->
 </message>
 <message>
-<source>The plan failed preflight three times. Stopped before modeling.</source>
-<translation>特征方案累计三次未通过建模前检查，已停止，未发布模型。</translation>
+<source>No workable plan passed preflight. No model was published.</source>
+<translation>未找到能通过建模前检查的方案，已停止，未发布模型。</translation>
 <!-- key:preflight_limit -->
 </message>
 <message>
