@@ -70,7 +70,7 @@ def reference(shape, spec, permission):
         raise Stop("section_scope")
     if spec.get("face", layout.face) != layout.face or spec.get("count", len(layout.regions)) != len(layout.regions):
         raise Stop("section_scope")
-    if permission.anchor != "center" and layout.width != 0:
+    if (permission.side_reference or permission.anchor != "center") and layout.width != 0:
         raise Stop("section_scope")
     selected = layout.members(spec)
     positions = spec.get("positions")

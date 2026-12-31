@@ -158,13 +158,26 @@ class DesignReview:
                 proposed = DesignRequirements(json.dumps([dict(kind="unknown", source=self.text)]))
             else:
                 self.bore_resize = (matches[0], "depth" if "depth" in edit else "diameter")
+        from core.section_change import Authority, authority, motion
+        movement = motion(self.text) if not self.inspection else None
+        if movement:
+            from core.section_checks import select_along
+            self.collecting = False
+            try:
+                if self.conflict or not self.baseline:
+                    raise ValueError
+                original = current_shape(self.baseline["target"])[2]
+                target = movement.target(select_along(original, movement.axis))
+                proposed = DesignRequirements(json.dumps([dict(target, source=self.text)], ensure_ascii=False))
+            except Exception:
+                self.section_stop = "section_scope"
+                proposed = DesignRequirements(json.dumps([dict(kind="unknown", source=self.text)]))
         self.changes = [bare(row) for row in proposed.rows]
         if (self.baseline and not self.conflict and len(self.changes) == 1
                 and self.changes[0]["kind"] == "cut_section" and not adding_features(self.text)):
             from agent.section_edit import Stop, reference, updated_material
-            from core.section_change import authority
             spec = self.changes[0]
-            permission = authority(self.text, spec)
+            permission = Authority(explicit_anchor=True) if movement else authority(self.text, spec)
             if self.preserve or permission:
                 self.preserve = True
                 try:

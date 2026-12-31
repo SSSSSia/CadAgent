@@ -198,3 +198,170 @@ def test_informational_cuts_are_not_constraints_or_live_after_changes():
     shown = render_intent(data, _LIGHT_COLORS)
     assert "&lt;b&gt;unsafe" in shown and "<b>unsafe" not in shown and "2.5" in shown
     assert "2.5" not in render_intent(dict(data, stage="stale"), _LIGHT_COLORS)
+
+
+@pytest.mark.parametrize(("text", "kind", "values"), [
+    ("新建实体，最小角点为（3，3，3）cm。", "min", [30, 30, 30]),
+    ("最小角点 (1 cm, 2 mm, -0.2 inch)", "min", [10, 2, -5.08]),
+    ("maximum corner at (1, 2, 3) cm", "max", [10, 20, 30]),
+    ("最大角 (2, 5, 7) cm", "max", [20, 50, 70]),
+])
+def test_corner_binds_each_axis_once(text, kind, values):
+    target = ground_requirements(text)
+    assert not target.incomplete
+    assert [bare(row) for row in target.rows] == [
+        dict(axis=axis, value=value, kind=kind) for axis, value in zip("XYZ", values)]
+
+
+def test_corner_of_a_feature_or_face_center_is_not_a_world_corner():
+    assert not any(r["kind"] in ("min", "max") for r in ground_requirements("槽的最小角点（1,2,3）").rows)
+    target = ground_requirements("底面的中心为 (5,5,5)")
+    assert target.incomplete
+    assert [r.get("axis") for r in target.rows if r["kind"] == "min"] == ["Z"]
+
+
+def test_coordinates_in_adjacent_group_qualifier_preserve_source_and_units():
+    text = "三道槽宽0.5 cm。这三道槽的 Z 中心分别在1、2、4 cm。"
+    assert spec(text) == dict(kind="cut_section", count=3, width=5, datum="center",
+                              positions=[10, 20, 40], axis="Z")
+    assert ground_requirements(text).rows[0]["source"] == text[:-1]
+
+
+@pytest.mark.parametrize("text", [
+    "三条槽宽5。两个槽的中心在X=10、20。",
+    "两个切口等宽。另两个切口宽 6 mm。",
+    "两槽宽5。两槽X中心为14和14。",
+    "两道槽等宽。这两个孔的中心位于X=8和18。",
+    "两处直槽等宽。上方有凸起。两处直槽中心在X=9和18。",
+])
+def test_never_join_different_groups_or_conflicting_locations(text):
+    rows = ground_requirements(text)
+    assert rows.incomplete
+    assert not any("positions" in r and r["kind"] == "cut_section" for r in rows.rows)
+
+
+@pytest.mark.parametrize(("text", "axis", "distance", "order", "rank"), [
+    ("只将 Z 最大的槽沿 -Z 移动 1.5 mm，其他不变。", "Z", -1.5, 0, "最大"),
+    ("将第三条槽沿着Y负方向平移0.25厘米，保持其余不变", "Y", -2.5, 3, ""),
+    ("只把第2处切口往世界＋x移动.5 mm", "X", .5, 2, ""),
+    ("请仅把 X 坐标较小的那条槽向 x 正方向移动 200 微米。", "X", .2, 0, "较小"),
+])
+def test_relative_distance_requires_original_geometry(text, axis, distance, order, rank):
+    from core.section_change import Motion, motion
+    shift = motion(text)
+    assert shift == Motion(axis, distance, rank, order)
+    with pytest.raises(ValueError):
+        shift.target(None)
+
+
+@pytest.mark.parametrize("text", [
+    "只把第一道槽向+Y移动 1mm，再加圆角",
+    "只把 X 最大的那条槽向 +Y 移动 1 mm，其余不变",
+    "请勿把第三条槽向+Z移动1毫米，其余不变",
+    "把第二处切口沿+X移动1mm",
+    "只把第二处切口沿+X移动1mm？",
+    "只将第一道槽沿+X移动0毫米",
+    "只将第一道槽沿+X移动-1毫米",
+    "只将第一道槽沿+X移动5度",
+    "只将第一道槽沿+X移动1或2毫米",
+    "只将第一道槽沿X移动1毫米",
+    "只把第二道槽向 +X 移动 1.2 mm，保留中心孔",
+])
+def test_do_not_infer_motion_or_expand_authority(text):
+    from core.section_change import motion
+    assert motion(text) is None
+
+
+def test_left_reference_needs_real_x_order():
+    from core.section_change import authority
+    text = "请把两条槽改为等宽，以左槽为准，其余不变"
+    assert authority(text, spec(text)).side_reference
+    text = "请把两条槽改为等宽，以第一条为准，其余不变"
+    assert not authority(text, spec(text)).side_reference
+
+
+@pytest.mark.parametrize(("request_text", "axis", "low", "high", "first", "last"), [
+    ("做一个 78×20×45 mm 的方块，最小角点在 (-3,8,4)。"
+     "左侧面开三个沿 Y 贯通的直槽，Z方向宽5，深3。三道槽的 Z 中心分别在10、22、40 mm。",
+     "Z", [-3, 8, 4], [75, 28, 49], [-3, 8, 7.5], [0, 28, 42.5]),
+    ("新建长方体，最小角点 (5,1,-2)，尺寸 21×42×13。"
+     "顶面开两条沿 X 贯通的直槽，宽3，深2，中心Y分别在10和30。",
+     "Y", [5, 1, -2], [26, 43, 11], [5, 8.5, 9], [26, 31.5, 11]),
+    ("做一个 30×40×13 的长方体，最大角点 (15,20,13)。"
+     "底面开两道沿Y贯穿的X宽4的槽，深3，中心X=-5、6。",
+     "X", [-15, -20, 0], [15, 20, 13], [-7, -20, 0], [8, 20, 3]),
+])
+def test_only_fully_located_material_can_authorize_local_creation(request_text, axis, low, high, first, last):
+    from agent.contract_plan import feature_plan
+    from core.operation_contract import construction
+    from core.requirement_coverage import creation_coverage
+    contract = construction(request_text)
+    assert contract is not None
+    rows = contract.rows
+    assert creation_coverage(request_text, rows, {}) == ([], [], True)
+    stock, *cuts = rows[0]["regions"]
+    assert stock == dict(type="box", low=low, high=high)
+    assert cuts[0]["low"] == first and cuts[-1]["high"] == last
+    section = rows[-1]
+    assert section["axis"] == axis and len(cuts) == section["count"]
+    assert all(r["operation"] == "cut" for r in cuts)
+    assert all(r["source"] in request_text and supported_requirement(bare(r)) for r in rows)
+    drivers = feature_plan(contract)["params"]
+    assert [v for k, v in drivers.items() if k.endswith("_center_" + axis)] == section["positions"]
+    rows[0]["regions"].pop()
+    assert creation_coverage(request_text, rows, {}) != ([], [], True)
+    assert len(contract.rows[0]["regions"]) == len(cuts) + 1
+
+
+@pytest.mark.parametrize(("quoted", "replacement"), [
+    ("最小角点 (5,1,-2)，", ""), ("最小角点", "参考点"), ("长方体", "整体"),
+    ("21×42×13", "21×42"), ("新建", "只检查"), ("顶面", ""), ("开两条", "开几条"),
+    ("贯通", ""), ("沿 X", "沿 Y"), ("宽3", "等宽"), ("宽3", "宽3±0.2"),
+    ("宽3", "宽3且斜面"), ("深2", "深20"), ("深2", "深约2"), ("10和30", "10"),
+    ("10和30", "10和11"), ("10和30", "2和30"), ("中心Y", "相对中心Y"),
+    ("。", "，并加圆角。"), ("。", "，其余听你的。"), ("。", "。另开一孔。"),
+    ("。", "。生成工程图。"), ("。", "？"), ("。", "，不要执行。"),
+])
+def test_no_local_shortcut_with_incomplete_or_conflicting_text(quoted, replacement):
+    from core.operation_contract import construction
+    text = "新建长方体，最小角点 (5,1,-2)，尺寸 21×42×13。顶面开两条沿 X 贯通的直槽，宽3，深2，中心Y分别在10和30。"
+    assert construction(text)
+    before, _, after = text.rpartition(quoted)
+    assert construction(before + replacement + after) is None
+
+
+@pytest.mark.parametrize("cut", [
+    "右侧面开两道等宽的槽", "顶面开两道宽3mm的槽，允许开边", "顶面两道槽不允许开边",
+])
+def test_partial_subtraction_must_not_require_full_uncut_material(cut):
+    text = "新建方块，最小角点 (0,0,0)，尺寸 28×48×32。" + cut
+    rows = ground_requirements(text).rows
+    assert not any(r["kind"] == "material" for r in rows)
+    assert len([r for r in rows if r["kind"] in ("min", "extent")]) == 6
+    assert any(r["kind"] == "cut_section" for r in rows)
+
+
+@pytest.mark.parametrize(("position", "edges"), [
+    ("Y最小值分别为9和31", [(9, 12), (31, 34)]),
+    ("Y最大值分别为9和31", [(6, 9), (28, 31)]),
+    ("中心距Y最大面分别为 35 和 11 mm", [(11.5, 14.5), (35.5, 38.5)]),
+    ("中心距Y最小面分别为 12 和 27 mm", [(10.5, 13.5), (25.5, 28.5)]),
+])
+def test_complete_subtractions_with_independent_datum_and_origin(position, edges):
+    from core.operation_contract import construction
+    text = "新建方块，最小角点 (0,0,0)，尺寸 28×48×32。右侧面开两道沿 Z 贯通的槽，宽3，深2，" + position
+    rows = ground_requirements(text).rows
+    assert rows == construction(text).rows
+    assert rows[0]["kind"] == "material"
+    assert [(c["low"][1], c["high"][1]) for c in rows[0]["regions"][1:]] == edges
+    assert all(r["source"] in text for r in rows)
+
+
+@pytest.mark.parametrize("bad", [
+    "X从1到23，Y从0到10", "X从1到23，Y从0到10，X从4到9",
+    "X从1到23，Y从0到10，Z从4到2", "X从1到23，Y从0到10，Z从4cm到8",
+    "X从1到23，Y从0到10，Z从4到8立方毫米", "X从1到23，Y从0到10，Z从4到8，棱边倒角",
+])
+def test_stock_requires_distinct_axes_consistent_units_and_no_additional_instructions(bad):
+    from core.operation_contract import construction
+    assert construction("做一个长方体，" + bad + "。顶面开两条沿 Y 贯通的槽，宽2，深1，中心X=4、8。") is None

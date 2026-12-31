@@ -305,11 +305,111 @@ class _Cursor:
         return Contract(json.dumps(rows, ensure_ascii=False, allow_nan=False), self.attach)
 
 
+def _stock_frame(head):
+    """An explicit, single Cartesian stock. Consume the entire stock clause."""
+    from core.explicit_dimensions import _CORNER, _RANGE, _VALUE, _XYZ, extract_explicit, measurements
+
+    _require("#" not in head and "@" not in head)
+    # Accept a coordinate interval in words only inside a new complete
+    # XYZ frame. A single "from ... to ..." could be a request to move.
+    interval = re.compile(
+        rf"(?P<axis>[XYZ])\s*(?:轴|向)?\s*(?:范围|区间)?\s*从\s*{_VALUE}\s*(?:到|至)\s*{_VALUE}", re.I)
+    ranges = sorted([*_RANGE.finditer(head), *interval.finditer(head)], key=lambda m: m.start())
+    if ranges:
+        _require(len(ranges) == 3 and set(_AXES) == {m["axis"].upper() for m in ranges})
+        facts = []
+        for m in reversed(ranges):
+            axis = m["axis"].upper()
+            a, b = measurements(m[0])
+            _require(bool(a[3]) == bool(b[3]) and a[2] < b[2])
+            facts.extend([dict(kind=k, axis=axis, value=v, source=m[0]) for k, v in (("min", a[2]), ("max", b[2]))])
+            head = head[:m.start()] + "#" + head[m.end():]
+        _require(re.fullmatch(rf"{_START}{_BOX}###", re.sub(r"[\s,，、。；;]", "", head)))
+        low, high = [[next(r["value"] for r in facts if r["axis"] == a and r["kind"] == kind)
+                      for a in _AXES] for kind in ("min", "max")]
+        return facts, low, high
+
+    facts = extract_explicit(head)
+    _require(len(facts) == 6)
+    dim, = {r["source"] for r in facts if r["kind"] == "extent"}
+    corner, = {r["source"] for r in facts if r["kind"] in ("min", "max")}
+    _require(_XYZ.fullmatch(dim) and _CORNER.fullmatch(corner))
+    header = re.sub(r"[\s,，、。；;]", "", head.replace(dim, "#", 1).replace(corner, "@", 1))
+    _require(re.fullmatch(rf"{_START}(?:{_BOX}(?:尺寸)?#@|{_BOX}@(?:尺寸)?#|#的?{_BOX}@)", header))
+    sizes = [next(r["value"] for r in facts if r["axis"] == a and r["kind"] == "extent") for a in _AXES]
+    _require(min(sizes) > 0)
+    anchor = [next(r for r in facts if r["axis"] == a and r["source"] == corner) for a in _AXES]
+    low = [r["value"] - (d if r["kind"] == "max" else 0) for r, d in zip(anchor, sizes)]
+    high = [a+b for a, b in zip(low, sizes)]
+    return facts, low, high
+
+
+def _section_construction(text):
+    """Lower only a fully located, fully consumed group of straight subtractions.
+
+    Width, depth, position and entry come from user text, never from a proposed
+    cutter or from the final bounds. A partial description remains a normal
+    Agent task, with individual checks but no authority to complete it locally.
+    """
+    from core.section_requirements import (
+        _ALONG, _DEPTH, _EQ, _FEATURE, _LANDMARK, _OFFSET, _QUANTITY, _SIDE, _SIDES_CLOSED, _WIDTH, parse,
+    )
+
+    group = parse(text)
+    punctuation = " ,，、。；;.\n\t"
+    _require(group and not text[group.end:].strip(punctuation))
+    spec = group.row
+    required = {"kind", "count", "width", "depth", "axis", "along", "face", "through", "datum", "positions", "source"}
+    _require(set(spec) - {"closed", "equal", "relative"} == required)
+    _require(1 <= spec["count"] == len(spec["positions"]) <= 8)
+    _require(len(text) <= 300 and not re.search(r"立方|cubic|³|\^|(?:mm|cm|毫米|厘米)3", text, re.I))
+    facts, low, high = _stock_frame(text[:group.start].strip(punctuation))
+    # Consume measured phrases. A second operation, a prohibition or an
+    # unverified property must keep the fallback path, even without numbers.
+    quote = spec["source"]
+    _require(re.match(r"(?:在)?(?:顶面|上表面|底面|下表面|左侧面|右侧面|[+-][XYZ]\s*面)上?(?:开|切出|加工)", quote, re.I))
+    _require(1 <= len(_FEATURE.findall(quote)) == len(_QUANTITY.findall(quote)) <= 2)
+    _require(len(re.findall("贯通|贯穿", quote)) == 1)
+    rest = re.sub(r"开|切出|加工", "", quote, count=1)
+    position = _OFFSET if "relative" in spec else _LANDMARK
+    for phrase in (position, _WIDTH, _DEPTH, _SIDE, _ALONG):
+        rest, n = phrase.subn(" ", rest)
+        _require(n == 1)
+    for phrase in (_QUANTITY, _FEATURE, _SIDES_CLOSED, _EQ):
+        rest = phrase.sub(" ", rest)
+    rest = re.sub(rf"{spec['axis']}\s*(?:轴|方向|向)?", "", rest, flags=re.I)
+    _require(not re.sub(r"(?:贯通|贯穿|矩形|平行|的|直|在|上|[，。、,;；\s])", "", rest))
+    width = _AXES.index(spec["axis"])
+    entry = _AXES.index(spec["face"][1])
+    _require(spec["depth"] < high[entry]-low[entry])
+    regions = [dict(type="box", low=low, high=high)]
+    last = low[width]
+    shift = {"min": 0, "center": spec["width"]/2, "max": spec["width"]}[spec["datum"]]
+    for value in spec["positions"]:
+        if spec.get("relative") == "min":
+            value = low[width] + value
+        elif spec.get("relative") == "max":
+            value = high[width] - value
+        lo, hi = low.copy(), high.copy()
+        lo[width], hi[width] = value-shift, value-shift+spec["width"]
+        _require(last < lo[width] < hi[width] < high[width])
+        last = hi[width]
+        if spec["face"][0] == "-":
+            hi[entry] = low[entry] + spec["depth"]
+        else:
+            lo[entry] = high[entry] - spec["depth"]
+        regions.append(dict(type="box", operation="cut", low=lo, high=hi))
+    material = dict(kind="material", regions=regions)
+    _require(valid_material(material))
+    rows = [dict(material, source=text), *facts, spec]
+    return Contract(json.dumps(rows, ensure_ascii=False, allow_nan=False))
+
+
 def construction(text):
     """No guessed roles. A failed parse leaves the regular Agent path available."""
     if (not isinstance(text, str) or not 1 <= len(text) <= 2048
             or re.search(r"(?<=[\d.])\s+(?=[\d.])", text)
-            or not re.search(r"[(（\[]", text)):
+            or not re.search(r"[(（\[]|从", text)):
         return None
     scale = global_length_scale(text)
     if scale is None:
@@ -317,4 +417,8 @@ def construction(text):
     try:
         return _Cursor(text, scale).parse()
     except (ValueError, OverflowError, IndexError):
+        pass
+    try:
+        return _section_construction(text)
+    except (ValueError, OverflowError, IndexError, StopIteration):
         return None

@@ -684,6 +684,11 @@ def ground_requirements(text, reply="", *, spatial_points=()):
     if scale is None:
         return DesignRequirements(json.dumps([dict(kind="unknown", source=text[:300])], ensure_ascii=False))
     section = cut_sections(text)
+    if section and section.row["kind"] == "cut_section":
+        from core.operation_contract import construction
+        contract = construction(text)
+        if contract and contract.rows[-1] == section.row:
+            return DesignRequirements(contract.encoded)
     edit = single_bore_edit(text)
     if edit and not section:
         return DesignRequirements(json.dumps([edit], ensure_ascii=False))
@@ -714,6 +719,10 @@ def ground_requirements(text, reply="", *, spatial_points=()):
             rows.append(section.row)
             covered.update(section.used)
     material = material_constraints(text, tokens)
+    # A stock description followed by partly specified cuts is an envelope.
+    # It cannot simultaneously require an entirely uncut final solid.
+    if section and material and not any(r.get("operation") == "cut" for r in material[0]["regions"]):
+        material = None
     quotes = []
     if material:
         material_row, used, quotes = material
@@ -780,8 +789,11 @@ def ground_requirements(text, reply="", *, spatial_points=()):
                     # The local parser bound both independent XYZ triples.
                     attempt = {t[0] for t in candidates} if len(candidates) == 6 else None
                 elif is_local and spec["kind"] in ("min", "max") and len(candidates) == 3:
-                    # A top/bottom face centre fixes Z only, even for (5, 5, 5).
-                    attempt = {candidates[2][0]}
+                    # A face centre fixes only Z. A fully bound world corner
+                    # fixes each coordinate, even when the numbers repeat.
+                    axes = {r["axis"] for r in local if r["kind"] == spec["kind"] and r["source"] == source}
+                    slot = "XYZ".index(spec["axis"]) if axes == set("XYZ") else 2
+                    attempt = {candidates[slot][0]}
                 elif is_local:
                     attempt = next(
                         ({t[0]} for t in sorted(candidates, key=lambda t: t[0] in covered)

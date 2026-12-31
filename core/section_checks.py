@@ -212,6 +212,17 @@ def _frames(stock, regions, spec, precision):
 def locate(shape, spec, *, cache=None):
     if not valid_cut_section(spec):
         raise Uncertain("截面约束不完整")
+    return _locate(shape, spec, cache)
+
+
+def select_along(shape, axis):
+    """Locate a group on the old part, without inventing an expected size."""
+    if axis not in AXES:
+        raise Uncertain("需要明确指定选择方向")
+    return _locate(shape, {"axis": axis}, None, select=True)
+
+
+def _locate(shape, spec, cache, *, select=False):
     if len(shape.Faces) > _MAX_FACES or len(shape.Solids) != 1:
         raise Uncertain("需要一个可唯一定位的有效实体")
     # Per measure_requirements call only. Multiple inherited dimensions may
@@ -230,7 +241,7 @@ def locate(shape, spec, *, cache=None):
     if len(frames) != 1:
         raise Uncertain("不能唯一确定切削方向和侧壁，请指定宽度方向、入口面或截面")
     layout = frames[0]
-    if not any(k in spec for k in ("count", "index", "equal", "positions")) and len(regions) > 1:
+    if not select and not any(k in spec for k in ("count", "index", "equal", "positions")) and len(regions) > 1:
         raise Uncertain("有多处切削，无法确定目标")
     return layout
 

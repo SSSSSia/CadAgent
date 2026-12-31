@@ -332,6 +332,64 @@ def verify_section_ui(panel, send, preview, doc, *, textual):
     return doc
 
 
+def verify_section_contract(panel, send, preview, doc):
+    """Run a complete creation and relative move with no scripted replies."""
+    import FreeCADGui as Gui
+    import Part
+    from FreeCAD import Vector
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
+    from agent.feature_model import _confirm_geometry, editor_state
+    from verify_panel_ui import capture
+
+    def stock(y):
+        body = Part.makeBox(21, 42, 13, Vector(5, 1, -2))
+        for start in (8.5, y):
+            body = body.cut(Part.makeBox(21, 3, 2, Vector(5, start, 9)))
+        return body
+
+    panel.pages.setCurrentIndex(0)
+    send("新建长方体，最小角点 (5,1,-2)，尺寸 21×42×13。"
+         "顶面开两条沿 X 贯通的直槽，宽3，深2，中心Y分别在10和30。", [], measured=True, local_edit=True)
+    assert panel._loop.local_creation and panel._loop.budget.calls == 0
+    obj, = doc.Objects
+    original = obj.Shape.copy()
+    _confirm_geometry(original, stock(28.5))
+    identity = editor_state(doc)["identity"]
+    send("只把 Y 较大的槽向 +Y 移动 2 mm，其余不变。", [], measured=True, local_edit=True)
+    assert not panel._loop.local_creation and panel._loop.budget.calls == 0
+    assert editor_state(doc)["identity"] == identity and len(panel._session.code_history) == 2
+    _confirm_geometry(obj.Shape, stock(30.5))
+    assert abs(original.cut(obj.Shape).Volume-84) < 1e-6 and abs(obj.Shape.cut(original).Volume-84) < 1e-6
+    QApplication.processEvents()
+    assert not panel.chat_display.horizontalScrollBar().maximum()
+    assert "30.5" in panel.chat_display.toPlainText()
+    capture(panel, preview, "sections-local")
+    if preview:
+        picture = preview.with_name(preview.stem + "-sections-solid.png")
+        assert not picture.exists()
+        Gui.activeDocument().activeView().saveImage(str(picture), 900, 680, "Current")
+        assert not QImage(str(picture)).isNull()
+    print("PASS Sections / local creation and relative movement in one chat, measured material, zero requests", flush=True)
+
+
+def frame_cases():
+    """Equivalent dimensions under all six ordered choices of transverse and run axis."""
+    from itertools import permutations
+    for n, (w, u, d) in enumerate(permutations(range(3))):
+        axis, run, face = ("XYZ"[i] for i in (w, u, d))
+        side = "+" if n % 2 else "-"
+        head = ("创建方块，Z范围[-2,34]，X范围[-8,23]，Y范围[-6,20]" if n % 2 else
+                "创建方块，X 从 -8 到 23，Y 从 -6 至 20，Z 从 -2 到 34")
+        low = [-8, -6, -2]
+        size = [31, 26, 36]
+        a, b = low[w], low[w]+size[w]
+        locations = [f"{axis}最小值分别为{a+5}和{a+15}", f"{axis}最大值分别为{a+9}和{a+19}",
+                     f"中心距{axis}最大面分别为{b-a-7}和{b-a-17}"]
+        text = f"{head}。{side}{face}面开两道沿 {run} 贯通的直槽，宽4，深3，{locations[n % 3]}。"
+        yield text, low, size, (w, u, d), side
+
+
 def run_section_edits(report, workdir):
     import json
     from pathlib import Path
@@ -366,7 +424,7 @@ def run_section_edits(report, workdir):
         with reviewing(review, drafts, intent):
             return tools.dispatch_tool("apply_features", json.dumps({"plan": plan}))
 
-    def local(text, expected=None, *, stopped=None, stale=False):
+    def local(text, expected=None, *, stopped=None, stale=False, creation=False):
         before = state()
         loop = AgentLoop(AgentController(session), "")
         action = loop.start(text)
@@ -376,6 +434,7 @@ def run_section_edits(report, workdir):
             assert before == state() and loop.budget.calls == 0
             return
         assert action.kind == LoopActionKind.EXECUTE_TOOLS and loop.local_edit, (text, action.kind, action.summary)
+        assert loop.local_creation is creation
         call, = action.tool_calls
         name, args = call["function"]["name"], call["function"]["arguments"]
         assert name == "apply_features" and not loop.tool_restriction(name, args)
@@ -397,8 +456,10 @@ def run_section_edits(report, workdir):
             return
         assert not error and final.success and final.verified_count and loop.review.report["coverage"]["complete"]
         assert doc.UndoCount == before[2]+1 and len(tools.get_code_history()) == len(before[1])+1
-        assert len(doc.Objects) == 1 and any(r["kind"] == "preserve" for r in loop.review.report["rows"])
-        _confirm_geometry(doc.Objects[0].Shape, part(expected))
+        assert len(doc.Objects) == 1
+        kind = "material" if creation else "preserve"
+        assert any(r["kind"] == kind for r in loop.review.report["rows"])
+        _confirm_geometry(doc.Objects[0].Shape, part(expected) if isinstance(expected, tuple) else expected)
         session.add_assistant_message({"content": final.summary})
         return loop
 
@@ -445,6 +506,85 @@ def run_section_edits(report, workdir):
         App.closeDocument(doc.Name)
         tools.clear_persistent_vars()
         tools.set_code_history([])
+
+    doc = App.newDocument("SectionMotion")
+    doc.UndoMode = 1
+    session = ChatSession()
+    try:
+        import Part
+        from FreeCAD import Vector
+
+        text = ("做一个 78×20×45 mm 的方块，最小角点在 (-3,8,4)。"
+                "左侧面开三个沿 Y 贯通的直槽，Z方向宽5，深3。三道槽的 Z 中心分别在10、22、40 mm。")
+
+        def expected_z(last):
+            stock = Part.makeBox(78, 20, 45, Vector(-3, 8, 4))
+            for z in [10, 22, last]:
+                stock = stock.cut(Part.makeBox(3, 20, 5, Vector(-3, 8, z-2.5)))
+            return stock
+
+        made = local(text, expected_z(40), creation=True)
+        assert len(made.review.report["rows"]) == 8
+        assert session.design_state and any(t["kind"] == "material" for t in session.design_state["constraints"])
+        origin = doc.Objects[0].Shape.copy()
+        _confirm_geometry(origin, expected_z(40))
+        local("只把 Z 较小那条槽向 +Z 平移 1 mm，其余不变。", stopped="section_scope")
+        local("只将第三道槽沿 -Z 移动 24 mm，其他不变。", stopped="section_scope")
+        local("只将 Z 最大的槽沿 +Z 移动 20 mm，其他不变。", stopped="section_scope")
+        _confirm_geometry(doc.Objects[0].Shape, origin)
+        loop = local("只将 Z 最大的槽沿 -Z 移动 1.5 mm，其他不变。", expected_z(38.5))
+        assert loop.review.local_changes == {"volume4_center_Z": 38.5}
+        moved = doc.Objects[0].Shape.copy()
+        assert abs(origin.cut(moved).Volume-90) < 1e-6 and abs(moved.cut(origin).Volume-90) < 1e-6
+        loop = local("仅将第三道槽往世界Z正方向平移0.15厘米", expected_z(40))
+        assert loop.review.local_changes == {"volume4_center_Z": 40}
+        _confirm_geometry(doc.Objects[0].Shape, origin)
+        report(True, "Sections / fully located subtractions, signed moves and inverse, zero calls, exact material")
+
+        local("只把第一道槽的宽度改为4.2mm，中心不变，其他不动", origin.fuse(
+            Part.makeBox(3, 20, .4, Vector(-3, 8, 7.5))).fuse(Part.makeBox(3, 20, .4, Vector(-3, 8, 12.1))))
+        new = doc.Objects[0].Shape
+        assert abs(new.cut(origin).Volume-48) < 1e-6 and abs(origin.cut(new).Volume) < 1e-6
+        assert tools.dispatch_tool("undo_last", "{}").startswith("SUCCESS")
+        doc = App.ActiveDocument
+        _confirm_geometry(doc.Objects[0].Shape, origin)
+        report(True, "Sections / retained material reference across three edits, exact added volume and undo")
+    finally:
+        App.closeDocument(doc.Name)
+        tools.clear_persistent_vars()
+        tools.set_code_history([])
+
+    for text, low, size, (w, u, d), side in frame_cases():
+        doc = App.newDocument("SectionFrame")
+        doc.UndoMode = 1
+        session = ChatSession()
+        try:
+            def expected_frame(offset):
+                body = Part.makeBox(*size, Vector(*low))
+                for x in (5, 15+offset):
+                    origin, extent = list(low), list(size)
+                    origin[w] += x
+                    extent[w] = 4
+                    origin[u] -= 1
+                    extent[u] += 2
+                    extent[d] = 3
+                    origin[d] += size[d]-3 if side == "+" else 0
+                    body = body.cut(Part.makeBox(*extent, Vector(*origin)))
+                return body
+
+            local(text, expected_frame(0), creation=True)
+            before = doc.Objects[0].Shape.copy()
+            axis = "XYZ"[w]
+            loop = local(f"只把第二条槽沿 +{axis} 移动 1 mm，其余不变。", expected_frame(1))
+            assert len(loop.review.local_changes) == 1
+            changed = doc.Objects[0].Shape
+            assert abs(before.cut(changed).Volume-3*size[u]) < 1e-6
+            assert abs(changed.cut(before).Volume-3*size[u]) < 1e-6
+        finally:
+            App.closeDocument(doc.Name)
+            tools.clear_persistent_vars()
+            tools.set_code_history([])
+    report(True, "Sections / all six axis orders, two entry signs, min, max and offset datums, zero requests")
 
     doc = App.newDocument("SectionTrials")
     doc.UndoMode = 1

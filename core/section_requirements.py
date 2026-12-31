@@ -149,11 +149,51 @@ def release(text):
     return bool(_OPTION.search(text)), bool(_RELEASE.search(text))
 
 
+def _connected_end(text, start, end):
+    """Bind adjacent qualifiers only to a single, already named group.
+
+    Never bridge an unrelated sentence, a second action or conflicting
+    cardinalities. Preserve the original offsets including punctuation.
+    """
+    if end == len(text):
+        return end
+    first = text[start:end]
+    numbers = {_ordinal(m) for m in _QUANTITY.finditer(first)}
+    first_named = re.search(r"槽|缺口|切口|切除区|\b(?:slots?|notches|grooves?|cuts?)\b", first, re.I)
+    if not first_named:
+        return end
+    for _ in range(2):
+        boundary = re.search(r"[。；;\n!?！？]", text[end+1:])
+        following = end+1+boundary.start() if boundary else len(text)
+        tail = text[end+1:following].strip()
+        if not tail or following-start > 300 or re.search(
+                r"另外|另[开一有加]|另两|新增|再|创建|增加|开[一两三四]|不同的|另一组|各自|而是|修改|改为|"
+                r"孔|柱|凸|台阶|外形|整体|主体|毛坯|零件|底座|壁厚|\b(?:bores?|holes?|stock|body|ribs?)\b", tail, re.I):
+            break
+        count = _QUANTITY.match(tail.lstrip("这"))
+        named = first_named[0].casefold()
+        count_matches = (count and numbers == {_ordinal(count)}
+                         and named in tail[:count.end()+10].casefold())
+        explicit = re.match(r"上述|这些|它们|二者|两者|\b(?:these|their)\b", tail, re.I)
+        if explicit and (next_name := _FEATURE.search(tail)) and next_name[0].casefold() != named:
+            break
+        if not (count_matches or explicit):
+            break
+        if not any(p.search(tail) for p in (_LANDMARK, _OFFSET, _EQ, _WIDTH, _DEPTH, _SIDES_CLOSED, _OPTION)):
+            break
+        if _WIDTH.search(text[start:end]) and _WIDTH.search(tail):
+            break
+        end = following
+        if not boundary:
+            break
+    return end
+
+
 def parse(text):
     """Identify a single unambiguous group. Keep every unmatched number available to the normal grounder."""
     if not text or len(text) > 12000 or not (feature := _FEATURE.search(text)):
         return None
-    # Stay in the same sentence as the feature. Reserve only numbers actually interpreted here.
+    # Start at the feature. Only extend to an explicit continuation of this group.
     left = max(text.rfind(ch, 0, feature.start()) for ch in "。；;\n!?！？") + 1
     end = re.search(r"[。；;\n!?！？]", text[feature.end():])
     right = feature.end() + end.start() if end else len(text)
@@ -167,6 +207,7 @@ def parse(text):
     for plane in _PLANE.finditer(text, left, start):
         if not text[plane.end():start].strip(" ,，的上"):
             start = plane.start()
+    right = _connected_end(text, start, right)
     phrase = text[start:right]
     scrub = _OPTION.sub(lambda m: " "*len(m[0]), phrase)
     if re.search(r"\s{32}", scrub):
@@ -286,8 +327,8 @@ def parse(text):
         counts = []
         for m in _QUANTITY.finditer(scrub):
             if m[0].endswith("个") and not re.match(
-                    r"\s*(?:矩形|平行|贯穿|等宽|同宽|直|凹|方|长|的|\s){0,8}(?:槽|切口|缺口|切除区|凹口|直通道)",
-                    scrub[m.end():]):
+                    r"(?:矩形|平行|贯穿|贯通|等宽|同宽|直|凹|方|长|的|\s|沿|[XYZ]){0,14}(?:槽|切口|缺口|切除区|凹口|直通道)",
+                    scrub[m.end():], re.I):
                 continue
             if not _FEATURE.search(scrub[m.start():m.end()+36]):
                 continue

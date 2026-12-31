@@ -21,9 +21,10 @@ def _protected(review, rows, change):
         return False
     if section := getattr(review, "section_edit", None):
         from agent.section_edit import LABEL
-        from core.section_change import authority
-        return (section.spec == change and bool(review.local_changes) and bool(review.edit_record)
-                and authority(review.text, change) is not None
+        from core.section_change import authority, motion
+        shift = motion(review.text)
+        authorized = (shift.target(section.layout) == change if shift else authority(review.text, change) is not None)
+        return (authorized and section.spec == change and bool(review.local_changes) and bool(review.edit_record)
                 and any(r.get("kind") == "preserve" and r.get("source") == LABEL
                         and r.get("status") == "pass" and r.get("measured") for r in rows))
     if projection := getattr(review, "projection", None):

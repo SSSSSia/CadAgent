@@ -38,6 +38,10 @@ _LOCAL_CENTER = re.compile(
     r"\b(?:faces?|sides?|end|top|bottom|left|right|front|back)[ -]+$", re.I,
 )
 _POINT = rf"[(（\[]\s*{_VALUE}{_SEP}{_VALUE}{_SEP}{_VALUE}\s*[)）\]](?:\s*{_UNIT})?"
+_CORNER = re.compile(
+    rf"(?P<corner>最小|最大|min(?:imum)?|max(?:imum)?)\s*(?:角点?|corner)\s*(?:坐标)?"
+    rf"\s*(?:位于|在|是|为|at|is|[:：=])?\s*{_POINT}", re.I,
+)
 _END_PAIR = re.compile(
     r"(?:(?:(?:两(?:个)?|双)?端面|两端)的?(?:圆心|中心点?)(?:的?(?:世界|全局)?坐标)?"
     r"\s*(?:分别|依次)?\s*(?:位于|为|是|在|[:：=])?|"
@@ -128,7 +132,7 @@ def measurements(text: str) -> list[tuple[int, int, float, str]]:
     dimension triple, coordinate tuple or axis interval.
     """
     shared = {}
-    for pattern in (_XYZ, _CENTER, _RANGE, _ORDERED):
+    for pattern in (_XYZ, _CENTER, _RANGE, _ORDERED, _CORNER):
         for group in pattern.finditer(text):
             suffix = _END_UNIT.search(group[0])
             if suffix:
@@ -278,7 +282,7 @@ def extract_explicit(text: str) -> list[dict]:
     for sentence in sentences:
         ordered = list(_ORDERED.finditer(sentence))
         pairs = list(_END_PAIR.finditer(sentence))
-        matches = [m for p in (_XYZ, _CENTER, _FACE_CENTER, _RANGE, _EXTENT, _EXTENT_SUFFIX, _BOUND,
+        matches = [m for p in (_XYZ, _CENTER, _FACE_CENTER, _RANGE, _EXTENT, _EXTENT_SUFFIX, _BOUND, _CORNER,
                                _VOLUME, _COUNT, _ORIGIN_FACE)
                    for m in p.finditer(sentence)]
         for m in sorted(matches + ordered + pairs, key=lambda hit: hit.start()):
@@ -343,6 +347,12 @@ def extract_explicit(text: str) -> list[dict]:
             elif m.re in (_XYZ, _CENTER):
                 axes = "XYZ"
                 kinds = ["extent" if m.re is _XYZ else "center"] * 3
+            elif m.re is _CORNER:
+                # A corner of one operand is not a bound of an assembly.
+                if (multi or len(list(_CORNER.finditer(text))) != 1) and not _GLOBAL.search(sentence[:m.start()]):
+                    continue
+                axes = "XYZ"
+                kinds = ["min" if m["corner"].lower().startswith(("min", "最小")) else "max"] * 3
             elif m.re is _RANGE:
                 if len(values) != 2 or values[0] >= values[1]:
                     continue

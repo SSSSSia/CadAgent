@@ -25,6 +25,7 @@ def feature_plan(contract):
         nodes.append(dict(id=name, op=op, left=left, right=right))
         return name
 
+    section = next((r for r in rows if r["kind"] == "cut_section"), None)
     output = None
     for index, region in enumerate(regions):
         name = f"volume{index+1}"
@@ -32,7 +33,16 @@ def feature_plan(contract):
         if region["type"] == "box":
             sizes = [parameter(name + "_" + k, b - a)
                      for k, a, b in zip("XYZ", region["low"], region["high"])]
-            nodes.append(dict(id=name, op="box", origin=[0, 0, 0] if attach else region["low"], size=sizes))
+            if section and region.get("operation") == "cut":
+                # Keep the transverse position independently editable. No
+                # center is shared between instances or inferred from size.
+                axis = section["axis"]
+                center = [(a+b)/2 for a, b in zip(region["low"], region["high"])]
+                k = "XYZ".index(axis)
+                center[k] = parameter(name + "_center_" + axis, center[k])
+                nodes.append(dict(id=name, op="box", origin=center, size=sizes, anchor="center"))
+            else:
+                nodes.append(dict(id=name, op="box", origin=[0, 0, 0] if attach else region["low"], size=sizes))
         elif region["type"] == "cylinder":
             nodes.append(dict(id=name, op="cylinder", start=region["start"], end=region["end"],
                               radius=parameter(name + "_radius", region["radius"])))
