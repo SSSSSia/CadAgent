@@ -142,7 +142,7 @@ def summarize_report(report, *, stale=False):
             else:
                 title = "方案尚未发布" if zh else "Design not published"
         if state == "failed" and stage == "candidate":
-            title = "候选方案有偏差" if zh else "Candidate mismatch"
+            title = "试建未通过核对" if zh else "Trial failed checks"
         if state in ("failed", "partial"):
             checks = [r for r in _items(intent, "readings") if isinstance(r, dict)]
             measured = sum(r.get("status") == "pass" for r in checks)

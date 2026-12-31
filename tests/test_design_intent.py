@@ -310,7 +310,7 @@ def test_stop_notice_distinguishes_measured_failures_from_unknowns(monkeypatch):
     assert "未通过" not in stopped_caption(report)
     for kind in ("bounds", "connected", "bounds", "opening", "<unsafe>"):
         report["readings"].append(dict(status="fail", spec={"kind": kind}))
-    assert stopped_caption(report) == "世界坐标范围、同一实体、开口未通过核对，已停止重试，未发布模型。"
+    assert stopped_caption(report) == "世界坐标范围、同一实体、开口未通过核对。已达重试上限，未发布模型。"
     assert "未通过" not in stopped_caption(dict(report, stage="pending"))
 
 

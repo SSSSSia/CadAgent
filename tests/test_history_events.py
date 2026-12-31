@@ -172,6 +172,7 @@ def transcript(panel, monkeypatch):
     for name in ("_record_narration", "_flush_narration", "_append_user_msg"):
         setattr(panel, name, getattr(stream, name).__get__(panel))
     panel._insert_html = Mock()
+    panel.chat_display.fontMetrics.return_value.horizontalAdvance.side_effect = lambda text: len(text) * 8
     panel._reply_notes = []
     panel._narration = []
     panel._note_to_link = None

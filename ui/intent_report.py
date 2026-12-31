@@ -211,36 +211,39 @@ def render_intent(data, colors, *, past=False):
         return "<p><b>" + t(key) + "</b><br>" + t("intent_pending") + "</p>"
     sources = [escape(s) for s in _items(data, "sources") if isinstance(s, str)]
     if sources:
-        html.append("<p><b>" + t("intent_sources") + "</b><br>" + " · ".join(sources) + "</p>")
-    html.append('<p style="margin-top:8px"><b>' + t("intent_description") + "</b>")
-    for note in _items(data, "assumptions"):
-        if isinstance(note, str):
-            html.append("<br>• " + escape(note))
-    html.append(f'<br><span style="color:{muted}">{t("intent_scope")}</span></p>')
-    html.append("<p><b>" + t(title.get(str(stage), "intent_pending")) + "</b></p>")
+        html.append(f'<p style="margin-bottom:10px"><b>{t("intent_sources")}</b><br>'
+                    + " · ".join(sources) + "</p>")
+    notes = [escape(n) for n in _items(data, "assumptions") if isinstance(n, str) and n.strip()]
+    if notes:
+        html.append(f'<p style="margin-bottom:4px"><b>{t("intent_description")}</b><br>• '
+                    + "<br>• ".join(notes) + "</p>")
+    html.append(f'<p style="color:{muted};font-size:13px">{t("intent_scope")}</p>')
+    heading = t(title.get(str(stage), "intent_pending"))
+    html.append(f'<p style="margin-top:12px;margin-bottom:5px"><b>{heading}</b></p>')
+    details = []
     if data.get("reference_points") is True:
-        html.append(f'<p style="color:{muted}">{t("intent_reference_points")}</p>')
+        details.append(t("intent_reference_points"))
     if data.get("graph_checks") is True:
-        html.append(f'<p style="color:{muted}">{t("intent_graph_checks")}</p>')
+        details.append(t("intent_graph_checks"))
     if stage == "document":
         for row in _items(data, "cut_sections")[:32]:
             try:
                 text = t("intent_cut_section", source=row["source"], index=row["instance"],
                          size=_point(row["size_mm"]), origin=_point(row["min_mm"]))
-                html.append('<p style="color:' + muted + '">' + escape(text) + '</p>')
+                details.append(escape(text))
             except (TypeError, ValueError, KeyError, OverflowError):
                 continue
     for row in _items(data, "clearances")[:32]:
         try:
             text = t("intent_protected_cut", source=row["source"], index=row["instance"],
                      removed=_number(row["removed_mm3"]), volume=_number(row["refilled_mm3"]))
-            html.append("<p>" + escape(text) + "</p>")
+            details.append(escape(text))
         except (TypeError, ValueError, KeyError, OverflowError):
             continue
     for row in _items(data, "refills")[:3]:
         try:
             text = t("intent_refill", source=row["source"], volume=_number(row["refilled_mm3"]))
-            html.append("<p>" + escape(text) + "</p>")
+            details.append(escape(text))
         except (TypeError, ValueError, KeyError, OverflowError):
             continue
     for event in _items(data, "adjustments"):
@@ -250,7 +253,7 @@ def render_intent(data, colors, *, past=False):
             path = escape(f'{event["node"]}.{event["path"]}')
             display = _point if isinstance(event["before"], list) else _number
             change = display(event["before"]) + " → " + display(event["after"])
-            html.append(f'<p>{t("intent_repair")} · {path} {change} mm</p>')
+            details.append(f'{t("intent_repair")} · {path} {change} mm')
         except (ValueError, OverflowError, KeyError, TypeError):
             continue
     html.append('<table width="100%" cellspacing="0" cellpadding="5">')
@@ -260,14 +263,14 @@ def render_intent(data, colors, *, past=False):
                 and item.get("field") in ("at", "to") and isinstance(item.get("source"), str)):
             sources.setdefault(item["index"], {})[item["field"]] = item["source"][:80]
     rows = [(i-1, r) for i, r in enumerate(_items(data, "readings")) if isinstance(r, dict)]
-    rows.sort(key=lambda pair: pair[1].get("status") == "pass")
-    for i, (index, row) in enumerate(rows):
+    checks = []
+    for index, row in rows:
+        labels = ""
         try:
             expected = escape(_target(row["spec"]))
             if index in sources:
                 labels = " → ".join(escape(sources[index].get(k, "XYZ"))
                                     for k in ("at", "to") if k in row["spec"])
-                expected += f'<br><span style="color:{muted}">{t("intent_sample")} · {labels}</span>'
             actual = escape(_actual(row["measured"]))
             if "back_material" in row["measured"] or "lateral_material" in row["measured"]:
                 actual = actual.replace(" · ", "<br>")
@@ -276,10 +279,21 @@ def render_intent(data, colors, *, past=False):
         status = row.get("status")
         if status not in ("pass", "fail") or not actual or actual == t("intent_unknown"):
             status = "unknown"
+        checks.append((status, expected, actual, labels))
+    checks.sort(key=lambda item: ("fail", "unknown", "pass").index(item[0]))
+    for i, (status, expected, actual, labels) in enumerate(checks):
+        if labels:
+            details.append(f'{t("intent_sample")} · {labels}<br>{expected}')
         color = muted if past or status == "unknown" else (
             colors.status_success if status == "pass" else colors.status_error)
         mark = t("design_" + status)
         bg = colors.preview_bg if i % 2 == 0 else colors.chat_bg
-        html.append(f'<tr><td bgcolor="{bg}"><b style="color:{color}">{mark}</b>　{expected}'
+        html.append(f'<tr><td bgcolor="{bg}" style="padding:10px 9px">'
+                    f'<b style="color:{color}">{mark}</b>　{expected}'
                     f'<br><span style="color:{muted}">{t("design_measured")}</span>　{actual}</td></tr>')
-    return "".join(html) + "</table>"
+    html.append("</table>")
+    if details:
+        html.append(f'<p style="margin-top:12px;margin-bottom:5px"><b>{t("intent_technical")}</b></p>')
+        html.extend(f'<p style="margin-bottom:6px;font-size:13px;color:{muted}">{line}</p>'
+                    for line in details)
+    return "".join(html)

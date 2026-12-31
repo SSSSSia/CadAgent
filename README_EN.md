@@ -94,7 +94,17 @@ Available tools (8)
 3. Click **Send**. The agent uses a feature graph or Python. Enter “top view” or “fit all” to change the view locally.
 4. Check the measurements and outstanding requirements. Use “measure dimensions and volume” for a local reading.
 5. Choose **Update** to add instructions while a turn is running or **Stop** to interrupt it. Use **Parameters** to rebuild with different inputs and **Undo** to restore a snapshot.
-6. Use **•••** for session management and settings. Select a saved conversation from the dropdown.
+6. Use **+** for a new chat or choose a saved conversation from the dropdown. Open **•••** for Activity, settings and session management.
+
+### Reading the build history
+
+Select **Work log** to expand or collapse a turn. Measurements and actions stay visible. Older steps fold on the next request unless you reopened them or are reading earlier messages. Select **↓** to jump to the latest message.
+
+- **Plan** and **Preflight** describe proposed checks and possible conflicts before building. No solid has been measured at this stage.
+- **Build**, **Found** and **Change** follow the actual order of attempts. A discarded trial leaves the previous draft as the starting point. Dimension arrows show changes to inputs.
+- **Measured** and **Recheck** report specific readings. Review the draft's shape and open **Checks** to distinguish assumptions, private trials and document geometry.
+- When the turn stops without a model, **Edit request** copies the text back for you to revise and send. It leaves existing drafts alone. Attach images and marks again when needed.
+- Saved conversations are historical. Use **Measure** to inspect the current part.
 
 ### Local construction and independent acceptance
 
@@ -129,10 +139,10 @@ The user chooses all files. The workbench does not send them to an external serv
 
 ### Reading the panel
 
-The top strip shows the current verification state. A verified result covers the recognized requirements backed by measurements. Editing or moving the object, changing the active document, or reopening a conversation leaves earlier readings available for reference. Measure again before using them.
+Chat shows the latest status beside the tabs. In Checks, the status belongs to the selected report. A verified result covers the recognized requirements backed by measurements. Editing or moving the object, changing the active document, or reopening a conversation leaves earlier readings available for reference. Measure again before using them.
 
 - **Chat** shows the current action and the previous observation. The recap distinguishes preflight findings, measured results and provisional design choices. When a retry changes one identifiable cutter length, it shows the before and after values. Open **View checks** for the evidence or **Design notes** and **Full reply** for the accompanying model text. Rejected summaries stay in local history and are marked as untrusted.
-- **Checks** lists discrepancies and unknowns first. It identifies inherited requirements, protected values and rejected candidates. When the original request is available, you can review it and draft a clarification or correction. Drafting leaves existing input intact and requires an explicit send.
+- **Checks** lists discrepancies and unknowns first. It identifies inherited requirements, protected values and rejected candidates. Sample locations and operation details follow the measurements. When the original request is available, you can review it and draft a clarification or correction. Drafting leaves existing input intact and requires an explicit send.
 - Open **••• → Activity** for requests, extractions, tool calls and retries. After a failure, **View details** opens the same page. **Back** returns to the previous tab. Expand **Usage** for reported tokens and the number of calls supplying each figure. The context estimate appears at the bottom. The text count includes extraction and excludes vision requests and HTTP retries. A dash means data is unavailable. Restoring a session shows up to 200 recent tool records without estimating past usage.
 - Describe what to make, even without dimensions. Recognized requests for discussion, a capability explanation or a pause for approval keep modeling disabled. **Checks** separates user requirements, design assumptions and FreeCAD measurements.
 - For open-ended graphs the host selects probes before evaluating the shape. It can inspect backing material, both exits of a through opening, joints and free passages. Accepted probes stay fixed on retries. Explicit user constraints take precedence. These local observations leave use, appearance and comfort for review.

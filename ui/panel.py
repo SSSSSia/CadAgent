@@ -237,6 +237,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
 
     def eventFilter(self, obj, event):
         if obj is self.text_input:
+            if event.type() in (QtCore.QEvent.Type.FocusIn, QtCore.QEvent.Type.FocusOut):
+                self._focus_composer(event.type() == QtCore.QEvent.Type.FocusIn)
             if event.type() == event.Type.InputMethod:
                 # Track IME composition (S3-D11): Enter while a preedit is
                 # active must commit the composition, not send the message.
@@ -259,6 +261,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         # request is in flight. Stop disables submission until cleanup.
         self.btn_send.setEnabled(True)
         self.btn_send.setText(t("send_update" if running else "send"))
+        self.text_input.setPlaceholderText(t("panel_update" if running else "panel_input"))
         self.btn_stop.setEnabled(running)
         self.btn_stop.setVisible(running)
         for button in (self.btn_params, self.btn_measure, self.btn_models, self.btn_settings):
@@ -299,10 +302,12 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
                     # A replacement has no causal link to a rejected prior proposal.
                     from ui.turn_progress import TurnProgress
                     self._progress = TurnProgress()
+                    self._step_offset = 0
                     self._refresh_banner()
                 self._append_user_msg(text)
                 self.text_input.clear()
                 self._append_system_msg(t("queued"))
+                self._scroll_bottom(True)
             return
 
         # Per-turn reset FIRST — stale streaming cursor state from a previous
@@ -314,6 +319,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         self._append_user_msg(text)
         self.text_input.clear()
         self._set_running(True)
+        self._scroll_bottom(True)
 
         # Everything past this point must never leave the panel stuck with
         # all controls disabled (S1-D5): no signal would ever fire to
@@ -597,7 +603,9 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
                 # Keep geometry reads and camera updates on the GUI thread,
                 # before the next tool or model request.
                 tool_result = self._loop.tool_restriction(tool_name, tool_args)
-                if not tool_result:
+                if tool_result:
+                    self._progress.event("restricted", None)
+                else:
                     with observing(self._build_event if tool_name == "apply_features" else None):
                         tool_result = dispatch_panel_tool(self._loop, tool_name, tool_args)
                 is_error = tool_result.startswith("ERROR") or tool_result.startswith("FAIL")
@@ -638,7 +646,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         draft = bool(action.success and action.planned_count and intent.get("graph_checks") is True
                      and intent.get("stage") == "document" and latest.get("target")
                      and summarize_report(latest)["state"] == "partial")
-        self._flush_narration(attach=draft)
+        retry_request = not action.success and action.summary in ("intent_limit", "preflight_limit")
+        self._flush_narration(attach=bool(latest and summarize_report(latest)["state"] != "empty"))
         log_info(f"Agent finished: success={action.success}, iterations={action.iterations}")
         shown = t("stopped_by_user") if action.summary == "Stopped by user." else action.summary
         design_status = {
@@ -667,12 +676,12 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
                 shown = t("chat_incomplete")
             elif shown.startswith("Internal error:"):
                 shown = t("chat_internal_error")
-        progress = self._progress.snapshot()
+        progress = self._progress.report_progress()
         if latest and action.success and action.verified_count and self._loop.local_edit:
             from ui.turn_progress import section_progress
             if delta := section_progress(self._loop.review):
                 progress["section_delta"] = delta
-        if not latest and progress.get("finding") and not action.success:
+        if not latest and progress.get("finding") and not action.success and not self._step_offset:
             from ui.turn_progress import recap, recap_html
             self._insert_html(recap_html(recap(progress), self._get_colors()))
         if action.success and (action.verified_count or action.planned_count):
@@ -687,7 +696,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             self._controller.session.add_assistant_message({"content": shown})
         # One host summary per report. Keep model context unchanged.
         concise = bool(latest and (action.verified_count or action.planned_count or action.summary in (
-            "design_unknown", "design_fail", "design_restored", "design_restore_failed", "intent_limit")))
+            "design_unknown", "design_fail", "design_restored", "design_restore_failed", "intent_limit",
+            "preflight_limit")))
         if not action.from_stream and not concise:
             if action.success and latest and summarize_report(latest)["state"] != "verified":
                 self._defer_reply(shown)
@@ -696,7 +706,9 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         report = None
         if latest:
             report = dict(latest, progress=progress) if progress else latest
-            display = dict(report, _draft_ready=draft)
+            if retry_request:
+                report = dict(report, retry_request=True)
+            display = dict(report, _draft_ready=draft, _steps_shown=bool(self._step_offset))
             self._append_design_report(dict(display, _caption=shown) if concise else display)
             persisted = {**report, "after": self._session.message_count()}
             if concise:
@@ -704,6 +716,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             if action.success and not concise and summarize_report(report)["state"] != "verified":
                 persisted["defer_reply"] = True
             self._session.design_reports.append(persisted)
+        elif retry_request and (link := self._retry_link(self._request_text)):
+            self._show_actions([link])
         if self._loop and self._loop.verification_notice and action.summary != "design_unconfirmed_check":
             key, values = self._loop.verification_notice
             self._append_system_msg(t(key, **values))
@@ -756,6 +770,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             self._show_turn_usage()
         if action.summary == "Stopped by user.":
             self._status_finish(False, t("status_interrupted", elapsed=elapsed_str))
+        elif retry_request:
+            self._status_finish(None, t("chat_elapsed", elapsed=elapsed_str))
         elif outcome == "incomplete":
             self._status_finish(None, t("chat_elapsed" if draft else "status_unverified", elapsed=elapsed_str))
         elif action.success:
@@ -793,6 +809,14 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             key = url_str[6:]
             if key.isascii() and key.isdecimal() and len(key) < 10 and int(key) < len(self._reply_notes):
                 self._open_note(self._reply_notes[int(key)])
+        elif url_str.startswith("trail:"):
+            key = url_str[6:]
+            if key.isascii() and key.isdecimal() and len(key) < 10:
+                self._toggle_steps(int(key))
+        elif url_str.startswith("revise:"):
+            key = url_str[7:]
+            if key.isascii() and key.isdecimal() and len(key) < 10 and int(key) < len(self._retry_requests):
+                self._edit_request(self._retry_requests[int(key)])
         elif url_str.startswith("checks:"):
             key = url_str[7:]
             if key.isascii() and key.isdecimal() and len(key) < 10 and int(key) < len(self._reports):
@@ -850,7 +874,6 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         self._reset_inspection()
         self._update_token_label(0, 0)
         self.token_label.setToolTip("")
-        self.chat_display.setPlaceholderText(t("welcome"))
         self._status_reset()
         self._set_running(False)
         self._refresh_session_list()

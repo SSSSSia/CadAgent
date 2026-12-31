@@ -232,6 +232,8 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
             panel.btn_back.click()
             assert panel.chat_display.isVisible() and panel.btn_stop.isEnabled()
             capture(panel, preview, "running")
+            bar = panel.chat_display.verticalScrollBar()
+            assert bar.maximum() == bar.value() and not panel.latest.isVisible()
             panel.btn_stop.click()
             assert not panel.btn_stop.isEnabled() and not panel.btn_send.isEnabled()
         finally:
@@ -432,7 +434,9 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     assert [r["status"] for r in report["rows"]] == ["pass"] * 5
     assert "逐项核对" in panel.chat_display.toPlainText()
     assert "核对未完成" in panel.model_status.text()
-    assert "Finished." not in panel.chat_display.toPlainText() and panel._reply_notes[-1] == "Finished."
+    assert "Finished." not in panel.chat_display.toPlainText() and panel._reply_notes[-1].startswith("Finished.")
+    assert panel.chat_display.toPlainText().count("完整回复") == 1
+    assert panel._reply_notes[-1].count("Transient tool narration") == 1
     assert not panel._journal.show_usage
     assert "Transient tool narration" not in panel.chat_display.toPlainText()
     assert "完整回复" in panel.chat_display.toPlainText()
@@ -560,7 +564,7 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     if preview:
         capture_panel(rejected_path)
     assert panel.model_status.text() == "修改已回滚", panel.model_status.text()
-    assert "试改影响了要求保留的部分" in panel.chat_display.toPlainText()
+    assert panel.chat_display.toPlainText().count("试改影响了要求保留的部分") == 1
     assert "protected_change" not in panel.chat_display.toPlainText()
     assert "候选实测" not in panel.chat_display.toPlainText()
     assert any("protected_change" in step["detail"] for step in panel._journal.entries)

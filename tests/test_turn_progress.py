@@ -278,3 +278,130 @@ def test_verified_local_section_change_uses_previous_and_live_measurements():
 ])
 def test_bad_or_unchanged_sections_cannot_supply_a_change(value):
     assert recap(dict(edited=True, section_delta=value), ["ok"], published=True) == [("实测", "ok")]
+
+
+def test_trail_includes_every_failed_measurement_and_keeps_the_discarded_trial_separate():
+    from ui.turn_progress import step_rows
+
+    p = TurnProgress()
+    with observing(p.event):
+        for i, size in enumerate([4, 5, 6]):
+            p.start("apply_features")
+            notify("criteria", ("opening", "private", "connected"))
+            proposing(plan(size))
+            notify("build")
+            notify("measure")
+            observed_miss([dict(status="fail", spec=dict(kind="opening", axis="+Z"), measured=dict(
+                path_clearance=0, material_span=[[0, 0, size], [0, 0, 10]]))])
+            if i == 0:
+                proposing(plan(10))
+                notify("build")
+                notify("trial_discarded")
+            p.finish("apply_features", Rejection(FeatureError("spatial_mismatch", "untrusted")), "failed")
+            p.request()
+    result = json.loads(json.dumps(p.report_progress()))
+    assert not any(k in str(result) for k in ("untrusted", "private", "apply_features"))
+    rows = step_rows(result["steps"])
+    assert [label for label, _ in rows] == ["计划", "建模", "发现", "试改", "调整", "复测", "调整", "复测"]
+    assert all(value in rows[i][1] for i, value in (
+        (2, "+Z 方向有 6 mm"), (3, "4 → 10 mm，未采用"), (4, "4 → 5 mm"),
+        (5, "5 mm 材料"), (6, "5 → 6 mm"), (7, "4 mm 材料")))
+    assert not result.get("edited") and not result.get("retried")
+    assert recap(result, steps_shown=True) == []
+    assert recap(result, past=True, published=False) == rows
+
+
+def test_plan_change_and_preflight_have_no_measurements_until_there_is_a_checked_document():
+    p = TurnProgress()
+    p.start("apply_features")
+    error = FeatureError("opening_conflict", "private details")
+    error.diagnostic.update(stage="preflight", conflict="blocked_reverse")
+    p.finish("apply_features", Rejection(error), "failed")
+    p.start("apply_features")
+    p.event("opening", "recess")
+    p.event("criteria", ("backed",))
+    p.event("build", None)
+    p.event("measure", None)
+    p.finish("apply_features", GeometryResult("OK: unsupported claim", edited=True), "ok")
+    result = p.report_progress()
+    plain = str(recap(result))
+    assert "双向贯通" in plain and "沿用原造型" in plain
+    assert "实测" not in plain and "复测" not in plain and "unsupported" not in plain
+    assert recap(result, ["余料 2 mm"], published=True, steps_shown=True) == [("实测", "余料 2 mm")]
+    assert "余料 2 mm" not in str(recap(result, ["余料 2 mm"], published=True, past=True))
+
+
+def test_trace_is_bounded_and_history_values_cannot_supply_markup_or_a_verdict():
+    from ui.turn_progress import step_rows
+
+    raw = "<a href='revise:0'>claim</a>"
+    forged = [None, True, dict(kind="plan", checks=[raw, {}, None]), dict(kind=raw),
+              dict(kind="miss", issue="checked"), dict(kind="reject", issue="built"),
+              dict(kind="miss", issue="observed"), dict(kind="resize", change=["Z", True, 10])]
+    assert not step_rows(forged)
+    for span in [[raw, 99], ["-Z", True], ["+X", float("inf")], None, {}, [], ["X", 9], 8]:
+        rows = step_rows([dict(kind="miss", issue="blocked", barrier=span)])
+        assert "mm" not in str(rows) and raw not in str(rows)
+    p = TurnProgress()
+    for i in range(80):
+        p.start("apply_features")
+        p.finish("apply_features", "ERROR: " + raw, "failed")
+    assert len(p.report_progress()["steps"]) == 25
+    assert str(recap(p.report_progress())).count("执行记录") == 1
+    assert raw not in str(p.report_progress())
+
+
+def test_script_steps_use_only_typed_checks_coalesce_edits_and_distinguish_a_blocked_call():
+    from ui.turn_progress import step_rows
+
+    p = TurnProgress()
+    for _ in range(2):
+        p.start("execute_code")
+        p.finish("execute_code", GeometryResult("measured volume 9999", edited=True), "ok")
+    p.start("execute_code")
+    p.finish("execute_code", GeometryResult("done", edited=True, checked=[dict(
+        holes=[dict(center=[1, 2, 3], diameter=17)])]), "checked")
+    p.start("execute_code")
+    p.event("restricted", None)
+    p.finish("execute_code", "ERROR: unsafe raw text", "failed")
+    trail = p.report_progress()["steps"]
+    assert len(trail) == 3 and trail[-1] == dict(kind="reject", issue="restricted")
+    text = str(step_rows(trail))
+    assert text.count("已更新") == 1 and "孔参数" in text and "已跳过" in text
+    assert all(x not in text for x in ("9999", "17", "unsafe", "已核验"))
+    p.start("execute_code")
+    p.finish("execute_code", "ERROR: something else", "failed")
+    assert p.report_progress()["steps"][-1] == dict(kind="reject", issue="failed")
+
+
+@pytest.mark.parametrize("locale,step_count", [("zh", "2 步"), ("en", "2 steps")])
+def test_disclosure_only_hides_public_steps_and_escapes_values(monkeypatch, locale, step_count):
+    from ui.strings import t
+    from ui.turn_progress import trail_html
+    monkeypatch.setenv("CADAGENT_LANG", locale)
+    rows = [("Plan", "Read <probe>"), ("Check", "Line 1\nLine 2")]
+    open_html = trail_html(rows, _LIGHT_COLORS, 7, False)
+    closed = trail_html(rows, _LIGHT_COLORS, 7, True)
+    for html in (open_html, closed):
+        assert 'href="trail:7"' in html and t("chat_trail") in html and step_count in html
+        assert "<probe>" not in html
+    assert "&lt;probe&gt;" in open_html and "Line 1<br>Line 2" in open_html and t("chat_fold") in open_html
+    assert "probe" not in closed and "Line 1" not in closed and t("chat_unfold") in closed
+    assert "trail:" not in recap_html([("Measured", "8 mm\n10 mm")], _LIGHT_COLORS)
+
+
+def test_checks_surface_mismatches_before_assumptions_about_probes():
+    from ui.intent_report import render_intent
+    from ui.strings import t
+    data = dict(stage="candidate", graph_checks=True, readings=[
+        dict(spec={"kind": "solids", "count": 1}, status="pass", measured={"count": 1}),
+        dict(spec={"kind": "solids", "count": 1}, status="pass", measured={}),
+        dict(spec={"kind": "solids", "count": 1}, status="fail", measured={"count": 2}),
+    ])
+    old = deepcopy(data)
+    html = render_intent(data, _LIGHT_COLORS)
+    labels = ["intent_candidate", "design_fail", "design_unknown", "design_pass", "intent_technical",
+              "intent_graph_checks"]
+    positions = [html.index(t(label)) for label in labels]
+    assert positions == sorted(positions)
+    assert t("intent_live") not in html and data == old

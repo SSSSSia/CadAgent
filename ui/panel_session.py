@@ -130,18 +130,21 @@ class _PanelSessionMixin:
             rejected.setdefault(pos, []).append(text)
         try:
             steps = tool_steps(session.messages, session.feedback)
+            user_text = ""
             for index, msg in enumerate(session.messages, 1):
                 role = msg.get("role")
                 content = msg.get("content")
                 if not isinstance(content, str):
                     content = ""
-                if role == "user" and content and index not in session.feedback:
-                    self._append_user_msg(content)
+                if role == "user" and index not in session.feedback:
+                    user_text = content
+                    if content:
+                        self._append_user_msg(content)
                 elif role == "assistant" and content and (msg.get("tool_calls") or session.feedback.get(index + 1)):
                     self._record_narration(content)
                 elif role == "assistant" and content:
-                    self._flush_narration()
                     batch = reports.get(index, ())
+                    self._flush_narration(attach=bool(batch))
                     if any(r.get("defer_reply") is True for r in batch):
                         self._defer_reply(content)
                     elif not any(r.get("host_summary") is True for r in batch):
@@ -155,8 +158,16 @@ class _PanelSessionMixin:
                 for text in rejected.get(index, ()):
                     self._record_narration(text, rejected=True)
                 for report in reports.get(index, ()):
-                    self._flush_narration()
-                    self._append_design_report({**report, "historical": True})
+                    self._flush_narration(attach=True)
+                    historical = {**report, "historical": True}
+                    historical.pop("_retry_text", None)
+                    intent = report.get("intent")
+                    if (user_text and report.get("host_summary") is True and not report.get("target")
+                            and isinstance(intent, dict) and intent.get("stage") == "candidate"):
+                        # Older sessions have no retry flag. Only copy visible
+                        # user text, never a saved report field or tool message.
+                        historical["_retry_text"] = user_text
+                    self._append_design_report(historical)
             self._flush_narration()
         finally:
             self._finish_history()

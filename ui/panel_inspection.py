@@ -14,7 +14,7 @@ from ui.report_state import summarize_report
 from ui.run_journal import Journal
 from ui.strings import t
 from ui.tool_feedback import tool_feedback
-from ui.turn_progress import TurnProgress, document_lines, recap, recap_html, rollback_reason
+from ui.turn_progress import TurnProgress, document_lines, recap, recap_html, rollback_reason, step_rows
 
 
 def _status(report):
@@ -59,7 +59,9 @@ class _PanelInspectionMixin:
         self._watch_index = None
         self._active_doc_id = None
         self._reports = []
+        self.chat_display.reset_steps()
         self._reply_notes = []
+        self._retry_requests = []
         self._narration = []
         self._note_to_link = None
         self.views.setCurrentWidget(self.pages)
@@ -70,6 +72,7 @@ class _PanelInspectionMixin:
         self._journal = Journal("history" if historical else "empty")
         self._failed_action = False
         self._progress = TurnProgress()
+        self._step_offset = 0
         self.token_label.clear()
         self.token_label.setToolTip("")
         self._status_reset()
@@ -97,9 +100,11 @@ class _PanelInspectionMixin:
         self._note_to_link = None
         self.views.setCurrentWidget(self.pages)
         self.btn_details.hide()
+        self.chat_display.end_steps()
         self._journal = Journal(mode, limit)
         self._failed_action = False
         self._progress = TurnProgress()
+        self._step_offset = 0
         self._draft_index = None
         self.btn_suggest.hide()
         self._tool_start = None
@@ -125,6 +130,10 @@ class _PanelInspectionMixin:
             self._render_activity()
             if self._turn_active:
                 self._progress.finish(name, result, feedback["status"])
+                # Append completed dispatches outside the stream and transaction.
+                rows = step_rows(self._progress.steps[self._step_offset:])
+                self._show_steps(rows)
+                self._step_offset = len(self._progress.steps)
                 self._refresh_banner()
         return feedback
 
@@ -236,35 +245,56 @@ class _PanelInspectionMixin:
         self.model_status.setText(title)
         self.model_detail.setText(detail)
         self.model_status.setToolTip(detail)
-        self.model_detail.setVisible(bool(detail) and (self.pages.currentIndex() != 0 or self._turn_active))
+        show_detail = self.pages.currentIndex() != 0 or (
+            self._turn_active and not self.chat_display.shows_last_step(detail))
+        self.model_detail.setVisible(bool(detail) and show_detail)
         self.model_label.setVisible(bool(label) and self.pages.currentIndex() != 0)
         self.model_label.setText(label if self.pages.currentIndex() != 0 else "")
         self.model_label.setToolTip(escape(label))
+        c = self._get_colors()
         self.banner.setStyleSheet(
-            f"QFrame#ModelState {{ background:{self._get_colors().preview_bg};border-left:3px solid {color}; }}"
+            f"QFrame#ModelState {{ background:{c.preview_bg}; border-radius:7px; }}"
             f"QLabel#StatusTitle {{color:{color};font-size:14px;font-weight:600;}}"
         )
+        self.result_badge.setText(title)
+        self.result_badge.setToolTip(detail)
+        self.result_badge.setStyleSheet(
+            f"QLabel#ResultBadge {{color:{color};font-size:12px;font-weight:600;"
+            f"background:{c.preview_bg};border-radius:5px;padding:4px 8px;}}")
         self.banner.layout().activate()
 
     def _refresh_banner(self):
         c = self._get_colors()
         details = self.views.currentWidget() == self.activity
-        self.btn_details.setVisible(not details and (self._failed_action or self._turn_note == t("panel_failure")))
+        # Keep navigation fixed. The single status strip belongs to the visible page.
+        parent = self.activity if details else self.pages.currentWidget()
+        if self.banner.parentWidget() is not parent:
+            parent.layout().insertWidget(0, self.banner)
+        failure = self._failed_action or self._turn_note == t("panel_failure")
+        self.btn_details.setVisible(not details and failure)
+        self.input_keys.setVisible(not details and not failure and not self._turn_active and
+                                   not self._reports and self.chat_display.document().isEmpty())
+        self.working.setVisible(self._turn_active and not details)
         if details:
+            self.result_badge.hide()
             self.banner.show()
             self._banner(t("panel_steps"), "", c.status_idle)
             return
         current = FreeCAD.ActiveDocument
-        label = current.Label if current else ""
-        state = _status(self._reports[-1] if self._reports else {})
+        checking = self.pages.currentIndex() == 1
+        index = self.report_combo.currentIndex() if checking else len(self._reports)-1
+        selected = self._reports[index] if 0 <= index < len(self._reports) else {}
+        label = current.Label if current and selected.get("target") and not selected.get("historical") else ""
+        state = _status(selected)
         kind = state["state"]
         self.pages.setTabToolTip(1, state["detail"])
-        self.banner.setVisible(self.pages.currentIndex() != 0 or self._turn_active
-                               or bool(self._turn_note) or kind != "empty")
+        chat_idle = self.pages.currentIndex() == 0 and not self._turn_active
+        self.banner.setVisible(not chat_idle)
+        self.result_badge.setVisible(chat_idle and (bool(self._turn_note) or kind != "empty"))
         if self._turn_active:
             self._banner(*self._progress.live(), c.button_primary)
             return
-        if self._turn_note and kind != "restore_failed":
+        if self._turn_note and kind != "restore_failed" and not checking:
             detail = ""
             color = c.status_error if self._turn_note == t("panel_failure") else c.token_warn
             self._banner(self._turn_note, detail, color, label)
@@ -277,14 +307,17 @@ class _PanelInspectionMixin:
                  "observed": c.button_primary, "compared": c.button_primary,
                  "restored": c.status_error, "restore_failed": c.status_error}.get(kind, c.status_idle)
         detail = t("panel_history") if kind == "historical" else state["detail"]
-        if self._watch_index is not None and self._watch.pin and current:
+        if self._watch_index == index and self._watch.pin and current:
             obj = current.getObject(self._watch.pin.name)
             if obj:
                 label = obj.Label
                 rev = self._reports[-1].get("revision")
                 if type(rev) is int and rev > 0 and kind not in ("restored", "restore_failed"):
                     label = t("panel_rev", n=rev) + " · " + label
-        if (self.pages.currentIndex() == 0 and kind == "partial"
+        if (self.pages.currentIndex() == 0 and self._reports[-1].get("retry_request") is True
+                and kind in ("failed", "partial") and not self._reports[-1].get("target")):
+            self._banner(t("panel_unpublished"), detail, c.status_error)
+        elif (self.pages.currentIndex() == 0 and kind == "partial"
                 and self._reports[-1].get("_draft_ready") is True):
             self._banner(t("intent_draft"), detail, c.button_primary)
         else:
@@ -366,20 +399,21 @@ class _PanelInspectionMixin:
             text = state["title"]
         elif draft:
             text = t("intent_invite")
-        elif self._note_to_link is not None:
+        elif self._note_to_link is not None and not text and state["state"] == "partial":
             text = t("intent_hypothesis" if item.get("intent") and state["state"] == "partial" else "read_partial")
         c = self._get_colors()
         link = escape(t("design_historical" if past else "chat_report"))
-        links = [f'<a style="color:{c.button_primary}" href="checks:{index}">{link} ›</a>']
+        style = f"color:{c.button_primary};text-decoration:none;font-weight:600"
+        links = [f'<a style="{style}" href="checks:{index}">{link}</a>']
+        request = item.get("_retry_text") if past else item.get("_request") if item.get("retry_request") else None
+        if request and (retry := self._retry_link(request)):
+            links.insert(0, retry)
         if self._note_to_link is not None:
-            links.append(f'<a style="color:{c.button_primary}" href="reply:{self._note_to_link}">'
-                         f'{escape(t("intent_notes" if draft else "read_agent"))} ›</a>')
+            links.append(f'<a style="{style}" href="reply:{self._note_to_link}">'
+                         f'{escape(t("intent_notes" if draft or item.get("retry_request") else "read_agent"))}</a>')
             self._note_to_link = None
         # Keep multiple actions together on narrow docks, including restored turns.
-        available = self.chat_display.viewport().width() - 40  # text frame, document and table margins
-        width = self.chat_display.fontMetrics().horizontalAdvance(f"{text}　{link} ›")
-        separator = "<br>" if len(links) > 1 or width > available else "　"
-        body = escape(text) + separator if text else ""
+        body = (f'<tr><td style="padding:7px 0;color:{c.text}">{escape(text)}</td></tr>' if text else "")
         from ui.intent_report import concept_lines
         verdict = prior["state"] if past else state["state"]
         published = bool(item.get("target") and verdict in ("partial", "verified"))
@@ -388,20 +422,60 @@ class _PanelInspectionMixin:
             lines = concept_lines(item.get("intent")) or document_lines(live, item)
         if verdict in ("stale", "restored", "restore_failed"):
             rows = rollback_reason(item) if verdict == "restored" and not past else []
+            if rows and item.get("_steps_shown") and rows[-1] in step_rows(self._progress.steps):
+                rows = []
         else:
-            rows = recap(item.get("progress"), lines, past=past, published=published)
-        if rows and text:
-            body = escape(text) + "<br>"
-        self._insert_html(
-            f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
-            f'<td style="padding:11px 6px 16px;color:{c.text}">{recap_html(rows, c)}{body}'
-            f'<span style="font-size:13px">{"　".join(links)}</span></td></tr></table>')
+            progress = item.get("progress")
+            if isinstance(progress, dict) and (past or not self._turn_active or not item.get("_steps_shown")):
+                self._show_steps(step_rows(progress.get("steps")))
+            rows = recap(progress, lines, past=past, published=published, steps_shown=True)
+        self.chat_display.end_steps()
+        if rows:
+            self._insert_html(recap_html(rows, c), decoration="result")
+        if body:
+            self._insert_html(f'<table width="100%" cellspacing="0" cellpadding="0">{body}</table>')
+        self._show_actions(links)
+
+    def _show_actions(self, links):
+        cells = "".join(f'<td valign="middle" style="padding:8px 18px 13px 10px;font-size:13px">{link}</td>'
+                        for link in links)
+        self._insert_html(f'<table cellspacing="0" cellpadding="0"><tr>{cells}</tr></table>',
+                          decoration="actions")
+
+    def _retry_link(self, request):
+        # Transient image attachments and selections cannot be restored from text.
+        if not isinstance(request, str) or not request or "[image:" in request.lower() or "[mark" in request.lower():
+            return ""
+        index = len(self._retry_requests)
+        self._retry_requests.append(request)
+        return (f'<a style="color:{self._get_colors().button_primary};text-decoration:none;font-weight:600" '
+                f'href="revise:{index}">{escape(t("panel_revise"))}</a>')
+
+    def _edit_request(self, request):
+        if self._turn_active or getattr(self, "_local_running", False):
+            return
+        self.pages.setCurrentIndex(0)
+        if self.text_input.toPlainText() or getattr(self, "_ime_preedit", False):
+            self.draft_hint.show()
+        else:
+            self.text_input.setPlainText(request)
+            cursor = self.text_input.textCursor()
+            cursor.movePosition(cursor.MoveOperation.End)
+            self.text_input.setTextCursor(cursor)
+        self.text_input.setFocus()
 
     def _defer_reply(self, text):
-        self._flush_narration()
-        if text:
+        self._flush_narration(attach=True)
+        if not text:
+            return
+        if self._note_to_link is None:
             self._note_to_link = len(self._reply_notes)
             self._reply_notes.append(text)
+        else:
+            # Keep the final reply and all accompanying notes behind one
+            # link, separate from host measurements and the provider history.
+            i = self._note_to_link
+            self._reply_notes[i] = text + "\n\n" + self._reply_notes[i]
 
     def _open_note(self, text):
         dialog = QtWidgets.QDialog(self)
@@ -467,11 +541,13 @@ class _PanelInspectionMixin:
     def _select_report(self, index):
         self._clear_location()
         self._render_checks(index)
+        if self.pages.currentIndex() == 1 and not self._restoring:
+            self._refresh_banner()
 
     def _render_checks(self, index):
         from ui.inspection_view import linkable_rows
         valid = 0 <= index < len(self._reports)
-        self.report_combo.setVisible(valid)
+        self.report_combo.setVisible(valid and len(self._reports) > 1)
         report = self._reports[index] if valid else {}
         state = _status(report)["state"]
         self.btn_request.setVisible(bool(report.get("_request")))

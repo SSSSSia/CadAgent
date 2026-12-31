@@ -81,12 +81,17 @@ class _PanelStreamMixin:
 
     def _append_user_msg(self, text):
         self._flush_narration()
+        self.chat_display.next_request(compact=not getattr(self, "_bubble_active", False))
         c = self._get_colors()
         body = esc(text.strip())
+        width = self.chat_display.fontMetrics().horizontalAdvance(text.strip())
+        compact = width <= 200 and "\n" not in text
+        padding = "" if compact else ' width="12%"'
+        size = f' width="{width + 28}"' if compact else ""
         self._insert_html(
-            f'<table width="100%" cellspacing="0" cellpadding="0"><tr><td width="8%"></td>'
-            f'<td bgcolor="{c.user_bubble_bg}" style="padding:10px 12px;color:{c.text}">{body}</td>'
-            '</tr></table>'
+            f'<table width="100%" cellspacing="0" cellpadding="0"><tr><td{padding}></td>'
+            f'<td{size} style="padding:12px 12px;color:{c.text}">{body}</td>'
+            '</tr></table>', decoration="user"
         )
 
     def _agent_html(self, text):
@@ -115,7 +120,24 @@ class _PanelStreamMixin:
         )
         self._scroll_bottom()
 
-    def _insert_html(self, html):
+    def _show_steps(self, rows):
+        if rows:
+            follow = self._near_bottom()
+            self.chat_display.append_steps(rows)
+            self._scroll_bottom(follow)
+
+    def _toggle_steps(self, index):
+        change = self.chat_display.toggle_steps(index)
+        if change and self._turn_active:
+            self._refresh_banner()
+        if change and getattr(self, "_bubble_active", False):
+            # An earlier turn changed length while the latest reply was streaming.
+            end, delta = change
+            if end <= self._stream_replace_start:
+                self._stream_replace_start += delta
+                self._stream_replace_end += delta
+
+    def _insert_html(self, html, *, decoration=None):
         """Insert HTML at the end of the document with compact block margins."""
         follow = self._near_bottom()
         doc = self.chat_display.document()
@@ -128,6 +150,8 @@ class _PanelStreamMixin:
             from PySide6.QtGui import QTextBlockFormat, QTextCharFormat
             cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
         cursor.insertHtml(f'<div style="margin:0; padding:0;">{html}</div>')
+        if decoration:
+            self.chat_display.decorate(start, decoration)
         self._compact_blocks_from(start)
         self._scroll_bottom(follow)
 

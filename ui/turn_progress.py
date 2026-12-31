@@ -59,6 +59,8 @@ _ISSUES = {
     "uncertain": ("现有测量无法确认这版造型", "Measurements were inconclusive"),
     "section": ("切削后的实际截面与要求不符", "The finished cut missed a section requirement"),
     "mismatch": ("实测结果与方案有偏差", "The measured shape differed from the plan"),
+    "blocked_reverse": ("方案保留了背壁，却要求双向贯通", "The plan retains a wall but calls for a through passage"),
+    "blocked_exit": ("方案在开口方向留有材料", "The plan leaves material in the opening direction"),
     "backing_removed": ("按原方案切削可能切穿已有壁面", "A planned cut could break through a wall"),
     "disconnected_join": ("待连接的部分没有接上", "The parts did not join"),
     "gap": ("按原方案，待连接的部分之间有空隙", "The planned parts were too far apart to join"),
@@ -70,7 +72,8 @@ _ISSUES = {
     "invalid_solid": ("这版造型未形成有效实体", "This attempt did not form a valid solid"),
     "invalid_intent": ("还无法确定可靠的检查位置", "Could not establish the proposed checks"),
     "clearance_refilled": ("后续操作填回了应保留的空间", "A later step refilled a protected space"),
-    "protected_change": ("修改影响了需要保留的部分", "A change affected a protected area"),
+    "protected_change": ("试改影响了要求保留的部分", "The edit also changed a protected part of the model"),
+    "restricted": ("此修改不在本轮允许范围内，已跳过", "Skipped a change outside this request"),
     "target_mismatch": ("尺寸或位置与目标不符", "A measurement differed from its target"),
     "placement": ("部件的定位方式有误", "The placement definition was invalid"),
     "proposal": ("这版建模方案无法执行", "Could not build this proposal"),
@@ -83,6 +86,14 @@ _ISSUES = {
     "observed": ("已读取模型尺寸", "Read the model geometry"),
 }
 _EDITS = ("apply_features", "execute_code")
+_CHECKS = {
+    "opening": ("开口方向", "opening direction"), "backed": ("开口与背壁", "opening and backing"),
+    "sections": ("通道", "passages"), "bounds": ("外形尺寸", "overall size"),
+    "filled": ("保留材料", "retained material"), "void": ("留空区域", "empty regions"),
+    "sealed_void": ("封闭空腔", "sealed space"), "open_void": ("空腔连通性", "access"),
+    "material_path": ("材料连续性", "material continuity"), "clear_path": ("净空", "clearance"),
+    "connected": ("连接", "connections"), "separated": ("间距", "separation"),
+}
 
 
 def _describe(ops):
@@ -131,7 +142,7 @@ def _issue(name, result):
         code = info.get("code")
         if info.get("stage") == "preflight":
             conflict = info.get("conflict")
-            if conflict in ("gap", "bounds", "passage"):
+            if conflict in ("gap", "bounds", "passage", "blocked_reverse", "blocked_exit"):
                 return conflict
             if code == "empty_cut":
                 return "out_of_reach"
@@ -144,7 +155,7 @@ def _issue(name, result):
 
 
 class TurnProgress:
-    """One previous observation and one causal retry, never a running log of calls."""
+    """Host actions and observations only. Never record assistant prose or tool output."""
 
     def __init__(self):
         self.phase = "start"
@@ -152,6 +163,23 @@ class TurnProgress:
         self.measured_miss = False
         self.attempt = self.rejected = self.committed = None
         self.retry = self.rechecked = self.updated = False
+        self.steps = []
+        self._barrier = None
+        self._planned = False
+        self._miss = self._built = self._restricted = False
+
+    def _step(self, kind, **fields):
+        # Bound the display history independently of the model context.
+        if len(self.steps) < 24:
+            self.steps.append(dict(kind=kind, **fields))
+        elif len(self.steps) == 24:
+            self.steps.append(dict(kind="more"))
+
+    def report_progress(self):
+        data = self.snapshot()
+        if self.steps:
+            data["steps"] = list(self.steps)
+        return data
 
     def request(self, *, design=False, dimensions=False):
         self.phase = ("adapt" if self.finding and not self.updated else "review"
@@ -165,7 +193,8 @@ class TurnProgress:
             self.phase = "prepare_check"
 
     def start(self, name):
-        self.attempt = None
+        self._miss = self._built = self._restricted = False
+        self.attempt = self._barrier = None
         if name in _EDITS:
             self.phase = "plan" if name == "apply_features" else "work"
         elif name == "verify_geometry":
@@ -178,12 +207,45 @@ class TurnProgress:
         if stage == "proposal" and isinstance(detail, Build):
             self.attempt = detail
             self.phase = "plan"
+        elif stage == "restricted":
+            self._restricted = True
+        elif stage == "criteria" and not self._planned and isinstance(detail, tuple):
+            checks = [k for k in detail if type(k) is str and k in _CHECKS][:3]
+            if checks:
+                self._planned = True
+                self._step("plan", checks=checks)
+        elif stage == "opening" and detail in ("recess", "through"):
+            self._step(detail)
         elif stage == "build":
+            self._built, self._miss = True, False
             self.phase = "retry" if self.finding else "build"
+            ops = [op for op in self.attempt.operations if op in _ACTIONS] if self.attempt else []
+            delta = _resize(self.rejected, self.attempt)
+            if delta and _change(delta, self.finding):
+                self._step("resize", change=delta, section=self.finding == "section")
+            else:
+                self._step(self.phase, actions=ops)
+        elif stage == "trial_discarded":
+            # The rejected draft stays the repair base. The speculative shape
+            # did not replace it and is never counted as a document change.
+            self._miss = True
+            self.attempt = self.rejected
+            if self.steps and self.steps[-1]["kind"] in ("resize", "retry"):
+                self.steps[-1]["discarded"] = True
+            else:
+                self._step("discarded")
         elif stage == "measure":
             self.phase = "recheck" if self.measured_miss else "measure"
             self.rechecked = self.measured_miss
+        elif stage == "barrier":
+            if (isinstance(detail, tuple) and len(detail) == 2 and detail[0] in ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
+                    and type(detail[1]) in (int, float) and 0 < detail[1] < 1e12):
+                self._barrier = list(detail)
         elif stage == "miss" and detail in _ISSUES:
+            self._miss = True
+            extra = {"barrier": self._barrier} if self._barrier and detail in ("blocked", "obstructed") else {}
+            self._step("recheck" if self.rechecked else "miss", issue=detail, **extra)
+            self._barrier = None
             self.finding = self.observation = detail
             self.rejected = self.attempt
             self.measured_miss = True
@@ -195,7 +257,10 @@ class TurnProgress:
             if name in _EDITS:
                 # Retain a measurement over its wrapper error. A different
                 # specific rejection, however, belongs to the newer attempt.
-                issue = _issue(name, result)
+                issue = "restricted" if self._restricted else _issue(name, result)
+                if not self._miss:
+                    preflight = name == "apply_features" and not self._built and not self._restricted
+                    self._step("preflight" if preflight else "reject", issue=issue)
                 new_rejection = self.attempt is not self.rejected and issue not in ("proposal", "failed")
                 if not self.measured_miss or new_rejection or self.updated:
                     self.finding = issue
@@ -206,13 +271,24 @@ class TurnProgress:
                 self.observation = self.finding
             else:
                 self.observation = _issue(name, result)
+                if name in ("verify_geometry", "capture_view"):
+                    self._step("reject", issue=self.observation)
         elif isinstance(result, GeometryResult) and result.edited and name in _EDITS:
+            if not self._built:
+                # A script has no compiled operations. Use only information
+                # confirmed by the host, coalescing identical adjacent edits.
+                from agent.verification import comparison_fields
+                fields = sorted(comparison_fields(result.checked)) if status == "checked" else []
+                if not self.steps or self.steps[-1] != dict(kind="edit", fields=fields):
+                    self._step("edit", fields=fields)
             self.committed = self.attempt
             self.updated = True
             self.retry = bool(self.finding)
             self.observation = "built"
         else:
             self.observation = status if status in ("checked", "observed") else "returned"
+            if name == "verify_geometry" and isinstance(result, GeometryResult) and status in ("checked", "observed"):
+                self._step("inspect")
 
     def live(self):
         detail = _say(*_ISSUES[self.observation]) if self.observation else ""
@@ -347,7 +423,7 @@ def rollback_reason(report):
         return []
     issues = [(row.get("kind"), status) for row, status in report_rows(report) if status != "pass"]
     if ("preserve", "fail") in issues:
-        reason = _say("试改影响了要求保留的部分", "The edit also changed a protected part of the model")
+        reason = _say(*_ISSUES["protected_change"])
     elif any(status == "fail" for _, status in issues):
         reason = _say("试改的实测结果与要求不符", "The edited shape missed a requested measurement")
     elif ("preserve", "unknown") in issues:
@@ -359,7 +435,71 @@ def rollback_reason(report):
     return [(_say("发现", "Found"), reason)]
 
 
-def recap(data, measurements=(), *, past=False, published=False):
+def step_rows(steps):
+    """Project a bounded local transcript. Decode known fields again on history restore."""
+    rows = []
+    for step in steps[:25] if isinstance(steps, list) else ():
+        if not isinstance(step, dict):
+            continue
+        kind = step.get("kind")
+        if kind == "plan":
+            checks = step.get("checks")
+            if not isinstance(checks, list):
+                continue
+            names = [_say(*_CHECKS[k]) for k in checks[:3] if type(k) is str and k in _CHECKS]
+            if not names:
+                continue
+            label = _say("计划", "Plan")
+            text = _say("试建后检查", "Build, then check ") + _say("、", ", ").join(names)
+        elif kind in ("build", "retry"):
+            label = _say("建模", "Build") if kind == "build" else _say("再试", "Retry")
+            text = _describe(step.get("actions")) or _say("试建几何形体", "Try building the shape")
+        elif kind in ("miss", "recheck", "preflight", "reject"):
+            issue = step.get("issue")
+            if not isinstance(issue, str) or issue not in _ISSUES or issue in ("checked", "observed", "built"):
+                continue
+            label = (_say("预检", "Preflight") if kind == "preflight" else _say("复测", "Recheck")
+                     if kind == "recheck" else _say("发现", "Found"))
+            text = _say(*_ISSUES[issue])
+            span = step.get("barrier")
+            if (kind in ("miss", "recheck") and issue in ("blocked", "obstructed")
+                    and isinstance(span, list) and len(span) == 2
+                    and span[0] in ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
+                    and type(span[1]) in (int, float) and 0 < span[1] < 1e12):
+                text = _say(f"{span[0]} 方向有 {span[1]:.6g} mm 材料阻挡",
+                            f"{span[1]:.6g} mm of material blocks {span[0]}")
+        elif kind == "resize":
+            label = _say("调整", "Change")
+            text = _change(step.get("change"), "section" if step.get("section") is True else "")
+        elif kind in ("recess", "through"):
+            label = _say("调整", "Change")
+            text = (_say("沿用原造型，改按有背壁的凹腔检查", "Keep the shape and check for a backed recess")
+                    if kind == "recess" else
+                    _say("沿用原造型，重新指定贯通方向", "Keep the shape and revise the passage direction"))
+        elif kind == "discarded":
+            label, text = _say("试改", "Trial"), _say("本地试改未通过检查，未采用", "Local trial not accepted")
+        elif kind == "edit":
+            fields = step.get("fields")
+            label, text = _say("建模", "Build"), _say("已更新文档中的几何形体", "Edited the document geometry")
+            if isinstance(fields, list) and "holes" in fields:
+                label, text = _say("核对", "Check"), _say("本步已对照孔参数", "Compared the specified bore parameters")
+            elif isinstance(fields, list) and "size" in fields:
+                label, text = _say("核对", "Check"), _say("本步已对照外形尺寸", "Compared the specified dimensions")
+        elif kind == "inspect":
+            label, text = _say("检查", "Inspect"), _say("读取当前实体的测量结果", "Read measurements from the model")
+        elif kind == "more":
+            label, text = _say("后续", "More"), _say("更多操作可在执行记录中查看", "See Activity for further steps")
+        else:
+            continue
+        if kind in ("resize", "retry") and step.get("discarded") is True:
+            label = _say("试改", "Trial")
+            text += _say("，未采用", " (discarded)")
+        if text:
+            rows.append((label, text))
+    return rows
+
+
+def recap(data, measurements=(), *, past=False, published=False, steps_shown=False):
     """Compact public actions and observations. Never promotes a verification state."""
     data = data if isinstance(data, dict) else {}
     actions = _describe(data.get("actions"))
@@ -369,11 +509,14 @@ def recap(data, measurements=(), *, past=False, published=False):
     change = _change(data.get("change"), finding) if retried else ""
     updated = (_changed_section(data.get("section_delta")) if
                published and not past and not finding and measurements and data.get("edited") is True else "")
+    trail = step_rows(data.get("steps"))
+    if trail and not steps_shown:
+        rows.extend(trail)
     if updated:
         rows.append((_say("调整", "Change"), updated))
-    elif published and (not retried or change) and actions:
+    elif not trail and published and (not retried or change) and actions:
         rows.append((_say("建模", "Build") if not past else _say("上次", "Earlier"), actions))
-    if isinstance(finding, str) and finding in _ISSUES:
+    if not trail and isinstance(finding, str) and finding in _ISSUES:
         rows.append((_say("发现", "Found"), _say(*_ISSUES[finding])))
         if retried and published:
             if change:
@@ -387,14 +530,57 @@ def recap(data, measurements=(), *, past=False, published=False):
     return rows
 
 
+def _row_color(label, colors):
+    if label in ("发现", "预检", "试改", "Found", "Trial", "Preflight"):
+        return colors.token_warn
+    if label in ("实测", "复测", "Measured", "Recheck"):
+        return colors.button_primary
+    return colors.status_idle
+
+
+def _value_html(value):
+    return escape(value).replace("\n", "<br>")
+
+
+def trail_html(rows, colors, index, collapsed):
+    """Only host events appear in this disclosure. The outcome stays outside."""
+    label = escape(t("chat_trail"))
+    action = escape(t("chat_unfold" if collapsed else "chat_fold"))
+    target = f'href="trail:{index}"'
+    color = colors.status_idle
+    width = 44 if current_lang() == "zh" else 78
+    count = _say(f"{len(rows)} 步", f"{len(rows)} step" if len(rows) == 1 else f"{len(rows)} steps")
+    parts = ['<table width="100%" cellpadding="0" cellspacing="0"><tr>',
+             '<td colspan="3" style="padding:13px 0 7px 0;font-size:13px">',
+             f'<a {target} style="color:{colors.text};text-decoration:none">{"&nbsp;" * 6}<b>{label}</b></a>',
+             f'<a {target} style="color:{color};text-decoration:none">&nbsp; · &nbsp;{count}'
+             f'&nbsp;&nbsp;&nbsp;{action}</a></td></tr>']
+    if not collapsed:
+        for i, (label, text) in enumerate(rows):
+            accent = _row_color(label, colors)
+            bottom = 10 if i == len(rows)-1 else 5
+            parts.append(f'<tr><td width="22"></td><td width="{width}" valign="top" '
+                         f'style="padding:5px 4px {bottom}px 0;color:{accent};font-size:13px">'
+                         f'<b>{escape(label)}</b></td><td valign="top" '
+                         f'style="padding:5px 2px {bottom}px 0;color:{colors.tool_text};font-size:13px">'
+                         f'{_value_html(text)}</td></tr>')
+    return "".join(parts) + "</table>"
+
+
 def recap_html(rows, colors):
-    """QTextBrowser supports table cells, but not flex, grid or rounded corners."""
+    """The measured outcome has its own surface, independent of the disclosure."""
     if not rows:
         return ""
     parts = ['<table width="100%" cellpadding="0" cellspacing="0">']
-    width = 44 if current_lang() == "zh" else 78
-    for label, value in rows:
-        parts.append(f'<tr><td valign="top" width="{width}" style="padding:4px 8px 4px 0;color:{colors.status_idle}">'
-                     f'<b>{escape(label)}</b></td><td style="padding:4px 0;color:{colors.text}">'
-                     f'{escape(value).replace(chr(10), "<br>")}</td></tr>')
+    width = 60 if current_lang() == "zh" else 100
+    lines = [(label if i == 0 else "", line) for label, value in rows for i, line in enumerate(value.split("\n"))]
+    for i, (label, value) in enumerate(lines):
+        accent = _row_color(label, colors)
+        top = 14 if i == 0 else 2
+        bottom = 14 if i == len(lines)-1 else 2
+        parts.append(f'<tr><td width="{width}" valign="top" '
+                     f'style="padding:{top}px 6px {bottom}px 12px;color:{accent}">'
+                     f'<b>{escape(label)}</b></td>'
+                     f'<td style="padding:{top}px 10px {bottom}px 0;color:{colors.text}">'
+                     f'{_value_html(value)}</td></tr>')
     return "".join(parts) + "</table>"

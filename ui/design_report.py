@@ -90,11 +90,16 @@ def render_design_report(report: dict, colors: ThemeColors, *, compact=False, st
         title += f'<br><span style="color:{colors.status_error};">{escape(t(key))}</span>'
     hypotheses = render_intent(report.get("intent"), colors, past=past)
     if not rows:
+        if compact and hypotheses and title == escape(t("design_title")):
+            return hypotheses
         return f"<p><b>{title}</b></p>" + hypotheses
     measured_header = t("design_candidate" if notice else "design_measured")
     html = ['<table width="100%" cellspacing="0" cellpadding="5">']
     if compact:
-        html.append(f'<tr><td bgcolor="{colors.preview_bg}"><b>{title}</b></td></tr>')
+        # Keep the title distinct from coverage limits and warning text.
+        heading, _, notes = title.partition("<br>")
+        info = f'<br><span style="font-size:13px">{notes}</span>' if notes else ""
+        html.append(f'<tr><td style="padding:6px 6px 12px"><b>{heading}</b>{info}</td></tr>')
     else:
         html.extend([
             f'<tr><td colspan="3" bgcolor="{colors.preview_bg}"><b>{title}</b></td></tr>',
@@ -137,16 +142,17 @@ def render_design_report(report: dict, colors: ThemeColors, *, compact=False, st
             original = f'<span style="color:{colors.status_idle};">{badge}</span>{sep}{original}'
         mark = f'<b style="color:{palette[status]};">{escape(t("design_" + status))}</b>'
         if compact:
-            bg = colors.preview_bg if i % 2 else colors.chat_bg
+            bg = colors.chat_bg if i % 2 else colors.preview_bg
             if original_index in links and not past and not notice:
                 if original_index in related:
                     bg = colors.user_bubble_bg
                     mark = escape(t("view_related")) + " · " + mark
                 actual += '<br>' + '&nbsp;&nbsp;&nbsp;·&nbsp;&nbsp;&nbsp;'.join(
-                    f'<a style="color:{colors.button_primary}" href="{action}:{original_index}">{escape(t(key))}</a>'
+                    f'<a style="color:{colors.button_primary};font-size:13px;text-decoration:none" '
+                    f'href="{action}:{original_index}">{escape(t(key))} ›</a>'
                     for action, key in (("highlight", "view_highlight"), ("locate", "view_locate")))
             html.append(
-                f'<tr><td bgcolor="{bg}">{mark}&nbsp;&nbsp;{original}<br>'
+                f'<tr><td bgcolor="{bg}" style="padding:10px 9px">{mark}&nbsp;&nbsp;{original}<br>'
                 f'<span style="color:{colors.status_idle};">{escape(measured_header)}</span>&nbsp;&nbsp;{actual}</td></tr>'
             )
             continue

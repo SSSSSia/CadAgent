@@ -50,7 +50,7 @@
 </message>
 <message>
 <source>Show model reply (not verification)</source>
-<translation>模型回复（仅供参考）</translation>
+<translation>完整回复（仅供参考）</translation>
 <!-- key:read_agent -->
 </message>
 <message>
@@ -149,6 +149,26 @@
 <!-- key:chat_process -->
 </message>
 <message>
+<source>Work log</source>
+<translation>处理过程</translation>
+<!-- key:chat_trail -->
+</message>
+<message>
+<source>Scroll to latest message</source>
+<translation>跳到最新消息</translation>
+<!-- key:chat_latest -->
+</message>
+<message>
+<source>Collapse</source>
+<translation>收起</translation>
+<!-- key:chat_fold -->
+</message>
+<message>
+<source>Expand</source>
+<translation>展开</translation>
+<!-- key:chat_unfold -->
+</message>
+<message>
 <source>[Rejected by verification · untrusted model reply]</source>
 <translation>【核对未通过 · 以下回复未采纳】</translation>
 <!-- key:chat_rejected -->
@@ -157,6 +177,37 @@
 <source>Full reply · {count} progress notes</source>
 <translation>完整回复 · {count} 条过程说明</translation>
 <!-- key:chat_full_reply -->
+</message>
+<message>
+<source>Edit request</source>
+<translation>修改要求</translation>
+<!-- key:panel_revise -->
+</message>
+<message>
+<source>What would you like to model?</source>
+<translation>想做什么模型？</translation>
+<!-- key:panel_start -->
+</message>
+<message>
+<source>Describe its use and shape. You can adjust dimensions after the first draft.</source>
+<translation>先说说用途和外形。
+尺寸没定，也可以先看初稿。</translation>
+<!-- key:panel_start_tip -->
+</message>
+<message>
+<source>Enter to send   Shift+Enter for a new line</source>
+<translation>Enter 发送   Shift+Enter 换行</translation>
+<!-- key:panel_input_keys -->
+</message>
+<message>
+<source>Add a requirement or correction…</source>
+<translation>补充尺寸、位置或其他要求…</translation>
+<!-- key:panel_update -->
+</message>
+<message>
+<source>No model created</source>
+<translation>已停止，未生成模型</translation>
+<!-- key:panel_unpublished -->
 </message>
 <message>
 <source>Session menu</source>
@@ -174,8 +225,8 @@
 <!-- key:panel_back -->
 </message>
 <message>
-<source>View details ›</source>
-<translation>查看详情 ›</translation>
+<source>View details</source>
+<translation>查看详情</translation>
 <!-- key:panel_details -->
 </message>
 <message>
@@ -290,7 +341,7 @@
 </message>
 <message>
 <source>Describe a part or edit…</source>
-<translation>描述模型或修改要求…</translation>
+<translation>描述你想创建或修改的模型…</translation>
 <!-- key:panel_input -->
 </message>
 <message>
@@ -394,12 +445,12 @@
 <!-- key:panel_local -->
 </message>
 <message>
-<source>+ Image</source>
+<source>Image</source>
 <translation>图片</translation>
 <!-- key:panel_attach -->
 </message>
 <message>
-<source>No complete verification for this turn.</source>
+<source>Checks incomplete</source>
 <translation>本轮未取得完整核对结果。</translation>
 <!-- key:panel_no_pass -->
 </message>
@@ -514,13 +565,13 @@
 <!-- key:params_label_tip -->
 </message>
 <message>
-<source>CadAgent ready. Describe a part and I'll create it in FreeCAD.</source>
-<translation>CadAgent 已就绪。描述一个零件，我会在 FreeCAD 里建出来。</translation>
+<source>Describe a new shape or a change to an open model.</source>
+<translation>描述想做的造型，或告诉我怎样修改当前模型。</translation>
 <!-- key:welcome -->
 </message>
 <message>
-<source>(current session)</source>
-<translation>（当前会话）</translation>
+<source>New chat</source>
+<translation>新对话</translation>
 <!-- key:current_session -->
 </message>
 <message>
@@ -1500,13 +1551,18 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_description -->
 </message>
 <message>
+<source>Measurement locations and operations</source>
+<translation>测点与建模记录</translation>
+<!-- key:intent_technical -->
+</message>
+<message>
 <source>Draft ready for review</source>
-<translation>初稿已生成，造型待确认</translation>
+<translation>初稿待确认</translation>
 <!-- key:intent_draft -->
 </message>
 <message>
 <source>Tell me which dimensions or shapes to change.</source>
-<translation>想改尺寸或造型，直接告诉我就行。</translation>
+<translation>初稿已生成。你可以继续调整尺寸或造型。</translation>
 <!-- key:intent_invite -->
 </message>
 <message>
@@ -1576,7 +1632,7 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 </message>
 <message>
 <source>The feature plan fixed these locations before construction. Measurements test the listed geometry. Intended use and appearance still need review.</source>
-<translation>检查位置在建模前根据特征计划锁定。下方实测只核对列出的几何关系，用途和造型仍需确认。</translation>
+<translation>测点在建模前确定。测量只覆盖列出的几何关系，用途和造型仍需确认。</translation>
 <!-- key:intent_graph_checks -->
 </message>
 <message>
@@ -1890,8 +1946,8 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_limit -->
 </message>
 <message>
-<source>Failed checks include {names}. Stopped without publishing.</source>
-<translation>{names}未通过核对，已停止重试，未发布模型。</translation>
+<source>Failed checks include {names}. Retry limit reached. No model published.</source>
+<translation>{names}未通过核对。已达重试上限，未发布模型。</translation>
 <!-- key:intent_limit_failed -->
 </message>
 <message>

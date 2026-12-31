@@ -23,6 +23,10 @@ For an open graph without explicit constraints the host can select points from t
 
 A recess requires material behind the opening. A through opening requires clearance in the reverse direction too. The host can also check retained material, whether points belong to one solid, both bridge feet, paths and transverse clearance. It can reject provable gaps or loss of backing before building. It never infers a pass from overlapping envelopes.
 
+Before freezing an inferred opening, check the ray from the proposed sample against the material field of the whole plan, including later operations. A planned obstruction contradicts a declared exit. For a through passage, check the reverse ray as well. An inconclusive prediction grants no clearance. Where the user has supplied access conditions, keep the original explicit verification path.
+
+A contradiction on an unbuilt free proposal returns the direction and a point in the planned material. The agent may change the graph with a new declaration or use the current draft ticket with a corrected declaration, leaving the graph unchanged. The host never silently changes a through check into a recess. A declaration-only retry must name the conflicting opening. Existing draft identity and document freshness checks still apply.
+
 Keep the accepted checks and world points fixed on repair. Test the candidate and the output in the document separately. An unknown or failed required reading prevents acceptance. The selector has a budget of twelve checks in addition to the solid count. Optional samples cannot cover every branch of a large graph. Some placements need explicit points. A ray through a passage describes that ray. A measured thickness applies at its sample. Intended use, ergonomics, stability and appearance still need review.
 
 The first view of a new draft can favor a measured opening or passage. A requested camera, an existing non-default view direction and subsequent edits take priority. A camera change supplies no evidence and adds no material.
@@ -32,6 +36,8 @@ The first view of a new draft can favor a measured opening or passage. A request
 Chat and Checks are the two persistent tabs. The menu opens Activity temporarily. Back or Escape returns to the previous page. Failures also offer View details. The page holds technical diagnostics, call counts, usage and graph navigation.
 
 A short, scoped observer follows structured dispatch on the GUI thread. It reports proposal, build, measurement and failed observations. Only the completed tool and the review report can identify a published change. A preflight rejection can lead to a first measurement. A failed measurement can lead to a recheck. A scalar change is shown only when the cutter identities and a single changed length can be matched across attempts. Multiple changes or ambiguous identities get a generic retry description.
+
+The panel appends completed steps after each tool dispatch, outside the document transaction. Each contiguous group lives in one collapsible text table. Changing its size updates a pending stream’s cursor offsets. Report actions and measurements stay outside the group. It identifies discarded local trials and distinguishes an input change from a measured output. The first 24 public events and an overflow marker fit in a report. A restored report cannot activate a modeling action. Editing a request copies visible user text into an empty editor and waits for a new submission.
 
 Both native tool calls and text tool tags use the same observer. Progress does not trigger extra model calls, run a nested event loop or control acceptance. The history stores public action codes and a bounded change summary with the report. Assistant prose, raw arguments, provider errors and generated stdout cannot supply measurements. Reloaded reports are historical and require fresh evidence.
 

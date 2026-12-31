@@ -96,6 +96,8 @@ class _PanelStatusMixin:
     def _status_color(self):
         """Return hex color for the current state."""
         c = self._get_colors()
+        if self._turn_active and self._status_state in ("thinking", "executing_tool"):
+            return c.status_idle
         return {
             "idle": c.status_idle,
             "thinking": c.status_thinking,

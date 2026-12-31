@@ -183,6 +183,9 @@ def check_private(intent, model, args, evaluation, review):
             candidate = None
         if candidate:
             return candidate
+        if intent.trial_used:
+            from agent.build_events import notify
+            notify("trial_discarded")
     hint = ""
     if intent.brief.data["solids"] == 1 and len(model.shape.Solids) > 1:
         # Diagnose the earliest disconnected Boolean inputs in their own frame.

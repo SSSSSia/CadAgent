@@ -108,6 +108,16 @@ def verify_spatial_ui(panel, send, preview):
         return data
 
     try:
+        from verify_open_design import verify_conflict_ui
+        assert panel.chat_display.document().isEmpty() and panel.welcome.isVisible()
+        assert not panel.banner.isVisible() and not panel.result_badge.isVisible()
+        assert panel.new_chat.isEnabled() and panel.text_input.placeholderText() == t("panel_input")
+        capture(panel, preview, "welcome")
+        for through in (False, True):
+            verify_conflict_ui(panel, send, preview, doc, through=through)
+            switch_test_session()
+            App.closeDocument(doc.Name)
+            doc = App.newDocument("SpatialReview")
         send("新建沿 +Z 开口的实体，底部保留材料，两侧连成一体。", [create], planned=True)
         first = verify(9, True)
         assert len(first["adjustments"]) == 1 and panel._loop.budget.calls == 1
@@ -201,7 +211,7 @@ def verify_spatial_ui(panel, send, preview):
         assert panel._loop.budget.calls == 3 and not panel._loop.drafts.base
         rejected = panel._session.design_reports[-1]
         assert rejected["intent"]["stage"] == "candidate" and rejected["host_summary"]
-        assert panel.model_status.text() == "候选方案有偏差", panel.model_status.text()
+        assert panel.model_status.text() == t("panel_unpublished"), panel.model_status.text()
         assert panel.btn_details.isVisible() and panel.pages.count() == 2
         panel.btn_details.click()
         assert panel.steps_display.isVisible() and not panel.btn_details.isVisible()
@@ -215,7 +225,24 @@ def verify_spatial_ui(panel, send, preview):
         last_line = panel.chat_display.cursorRect(cursor).top()
         cursor.setPosition(cursor.selectionStart())
         assert abs(last_line - panel.chat_display.cursorRect(cursor).top()) < 3
+        assert "试改" in chat and "未采用" in chat and chat.count("复测") == 2
+        assert chat.index("6 mm 材料阻挡") < chat.index("5 mm 材料阻挡") < chat.index("3 mm 材料阻挡")
+        assert panel.result_badge.isVisible() and panel.result_badge.text() == t("panel_unpublished")
+        assert t("panel_revise") in chat and "revise:0" in panel.chat_display.toHtml()
+        assert not panel.chat_display.horizontalScrollBar().maximum()
         capture(panel, preview, "intent-stopped")
+        unchanged = panel._session.message_count()
+        panel.text_input.setPlainText("保留这份草稿")
+        panel.chat_display.anchorClicked.emit(QUrl("revise:0"))
+        assert panel.text_input.toPlainText() == "保留这份草稿" and panel.draft_hint.isVisible()
+        panel.text_input.clear()
+        panel.chat_display.anchorClicked.emit(QUrl("revise:0"))
+        assert panel.text_input.toPlainText() == "生成一个沿 +Z 开口的实体。"
+        assert panel.text_input.textCursor().atEnd() and not panel.draft_hint.isVisible()
+        assert not panel._turn_active and not doc.Objects and panel._session.message_count() == unchanged
+        assert panel._loop.budget.calls == 3 and snapshot_count() == previous
+        capture(panel, preview, "edit-request")
+        panel.text_input.clear()
         panel.chat_display.anchorClicked.emit(QUrl("checks:" + str(len(panel._reports)-1)))
         QApplication.processEvents()
         assert panel.pages.currentIndex() == 1 and t("intent_candidate") in panel.check_display.toPlainText()

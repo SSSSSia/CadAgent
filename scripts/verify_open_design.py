@@ -193,7 +193,10 @@ def verify_open_ui(panel, send, preview, doc):
         live.append((phase, panel.model_status.text(), panel.model_detail.text()))
         if phase == "adapt":
             assert not doc.Objects and snapshot_count() == before
-            assert panel.model_detail.isVisible() and "0 mm" in panel.model_detail.text()
+            assert "0 mm" in panel.model_detail.text()
+            visible = panel.chat_display.shows_last_step(panel.model_detail.text())
+            assert panel.model_detail.isVisible() != visible
+            assert panel.working.isVisible()
             assert panel.btn_session.isEnabled() and not panel.btn_new_session.isEnabled()
             assert panel.model_status.fontMetrics().horizontalAdvance(panel.model_status.text()) <= panel.model_status.width()
             if preview and phase not in saved:
@@ -237,6 +240,8 @@ def verify_open_ui(panel, send, preview, doc):
         time.sleep(.025)
     assert panel.chat_display.horizontalScrollBar().maximum() == 0
     capture(panel, preview, "open-chat")
+    from verify_panel_ui import check_disclosure
+    check_disclosure(panel, preview)
     direction = view.getViewDirection()
     assert direction.z < -.8 and direction.y > 0, direction
     w, h = view.getSize()
@@ -302,3 +307,96 @@ def verify_react_ui(panel, send, preview, doc):
     assert len(doc.Objects) == 1 and doc.Objects[0].Shape.hashCode() == original
     print("PASS ReAct text fallback, preflight retry, no extra summary, untrusted prose and history isolated",
           flush=True)
+
+
+def verify_conflict_ui(panel, send, preview, doc, *, through):
+    """Repair intent OR geometry on an unbuilt, translated graph. No service calls."""
+    import re
+    from unittest.mock import patch
+
+    from FreeCAD import Vector
+    import Part
+    from PySide6.QtWidgets import QApplication
+
+    from core.feature_plan import decode
+    from core.session import ChatSession
+    from core.snapshot import snapshot_count
+    from ui.strings import t
+    from verify_panel_ui import capture
+
+    request = "设计一个小物件"
+    plan = dict(nodes=[
+        dict(id="blank", op="box", size=[40, 26, 18]),
+        dict(id="slot", op="box", origin=[3, 4, 3], size=[37, 18, 12]),
+        dict(id="relief", op="cut", left="blank", right="slot"),
+        dict(id="placed", op="translate", input="relief", offset=[-10, -5, 2])], output="placed")
+    spec = dict(node="relief", axis="+X", kind="through")
+    first = "apply_features", dict(plan=plan, intent=dict(solids=1, assumptions=[], openings=[spec]))
+
+    def continuation(payload):
+        # Only inspect the offline wire format on the worker. No CAD calls.
+        msg = payload["messages"][-1]["content"]
+        base = re.search(r"Draft ([a-f0-9]+) rejected", msg)
+        assert base and "opening_conflict" in msg and "-X" in msg and "No geometry measured" in msg
+        assert "kind=recess" in msg and "clear both rays" in msg
+        assert "Frozen AI hypotheses" not in payload["messages"][0]["content"]
+        fields = next(x["function"]["parameters"] for x in payload["tools"]
+                      if x["function"]["name"] == "apply_features")
+        assert "intent" in fields["required"] and "repair" in fields["properties"]
+        fix = dict(base=base[1])
+        if through:
+            fix["edits"] = [dict(node="slot", path="origin[0]", value=0),
+                            dict(node="slot", path="size[0]", value=40)]
+        opening = dict(spec, kind="through" if through else "recess")
+        return "apply_features", dict(repair=fix, intent=dict(solids=1, assumptions=[], openings=[opening]))
+
+    before = snapshot_count()
+    live = []
+    refresh = panel._refresh_banner
+
+    def observe():
+        refresh()
+        if panel._turn_active and panel._progress.phase == "adapt":
+            text = panel.chat_display.toPlainText()
+            live.append((len(doc.Objects), snapshot_count(), text))
+            if preview and not through and len(live) == 1:
+                # No processEvents inside a tool, even for a screenshot.
+                path = preview.with_name(preview.stem + "-conflict-live.png")
+                assert not path.exists() and panel.grab().save(str(path), "PNG")
+
+    with patch.object(panel, "_refresh_banner", observe):
+        send(request, [first, continuation], planned=True)
+    assert live and all(n == 0 and stamp == before and "双向贯通" in s and "实测" not in s for n, stamp, s in live)
+    assert panel._loop.budget.calls == 2 and panel._loop.intent.preflight_failures == 1
+    assert len(panel._session.code_history) == 1 and snapshot_count() == before + 1
+    obj, = doc.Objects
+    sh = obj.Shape
+    sh.check(True)
+    assert len(sh.Solids) == 1 and sh.isValid()
+    length = 40 if through else 37
+    assert math.isclose(sh.Volume, 40 * 26 * 18 - length * 18 * 12, abs_tol=1e-6)
+    assert math.isclose(sh.common(Part.makeLine(Vector(-15, 8, 11), Vector(35, 8, 11))).Length,
+                        0 if through else 3, abs_tol=1e-6)
+    assert (decode(obj.CadAgentPlan) == plan) is not through
+    intent = panel._session.design_reports[-1]["intent"]
+    assert intent["stage"] == "document" and all(r["status"] == "pass" for r in intent["readings"])
+    assert panel._loop.intent.failures == 0
+    chat = panel.chat_display.toPlainText()
+    assert chat.count("双向贯通") == 1 and chat.index("预检") < chat.index("计划") < chat.index("实测")
+    assert t("intent_draft") == panel.result_badge.text() and panel.result_badge.isVisible()
+    assert "复测" not in chat and "opening_conflict" not in chat and "apply_features" not in chat
+    assert panel.chat_display.horizontalScrollBar().maximum() == 0
+    if not through:
+        assert "沿用原造型" in chat and "余料 3 mm" in chat, chat
+        capture(panel, preview, "conflict-corrected")
+    else:
+        assert "沿用原造型" not in chat and "余料 3 mm" not in chat, chat
+        capture(panel, preview, "conflict-through")
+    saved = ChatSession.from_dict(panel._session.to_dict())
+    panel._restore_chat_display(saved)
+    QApplication.processEvents()
+    past = panel.chat_display.toPlainText()
+    assert past.count("双向贯通") == 1 and "实测" not in past and "余料 3 mm" not in past
+    assert "历史" in panel.result_badge.text() and len(doc.Objects) == 1
+    print("PASS opening conflict, preflight and live retry, independent ray and volume, history",
+          "through" if through else "recess", flush=True)

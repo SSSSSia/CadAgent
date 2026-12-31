@@ -291,6 +291,7 @@ def try_private(model, evaluation, review, intent, issue):
         if intent:
             readings = measure_spatial(trial.shape, intent.brief)
             if not readings or any(r["status"] != "pass" for r in readings):
+                notify("trial_discarded")
                 return
             intent.readings = readings
         trial.local_summary = ("Corrected a measured section on an unpublished candidate. "
@@ -298,4 +299,5 @@ def try_private(model, evaluation, review, intent, issue):
         return trial
     except Exception:
         # The first rejection and its private graph remain authoritative.
+        notify("trial_discarded")
         return
