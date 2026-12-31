@@ -249,6 +249,13 @@ def creation_coverage(text, rows, snapshot):
         kind = row["kind"]
         if kind == "material" and regions:
             continue
+        if kind == "cut_section":
+            from core.section_requirements import parse
+            section = parse(text)
+            if section and section.row == row:
+                # The reading is bound to its source, but the surrounding
+                # prose may include separate obligations. Never cover it all.
+                continue
         span = _interval(text, row["source"])
         if span and (*span, kind) in spans and row in local:
             continue

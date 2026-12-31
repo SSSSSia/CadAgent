@@ -77,6 +77,7 @@ class DesignReview:
         self.local_changes = None
         self.creation_record = None
         self.creation_uid = None
+        self.section_trial_used = False
         self._spatial_points = ()
         self._original = None
         mode = classify_revision(text) if not inspection else "other"
@@ -125,6 +126,7 @@ class DesignReview:
     def _set_targets(self, proposed):
         from core.projection_edit import projection_change
         self.projection = None
+        self.section_edit = self.section_stop = None
         self.bore_resize = None
         revision = projection_change(self.text) if self.preserve and self.baseline and not self.conflict else None
         if revision:
@@ -157,6 +159,23 @@ class DesignReview:
             else:
                 self.bore_resize = (matches[0], "depth" if "depth" in edit else "diameter")
         self.changes = [bare(row) for row in proposed.rows]
+        if (self.baseline and not self.conflict and len(self.changes) == 1
+                and self.changes[0]["kind"] == "cut_section" and not adding_features(self.text)):
+            from agent.section_edit import Stop, reference, updated_material
+            from core.section_change import authority
+            spec = self.changes[0]
+            permission = authority(self.text, spec)
+            if self.preserve or permission:
+                self.preserve = True
+                try:
+                    original = current_shape(self.baseline["target"])[2]
+                    revision = reference(original, spec, permission)
+                    self.inherited = updated_material(self.inherited, revision, self.text)
+                    self.section_edit = revision
+                except Stop as exc:
+                    self.section_stop = str(exc)
+                except Exception:
+                    self.section_stop = "section_scope"
         self.requirements = merge_targets(self.inherited, proposed.rows, self.text)
         self.operation = "insert" if adding_features(self.text) else "modify"
         removed = remove_targets(self.text, self.inherited) if self.baseline else None
@@ -272,12 +291,12 @@ class DesignReview:
         # snapshot yet. Its explicit references must still remain unverified.
         if self.preserve or classify_revision(self.text) == "preserve":
             rows.extend(_baseline_bores(self.text, self.baseline))
-        if self.projection:
+        if self.section_edit or self.projection:
             try:
                 actual = preview if preview is not None else current_shape(target)[2]
             except Exception:
                 actual = None
-            rows.append(self.projection.evidence(actual))
+            rows.append((self.section_edit or self.projection).evidence(actual))
         elif self.preserve and self.baseline:
             from core.design_preservation import compare_bore_material, compare_preserved
             if latest:
@@ -363,7 +382,7 @@ class DesignReview:
         rows = self.report["rows"] if self.report else self.requirements.rows
         # Raw quotes are already in the user message. Keep only trusted fields
         # in system context, never arbitrary model text from extraction.
-        evidence = [{k: v for k, v in r.items() if k != "source"} for r in rows]
+        evidence = [{k: v for k, v in r.items() if k not in ("source", "section_reading")} for r in rows]
         repair = ""
         if self.edit_regions:
             repair = ("Only one successful apply_features changes patch on the active model is allowed. "

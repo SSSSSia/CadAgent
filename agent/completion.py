@@ -19,6 +19,13 @@ def _protected(review, rows, change):
     if (not original or original.get("identity") != review.live["identity"]
             or original.get("target") != review.target or review.operation != "modify"):
         return False
+    if section := getattr(review, "section_edit", None):
+        from agent.section_edit import LABEL
+        from core.section_change import authority
+        return (section.spec == change and bool(review.local_changes) and bool(review.edit_record)
+                and authority(review.text, change) is not None
+                and any(r.get("kind") == "preserve" and r.get("source") == LABEL
+                        and r.get("status") == "pass" and r.get("measured") for r in rows))
     if projection := getattr(review, "projection", None):
         from agent.projection_edit import LABEL
         from core.projection_edit import projection_change
@@ -106,7 +113,9 @@ def completion_coverage(review, request):
                     or not _protected(review, rows, review.changes[0])):
                 reasons.append("unprotected_edit")
                 return result
-            if getattr(review, "projection", None):
+            if getattr(review, "section_edit", None):
+                missing, scope = [], all(current[0].get(k) == v for k, v in review.section_edit.spec.items())
+            elif getattr(review, "projection", None):
                 missing, scope = [], current[0] == dict(review.projection.target(), source=request)
             else:
                 missing, scope = edit_coverage(request, current[0], review.changes[0], review.baseline["snapshot"])

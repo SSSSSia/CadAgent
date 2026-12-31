@@ -707,6 +707,9 @@ def ground_requirements(text, reply="", *, spatial_points=()):
     if section:
         if section.row["kind"] == "unknown":
             unknown.append(section.row["source"])
+            # A negated or ambiguous cut span cannot become a positive
+            # stock dimension via the fallback parser or model extraction.
+            covered.update(section.used)
         else:
             rows.append(section.row)
             covered.update(section.used)

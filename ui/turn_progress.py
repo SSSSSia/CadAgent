@@ -108,7 +108,7 @@ def _resize(first, last):
     return list(diff[0]) if len(diff) == 1 else None
 
 
-def _change(values):
+def _change(values, finding=None):
     if not isinstance(values, list) or len(values) != 3:
         return ""
     axis, a, b = values
@@ -116,7 +116,8 @@ def _change(values):
         return ""
     if f"{a:.6g}" == f"{b:.6g}":
         return ""
-    label = _say(f"{axis} 向切削长度", f"Cutter size along {axis}")
+    label = (_say(f"刀具 {axis} 向尺寸", f"Cutter size along {axis}") if finding == "section"
+             else _say(f"{axis} 向切削长度", f"Cutter size along {axis}"))
     return f"{label} {a:.6g} → {b:.6g} mm"
 
 
@@ -219,7 +220,7 @@ class TurnProgress:
             detail = _say("未指定的尺寸先按草案处理，建好后可以继续改。",
                           "Unspecified dimensions are provisional and can be revised.")
         if self.attempt and self.phase in ("plan", "build", "retry", "measure", "recheck"):
-            detail = (_change(_resize(self.rejected, self.attempt)) if self.finding else "") or (
+            detail = (_change(_resize(self.rejected, self.attempt), self.finding) if self.finding else "") or (
                 _describe(self.attempt.operations) or detail)
         return _say(*_PHASE[self.phase]), detail
 
@@ -241,12 +242,41 @@ class TurnProgress:
         return data
 
 
+def _section_lines(report):
+    """One live observation for the latest change, without implying overall success."""
+    from ui.report_state import report_rows
+    for row, status in report_rows(report):
+        if status != "pass" or row.get("kind") != "cut_section" or row.get("inherited") or "station" in row:
+            continue
+        data = row.get("section_reading")
+        if not isinstance(data, dict) or data.get("axis") not in ("X", "Y", "Z"):
+            continue
+        spans = data.get("spans_mm")
+        if (not isinstance(spans, list) or not 1 <= len(spans) <= 6 or not all(
+                isinstance(s, list) and len(s) == 2 and all(type(v) in (float, int) and abs(v) <= 1e7 for v in s)
+                and s[0] < s[1] for s in spans)):
+            continue
+        axis = data["axis"]
+        widths = "、".join(f"{b-a:.8g}" for a, b in spans)
+        if "positions" in row:
+            values = "、".join(f"{a:.8g}–{b:.8g}" for a, b in spans)
+            lines = [_say(f"{axis} 范围 {values} mm", f"{axis} intervals {values} mm")]
+            if "width" in row or row.get("equal"):
+                lines.append(_say(f"有效宽度 {widths} mm", f"Effective widths {widths} mm"))
+            return lines
+        return [_say(f"{axis} 向有效宽度 {widths} mm", f"Effective widths along {axis} {widths} mm")]
+    return []
+
+
 def document_lines(live, report):
     """Read a verified target's live shape snapshot, never its requested values."""
     from ui.report_state import summarize_report
     if (not isinstance(live, dict) or not live.get("identity") or not live.get("target")
-            or summarize_report(report)["state"] != "verified" or live["target"] != report.get("target")):
+            or not isinstance(report, dict) or live["target"] != report.get("target")):
         return []
+    state = summarize_report(report)["state"]
+    if state != "verified":
+        return _section_lines(report) if state == "partial" else []
     snapshot = live.get("snapshot")
     if not isinstance(snapshot, dict):
         return []
@@ -265,7 +295,7 @@ def document_lines(live, report):
         through = sum(h.get("through") is True for h in holes)
         if through == len(holes):
             lines.append(_say(f"检测到 {through} 个通孔", f"Through holes detected  {through}"))
-    return lines
+    return lines + _section_lines(report)
 
 
 def rollback_reason(report):
@@ -294,7 +324,7 @@ def recap(data, measurements=(), *, past=False, published=False):
     finding = data.get("finding")
     retried = data.get("retried") is True and data.get("edited") is True and finding
     rows = []
-    change = _change(data.get("change")) if retried else ""
+    change = _change(data.get("change"), finding) if retried else ""
     if published and (not retried or change) and actions:
         rows.append((_say("建模", "Build") if not past else _say("上次", "Earlier"), actions))
     if isinstance(finding, str) and finding in _ISSUES:

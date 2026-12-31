@@ -1874,8 +1874,9 @@ def main():
         run_feature_links(_report, workdir)
         from verify_open_design import run_open_checks
         run_open_checks(_report, workdir)
-        from verify_cut_sections import run_section_checks
+        from verify_cut_sections import run_section_checks, run_section_edits
         run_section_checks(_report, workdir)
+        run_section_edits(_report, workdir)
         from verify_placements import run_placements
         run_placements(_report, workdir)
         from verify_functional import run_functional

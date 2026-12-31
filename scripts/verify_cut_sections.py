@@ -269,3 +269,237 @@ def _publication(report):
         App.closeDocument(doc.Name)
         tools.clear_persistent_vars()
         tools.set_code_history([])
+
+
+def verify_section_ui(panel, send, preview, doc, *, textual):
+    """Fixed SSE replies, real workbench widgets, host logic, FreeCAD and document undo."""
+    import json
+    import FreeCAD as App
+    from PySide6.QtWidgets import QApplication
+
+    from agent.feature_model import _confirm_geometry, editor_state
+    from core.snapshot import snapshot_count
+    from ui.strings import t
+    from verify_panel_ui import capture
+
+    panel.pages.setCurrentIndex(0)
+    payload = {"plan": sample_plan(8, 6)}
+    action = ('<tool name="apply_features">'+json.dumps(payload)+'</tool>' if textual
+              else ("apply_features", payload))
+    mode = "react" if textual else "tool_calling"
+    send("新建60×40×12长方体，底面开两条槽，宽8mm，深4mm，中心X=14、46 mm。", [action])
+    assert panel._loop.mode == mode and panel._loop.review.section_trial_used
+    assert panel._loop.budget.calls == 2  # one proposed graph, one ordinary text reply
+    assert panel._journal.tools == 1 and len(panel._session.code_history) == 1
+    item = panel._session.design_reports[-1]
+    assert item["progress"]["finding"] == "section" and item["progress"]["measured_miss"]
+    assert item["coverage"]["complete"] is False
+    chat = panel.chat_display.toPlainText()
+    assert all(s in chat for s in ("实际截面", "调整", "刀具 X 向尺寸", "复测", "10–18", "42–50", "有效宽度")), chat
+    assert not any(s in chat for s in ("apply_features", "<tool", "Finished.", "tool2"))
+    obj, = doc.Objects
+    _confirm_geometry(obj.Shape, part(CONTROLS[0][0]))
+    assert panel.pages.count() == 2 and not panel.steps_display.isVisible()
+    assert not panel.chat_display.horizontalScrollBar().maximum()
+    capture(panel, preview, "sections-"+mode)
+    if textual:
+        print("PASS Sections / textual tool tag, private repair, actual readings, single publication", flush=True)
+        return doc
+
+    old = editor_state(doc)
+    count = snapshot_count()
+    send("只把第二道槽的中心改到 X=43 mm，其他不动。", [], local_edit=True, measured=True)
+    assert panel._loop.budget.calls == 0 and len(panel._session.code_history) == 2
+    assert "39–47" in panel.chat_display.toPlainText()
+    _confirm_geometry(obj.Shape, part((10, 18, 39, 47)))
+    assert editor_state(doc)["identity"] == old["identity"]
+    assert snapshot_count() == count+1
+    panel.pages.setCurrentIndex(1)
+    QApplication.processEvents()
+    assert not panel.check_display.horizontalScrollBar().maximum()
+    assert "双向材料差" in panel.check_display.toPlainText()
+    capture(panel, preview, "sections-checks")
+    panel.pages.setCurrentIndex(0)
+    assert panel.btn_undo.isEnabled()
+    panel.btn_undo.click()
+    QApplication.processEvents()
+    doc = App.ActiveDocument
+    _confirm_geometry(doc.Objects[0].Shape, part(CONTROLS[0][0]))
+    assert editor_state(doc)["record"] == old["record"]
+    assert snapshot_count() == count and len(panel._session.code_history) == 1
+    assert t("chat_report") in panel.chat_display.toPlainText()
+    print("PASS Sections / native call, single repair, protected zero-call edit, recheck and one undo", flush=True)
+    return doc
+
+
+def run_section_edits(report, workdir):
+    import json
+    from pathlib import Path
+    from unittest.mock import patch
+
+    import FreeCAD as App
+    from agent import feature_model, tools
+    from agent.build_events import observing
+    from agent.controller import AgentController
+    from agent.design_review import DesignReview
+    from agent.design_state import capture_design
+    from agent.document_edit import reviewing
+    from agent.feature_drafts import DraftStore
+    from agent.feature_model import _confirm_geometry, editor_state
+    from agent.loop import AgentLoop, LoopActionKind, ToolExecution
+    from agent.verification import measure_design
+    from core.session import ChatSession
+    from core.snapshot import snapshot_count
+
+    assert not App.GuiUp and not App.listDocuments()
+    doc = App.newDocument("SectionRevision")
+    session = ChatSession()
+    doc.UndoMode = 1
+    tools.clear_persistent_vars()
+    tools.set_code_history([])
+
+    def state():
+        return (snapshot_count(), tools.get_code_history(), doc.UndoCount, len(doc.Objects),
+                tuple(getattr(obj, "CadAgentPlan", "") for obj in doc.Objects))
+
+    def create(plan, review=None, drafts=None, intent=None):
+        with reviewing(review, drafts, intent):
+            return tools.dispatch_tool("apply_features", json.dumps({"plan": plan}))
+
+    def local(text, expected=None, *, stopped=None, stale=False):
+        before = state()
+        loop = AgentLoop(AgentController(session), "")
+        action = loop.start(text)
+        if stopped:
+            assert action.kind == LoopActionKind.FINISH and not action.success and action.summary == stopped, (
+                text, action.kind, getattr(action, "summary", ""))
+            assert before == state() and loop.budget.calls == 0
+            return
+        assert action.kind == LoopActionKind.EXECUTE_TOOLS and loop.local_edit, (text, action.kind, action.summary)
+        call, = action.tool_calls
+        name, args = call["function"]["name"], call["function"]["arguments"]
+        assert name == "apply_features" and not loop.tool_restriction(name, args)
+        if stale:
+            obj, = doc.Objects
+            plan = json.loads(obj.CadAgentPlan)
+            plan["plan"]["params"]["renamed"] = plan["plan"]["params"].pop("p")
+            plan["plan"]["nodes"][3]["origin"][0] = "$renamed"
+            obj.CadAgentPlan = json.dumps(plan)
+            doc.recompute()
+            before = state()
+        with reviewing(loop.review, loop.drafts, loop.intent):
+            result = tools.dispatch_tool(name, args)
+        error = result.startswith(("ERROR", "FAIL"))
+        final = loop.handle_tool_results([ToolExecution(name, args, call["id"], "", result, error)])
+        assert loop.budget.calls == 0 and final.kind == LoopActionKind.FINISH
+        if stale:
+            assert error and not final.success and before == state()
+            return
+        assert not error and final.success and final.verified_count and loop.review.report["coverage"]["complete"]
+        assert doc.UndoCount == before[2]+1 and len(tools.get_code_history()) == len(before[1])+1
+        assert len(doc.Objects) == 1 and any(r["kind"] == "preserve" for r in loop.review.report["rows"])
+        _confirm_geometry(doc.Objects[0].Shape, part(expected))
+        session.add_assistant_message({"content": final.summary})
+        return loop
+
+    try:
+        assert create(sample_plan(10, 6)).edited
+        saved = str(Path(workdir) / "SectionRevision.FCStd")
+        doc.saveAs(saved)
+        App.closeDocument(doc.Name)
+        tools.clear_persistent_vars()
+        doc = App.openDocument(saved)
+        doc.UndoMode = 1
+        origin = doc.Objects[0].Shape.copy()
+        footprint = editor_state(doc)
+        local("请把两条槽改为等宽，其余不变", stopped="section_anchor")
+        multi = AgentLoop(AgentController(session), "")
+        follow = multi.start("只把第二处宽改为9mm，中心不动，再开一个孔")
+        assert follow.kind == LoopActionKind.CALL_LLM and not multi.local_edit and multi.review.collecting
+        session = ChatSession()
+        local("只把第二处宽改为9mm，中心不动，不要补料", stopped="section_scope")
+        local("把两条槽都改为宽50毫米，其余不变", stopped="section_scope")
+        _confirm_geometry(doc.Objects[0].Shape, origin)
+        report(True, "Sections / no master, additional instructions and out-of-scope changes never auto-edited")
+
+        local("两处都要8mm宽，其他不动", (10, 18, 42, 50))
+        local("只把第二道槽的中心改到 X=43 mm，其他不动", (10, 18, 39, 47))
+        local("只把第二条槽的宽度改为6mm，中心不变，其他不动", (10, 18, 40, 46))
+        loop = local("请把两条槽改为等宽，以第一条为准，其余不变", (10, 18, 39, 47))
+        assert loop.review.local_changes == {"v": 8}
+        assert editor_state(doc)["identity"] == footprint["identity"]
+        assert editor_state(doc)["plan"]["nodes"] == footprint["plan"]["nodes"]
+        before = state()
+        assert tools.dispatch_tool("undo_last", "{}").startswith("SUCCESS")
+        doc = App.ActiveDocument
+        assert len(doc.Objects) == 1 and len(tools.get_code_history()) == len(before[1])-1
+        _confirm_geometry(doc.Objects[0].Shape, part((10, 18, 40, 46)))
+        assert editor_state(doc)["plan"]["params"] == dict(u=8, v=6, p=43)
+        report(True, "Sections / four zero-call guarded edits, exact material, same drivers and one-step undo")
+
+        session = ChatSession()
+        local("只把第二道槽宽改为9mm，其他不变", stale=True)
+        _confirm_geometry(doc.Objects[0].Shape, part((10, 18, 40, 46)))
+        report(True, "Sections / stale driving definition blocks a queued edit despite identical geometry")
+    finally:
+        App.closeDocument(doc.Name)
+        tools.clear_persistent_vars()
+        tools.set_code_history([])
+
+    doc = App.newDocument("SectionTrials")
+    doc.UndoMode = 1
+    request = "新建60×40×12长方体，底面开两条槽，宽8mm，深4mm，中心X=14、46 mm。"
+    try:
+        before = state()
+        plan = sample_plan(8, 6)
+        review = DesignReview(request, measure_design, capture=capture_design)
+        events = []
+        original = feature_model._build
+
+        def reject_trial(candidate, *args, **kw):
+            if candidate["params"]["v"] == 8:
+                # Deliberately break the trial outside the requested region.
+                candidate = dict(candidate, params=dict(candidate["params"], u=7))
+            return original(candidate, *args, **kw)
+
+        with patch.object(feature_model, "_build", reject_trial), observing(lambda s, _: events.append(s)):
+            for _ in range(2):
+                result = create(plan, review, DraftStore())
+                assert not getattr(result, "edited", False) and result.diagnostic["code"] == "target_mismatch"
+                assert before == state()
+        assert review.section_trial_used and events.count("proposal") == 3 and plan["params"]["v"] == 6
+        report(True, "Sections / rejected trial never published or repeated, no undo, history or snapshot drift")
+
+        for altered in ("shared", "multi", "clipped"):
+            plan = sample_plan(8, 6)
+            if altered == "shared":
+                plan["nodes"][1]["size"][1] = {"terms": {"v": 1}, "offset": 38}
+            elif altered == "multi":
+                plan["params"]["q"] = 1
+                plan["nodes"][3]["size"][0] = {"terms": {"v": 1, "q": 1}, "offset": -1}
+            else:
+                plan = sample_plan(8, 8, 58)
+            review = DesignReview(request, measure_design, capture=capture_design)
+            result = create(plan, review, DraftStore())
+            assert not getattr(result, "edited", False) and not review.section_trial_used and state() == before
+        report(True, "Sections / shared, multi-input and clipped drivers do not authorize speculative changes")
+
+        for plan in (sample_plan(8, 6), sample_plan(8, 8, 47)):
+            events = []
+            review = DesignReview(request, measure_design, capture=capture_design)
+            with observing(lambda s, _: events.append(s)):
+                result = create(plan, review, DraftStore())
+            assert result.edited and review.section_trial_used and events.count("proposal") == 2
+            assert events.index("miss") < events.index("proposal", 1) < len(events)-1
+            _confirm_geometry(doc.Objects[0].Shape, part(CONTROLS[0][0]))
+            assert doc.UndoCount == 1 and len(tools.get_code_history()) == 1
+            App.closeDocument(doc.Name)
+            tools.set_code_history([])
+            tools.clear_persistent_vars()
+            doc = App.newDocument("SectionNext")
+            doc.UndoMode = 1
+        report(True, "Sections / private width and position fixes each produce one exact published result")
+    finally:
+        App.closeDocument(doc.Name)
+        tools.clear_persistent_vars()
+        tools.set_code_history([])

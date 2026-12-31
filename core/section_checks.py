@@ -209,13 +209,21 @@ def _frames(stock, regions, spec, precision):
         yield Layout(stock, tuple(ordered), width, along, face, precision, tuple(spec.get("station", ())))
 
 
-def locate(shape, spec):
+def locate(shape, spec, *, cache=None):
     if not valid_cut_section(spec):
         raise Uncertain("截面约束不完整")
     if len(shape.Faces) > _MAX_FACES or len(shape.Solids) != 1:
         raise Uncertain("需要一个可唯一定位的有效实体")
-    stock = bounds(shape)
-    regions, precision = _regions(shape, stock, spec)
+    # Per measure_requirements call only. Multiple inherited dimensions may
+    # share an expensive material difference, never a verdict or a revision.
+    key = (spec.get("face"), tuple(spec.get("station", ())))
+    if cache is not None and key in cache:
+        stock, regions, precision = cache[key]
+    else:
+        stock = bounds(shape)
+        regions, precision = _regions(shape, stock, spec)
+        if cache is not None:
+            cache[key] = stock, regions, precision
     if not regions:
         return None
     frames = list(_frames(stock, regions, spec, precision))
@@ -231,7 +239,7 @@ def datum(span, which):
     return span[0] if which == "min" else span[1] if which == "max" else sum(span)/2
 
 
-def _compare(layout, spec):
+def compare_layout(layout, spec):
     regions, w, u = layout.regions, layout.width, layout.along
     depth = 3-w-u
     selected = layout.members(spec)
@@ -282,15 +290,19 @@ def _compare(layout, spec):
         return dict(status="fail", measured=measured+"，"+"、".join(dict.fromkeys(bad)))
     if uncertain:
         return dict(status="unknown", measured=measured+"，读数靠近公差边界，无法可靠判定")
-    return dict(status="pass", measured=measured)
+    return dict(status="pass", measured=measured, section_reading={
+        "axis": AXES[w], "spans_mm": [list(layout.span(i)) for i in selected],
+        "precision_mm": layout.precision,
+        "width_tolerance_mm": spec.get("width_tolerance", DEFAULT_TOLERANCE),
+    })
 
 
-def measure_section(shape, spec):
+def measure_section(shape, spec, *, cache=None):
     try:
-        layout = locate(shape, spec)
+        layout = locate(shape, spec, cache=cache)
         if layout is None:
             return dict(status="fail", measured="所查范围内没有对应的切除区域")
-        return _compare(layout, spec)
+        return compare_layout(layout, spec)
     except Uncertain as exc:
         return dict(status="unknown", measured=str(exc))
     except Exception:

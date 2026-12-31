@@ -1413,6 +1413,26 @@
 <!-- key:local_syntax -->
 </message>
 <message>
+<source>Which width or reference should stay fixed? I left the design unchanged.</source>
+<translation>需要一个调整基准。请指定以哪一处为准，或给出目标宽度和要固定的边。原模型未改动。</translation>
+<!-- key:section_anchor -->
+</message>
+<message>
+<source>I could not isolate the requested section. Specify the axis and cut to change. No edit made.</source>
+<translation>还不能确定允许改动的范围。请说明要改哪一处、沿哪个方向。原模型未改动。</translation>
+<!-- key:section_scope -->
+</message>
+<message>
+<source>I could not isolate a parameter that preserves the other geometry. No edit made.</source>
+<translation>未找到能单独调整这处截面并保留其余几何的参数。原模型未改动。</translation>
+<!-- key:section_driver -->
+</message>
+<message>
+<source>The measured section already meets this condition. No edit made.</source>
+<translation>实测截面已满足这项要求，原模型未改动。</translation>
+<!-- key:section_satisfied -->
+</message>
+<message>
 <source>A bounded edit requires an active parameterized feature plan and an explicit edit request.</source>
 <translation>局部修改需要活动的参数化特征图和明确的修改要求。请先核对活动对象与参数。</translation>
 <!-- key:local_requires_plan -->

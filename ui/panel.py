@@ -645,6 +645,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             "context_limit": "context_limit",
             "local_syntax": "local_syntax", "local_requires_plan": "local_requires_plan",
             "local_restate": "local_restate",
+            "section_scope": "section_scope", "section_driver": "section_driver",
+            "section_anchor": "section_anchor", "section_satisfied": "section_satisfied",
             "Max iterations reached.": "request_limit",
             "design_stalled": "design_stalled", "intent_limit": "intent_limit",
             "preflight_limit": "preflight_limit",

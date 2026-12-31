@@ -22,8 +22,9 @@ _FEATURE = re.compile(
     r"\b(?:slots?|channels?|notches|notch|grooves?|cutouts?|cuts?)\b", re.I)
 _OPTION = re.compile(
     r"(?<!不)(?:允许|可以|可|不必|无需|不用|不要求|不需要|取消|解除|不强制|不必保持|可以不|无需保持)\s*"
-    r"(?:两[处边侧]|两[条道个]?槽)?(?:再|保持)?(?:宽度)?(?:不)?(?:等宽|相同|一致|一样|相等|不同|相异)|"
-    r"(?:不要求|无需|不必)(?:两者|两侧|二者)?宽度(?:相同|一致)|"
+    r"(?:两[处边侧]|两[条道个]?槽)?(?:再|保持)?(?:宽度)?(?:不)?(?:等宽|(?:相同|一致|一样|相等|不同|相异)宽度?)|"
+    r"宽度?(?:可以|可|无需|不必|不要求|不用|不需要)(?:不)?(?:相同|一致|一样|相等|不同|相异)|"
+    r"(?:不要求|无需|不必|不用|不需要|允许|可以)(?:两者|两侧|二者)?宽度?(?:不)?(?:相同|相等|一样|一致|不同)|"
     r"\b(?:need not|do not need to|don't have to|may not|needn't)\s+(?:be |have )?(?:of )?(?:the )?"
     r"(?:equal|same)[ -]?widths?\b|\b(?:unequal|different) widths? (?:are )?(?:allowed|permitted)\b", re.I)
 _EQ = re.compile(r"等宽|(?:同样|相同)宽(?:度)?|(?:宽度?|槽宽)(?:要|须|必须|都|需|保持|应|为|完全|是否|均)*"
@@ -31,11 +32,14 @@ _EQ = re.compile(r"等宽|(?:同样|相同)宽(?:度)?|(?:宽度?|槽宽)(?:要|
                  r"\b(?:same|equal)[ -]?widths?\b|\bwidths? (?:must be |are )?equal\b", re.I)
 _SIDES_CLOSED = re.compile(
     r"(?:完整(?:的)?(?:切削)?截面|截面(?:保持|必须|应|需)?完整|不能开边|不(?:允许|得|可)开边|"
-    r"(?:两|双)侧(?:都|必须|要|需|各|和底部|及底部|均|保留)*留(?:料|壁)|"
+    r"(?:两侧|双侧|两边)(?:都|必须|要|需|各|和底部|及底部|均|保)*留(?:料|壁)|"
     r"\b(?:full (?:width |cross[ -])?section|closed sides|both sides intact)\b)", re.I)
 _RELEASE = re.compile(r"(?<!不)(?:允许开边|可以开边|可开边|允许侧面开口|允许侧向开口|open sides? (?:allowed|permitted))", re.I)
 _AMBIGUOUS = re.compile(r"大约|大概|不超过|约(?=[为\d ])|至少|至多|不小于|不大于|不得小于|最多|最少|"
-                        r"不要(?:设|改|把|将|等宽|一样宽|相同)|不(?:得|允许|能|可|用)?等宽|不(?:为|是|等于)\s*\d|宽度不同|[<≈>~～≤≥]|或(?:者)?|"
+                        r"(?:不要求|不必|不需要|无需|不用|不要|不可|不能|禁止|别|无需保持|不应|不允许)\s*"
+                        r"(?:再|保持|把|将|设|改|用|求|限定|限制|指定|该|这|两|条|道|个|处|槽|的|[XYZ]|向|沿|\s){0,16}"
+                        r"(?:宽|深|中心|[左右]边|\d)|(?:宽度?|深度?)(?:不为|不必|不要|不可|不能|不应|不要求)|"
+                        r"不要(?:设|改|把|将|等宽|一样宽|相同)|不(?:得|允许|能|可|用|会|是|宜|想)?等宽|不(?:为|是|等于)\s*\d|宽度不同|[<≈>~～≤≥]|或(?:者)?|"
                         r"\b(?:at least|about|or|approx(?:imately)?|unequal|not equal|must not|do not)\b", re.I)
 _NUMBER = r"[+\-−]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
 _UNIT = r"(?:millimet(?:er|re)s?|mm|cm|inch(?:es)?|[μµu]m|m|毫米|厘米|公分|微米|英寸|米)"
@@ -56,7 +60,7 @@ _LANDMARK = re.compile(
 _OFFSET = re.compile(
     rf"(?P<datum>{_MARK})\s*(?:分别)?(?:距离?|离|相对)\s*(?P<post>[XYZ])\s*(?:轴|向)?\s*"
     rf"(?P<base>最小|最大|min|max)\s*(?:面|边界|端|值)?\s*{_POINT_LINK}{_SEQUENCE}", re.I)
-_ALONG = re.compile(r"(?:沿|平行于|parallel to|along|through)\s*[-+−]?\s*([XYZ])(?!\s*(?:轴|方向|向)?\s*(?:的)?(?:等宽|宽|width))(?:轴|向|方向)?|"
+_ALONG = re.compile(r"(?:沿|平行于|parallel to|along|through)\s*[-+−正负]?\s*([XYZ])(?!\s*(?:轴|方向|向)?\s*(?:的)?(?:等宽|宽|width))(?:轴|向|方向)?|"
                     r"([XYZ])(?:轴|向|方向)?(?:贯通|贯穿|方向的?直槽)", re.I)
 _WIDTH_AXIS = re.compile(r"([XYZ])\s*(?:轴|方向|向)?\s*(?:的)?\s*(?:等宽|宽|width)|"
                          r"(?:宽度?沿|width along)\s*([XYZ])", re.I)
@@ -156,6 +160,10 @@ def parse(text):
     if right-left > 600:
         return None
     start = max(left, text.rfind("，", left, feature.start())+1, text.rfind(",", left, feature.start())+1)
+    previous = text[left:start].strip(" \t，,")
+    if _ALONG.match(previous) and re.fullmatch(
+            r"(?:沿|平行于)?\s*[-+−正负]?\s*[XYZ]\s*(?:轴|方向|向)?\s*(?:贯通|贯穿)?", previous, re.I):
+        start = left
     for plane in _PLANE.finditer(text, left, start):
         if not text[plane.end():start].strip(" ,，的上"):
             start = plane.start()
@@ -182,7 +190,8 @@ def parse(text):
     if not (equal or closed or widths or landmarks):
         return None
     source = phrase.strip()  # Preserve the exact original quote for review.
-    unknown = Parsed(start, right, frozenset(), dict(kind="unknown", source=source[:300]))
+    uncertain = frozenset(start+i for i, _, _, _ in measurements(phrase))
+    unknown = Parsed(start, right, uncertain, dict(kind="unknown", source=source[:300]))
     if (_AMBIGUOUS.search(scrub) or len(source) > 300 or len(landmarks) > 1
             or re.search(r"槽|切口|切削|缺口", text[right:]) and re.search(r"[宽深]|截面|中心", text[right:])
             or landmarks and re.search(r"相对|距|偏移|离\s*[XYZ]", scrub, re.I) and not offsets
@@ -276,12 +285,16 @@ def parse(text):
             spec["face"] = faces.pop()
         counts = []
         for m in _QUANTITY.finditer(scrub):
+            if m[0].endswith("个") and not re.match(
+                    r"\s*(?:矩形|平行|贯穿|等宽|同宽|直|凹|方|长|的|\s){0,8}(?:槽|切口|缺口|切除区|凹口|直通道)",
+                    scrub[m.end():]):
+                continue
             if not _FEATURE.search(scrub[m.start():m.end()+36]):
                 continue
             counts.append(_ordinal(m))
             if (m[1] or m[2]).isdigit():
                 used.add(start+m.start())
-        if re.search(r"两边|两侧的槽|两个位置|一对|左右两|\bboth\b", scrub, re.I):
+        if re.search(r"两边的?槽|两侧的槽|两个位置|一对|左右两|\bboth\b", scrub, re.I):
             counts.append(2)
         if len(set(counts)) > 1:
             return unknown
@@ -327,6 +340,12 @@ def retain_sections(old, new, text):
         return old
     update = changes[0]
     equal_free, open_sides = release(text)
+    reference = 0
+    if update.get("equal") and "width" not in update:
+        from core.section_change import authority
+        spec = {k: v for k, v in update.items() if k not in ("source", "inherited")}
+        permission = authority(text, spec)
+        reference = permission.reference if permission else 0
     inherited = [r for r in old if r["kind"] != KIND]
     matches = [r for r in rows if r.get("station") == update.get("station")
                and all(k not in update or k not in r or update[k] == r[k] for k in _GROUP)]
@@ -346,6 +365,13 @@ def retain_sections(old, new, text):
         kept = dict(row)
         if equal_free or "equal" in update:
             kept.pop("equal", None)
+        if reference and "width" in kept and kept.get("index") != reference:
+            if "index" not in row:
+                anchor = {k: v for k, v in row.items()
+                          if k in (*_GROUP, "kind", "source", "inherited", "width", "width_tolerance")}
+                inherited.append(dict(anchor, index=reference))
+            kept.pop("width")
+            kept.pop("width_tolerance", None)
         if open_sides or "closed" in update and "index" not in update:
             kept.pop("closed", None)
         for key, deps in (("width", ("width_tolerance",)), ("positions", ("datum", "relative")), ("depth", ())):

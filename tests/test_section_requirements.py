@@ -17,6 +17,7 @@ def spec(text):
 
 @pytest.mark.parametrize("text", [
     "两条直槽必须等宽", "做个外壳，两处必须同宽。", "一对切口宽度必须相同", "两道槽宽度是否一致？",
+    "画一个带两道等宽槽的实体", "设计一个有两道槽的结构，两槽等宽",
     "two parallel slots of equal width", "Make two notches of the same width", "两槽等宽",
 ])
 def test_only_equality(text):
@@ -24,7 +25,7 @@ def test_only_equality(text):
 
 
 @pytest.mark.parametrize("text", [
-    "两处可以不等宽", "两槽不必等宽", "两条槽不要求相同宽度", "两道槽允许不等宽", "两槽宽度可不同",
+    "两槽不需要宽度相同", "两处可以不等宽", "两槽不必等宽", "两条槽不要求相同宽度", "两道槽允许不等宽", "两槽宽度可不同",
     "两个缺口允许开边", "表面有两道开口", "two grooves need not be equal width", "两处宽度可以不一样",
     "做个宽 28 mm 的方块并开槽", "开一条槽，整体宽20mm", "做一个宽度10mm的方形框，带缺口",
 ])
@@ -45,6 +46,8 @@ def test_mixed_dimensions():
 @pytest.mark.parametrize(("text", "target"), [
     ("两处都要 8 mm 宽，其他不动", dict(count=2, width=8)),
     ("两处都要8±0.01mm宽", dict(count=2, width=8, width_tolerance=.01)),
+    ("做一个有两条槽的零件，槽宽3 mm", dict(width=3, count=2)),
+    ("沿Z贯穿，开一条X宽4mm的槽", dict(width=4, count=1, through=True, axis="X", along="Z")),
     ("第二处左边界固定在 X=42 mm", dict(index=2, axis="X", positions=[42], datum="min")),
     ("第2条凹槽右边缘在 X=-1.1 cm", dict(index=2, axis="X", positions=[-11], datum="max")),
     ("两条槽宽0.8±0.02厘米，中心 X=2、4 cm", dict(count=2, width=8, width_tolerance=.2, positions=[20, 40],
@@ -63,7 +66,8 @@ def test_exact_wording(text, target):
 
 
 @pytest.mark.parametrize("text", [
-    "两道槽宽度约4毫米", "两道槽不得等宽", "两槽宽度分别为 4 mm 和 7 mm", "槽宽10或12mm", "槽宽0mm",
+    "开两道槽，不要求宽8mm", "两道槽不需要宽度是6mm", "不要把槽宽改为8mm",
+    "两条槽不会等宽", "两道槽宽度约4毫米", "两道槽不得等宽", "两槽宽度分别为 4 mm 和 7 mm", "槽宽10或12mm", "槽宽0mm",
     "槽宽沿Y，沿Y贯穿，宽7mm", "两道槽至少8mm宽",
     "两槽宽5mm，中心在X=8和Y=11", "槽宽度5±8mm", "两槽宽5 mm，宽度12 mm",
 ])
@@ -129,3 +133,68 @@ def test_local_position_supersedes_only_one_coordinate():
     assert sorted((r["index"], r["positions"]) for r in merged.rows if "positions" in r) == [(1, [11]), (2, [48])]
     assert any(r.get("equal") for r in merged.rows)
     assert all(supported_requirement(bare(r)) for r in merged.rows)
+
+
+@pytest.mark.parametrize("text", [
+    "只把第二道槽的宽度改为9mm，中心不变，其他不动",
+    "把第一道槽左边界改到 X=-17 mm，其他不动",
+    "两处都要8mm宽，其他不变",
+    "两边的槽都要 8 mm 宽，其余保持不变",
+    "请把两条槽改为等宽，以第一条为准，其余不变",
+    "两条槽允许不等宽，将第二条槽宽改为8毫米，其他不动",
+])
+def test_bounded_authority(text):
+    from core.section_change import authority
+    auth = authority(text, spec(text))
+    assert auth
+    assert auth.reference == int("以第一条为准" in text)
+
+
+@pytest.mark.parametrize("tail", [
+    "，再加倒角", "，给出加工建议", "，导出STEP", "，不要这么改", "，第三处改到 X=11",
+    "，允许加料", "，旋转", "，选右边之外的", "，保留中心孔", "，同时让边缘对齐底面",
+])
+def test_measurement_does_not_authorize_a_second_instruction(tail):
+    from core.section_change import authority
+    text = "只把第二道槽宽改成6mm，其他不动" + tail
+    parsed = parse(text)
+    assert not parsed or authority(text, bare(parsed.row)) is None
+
+
+def test_an_explicit_master_releases_only_the_other_width():
+    old = previous_constraints({"constraints": [spec_with_source("第一道槽宽8mm"),
+                                                 spec_with_source("第二道槽宽6mm"),
+                                                 spec_with_source("第二道槽中心在X=43mm")]})
+    text = "请把两条槽改为等宽，以第一条为准，其余不变"
+    merged = merge_targets(old, ground_requirements(text).rows, text)
+    assert [r["width"] for r in merged.rows if "width" in r] == [8]
+    assert [r["positions"] for r in merged.rows if "positions" in r] == [[43]]
+    assert merged.rows[-1]["equal"] and all(supported_requirement(bare(r)) for r in merged.rows)
+
+
+def spec_with_source(text):
+    return dict(spec(text), source=text)
+
+
+def test_ui_projects_only_host_readings_of_a_live_output():
+    from ui.turn_progress import document_lines
+    row = dict(spec_with_source("两道槽宽8mm"), status="pass", measured="ignored",
+               section_reading=dict(axis="Y", spans_mm=[[1, 9.03], [14, 22]]))
+    live = dict(identity="id", target="D.Object", snapshot={})
+    report = dict(rows=[row], target="D.Object", coverage={"complete": False})
+    assert "8.03" in document_lines(live, report)[0]
+    for override in ({"historical": True}, {"stale": True}, {"target": "D.Other"}, {"restored": True}):
+        assert document_lines(live, {**report, **override}) == []
+    for val in ("<b>fake</b>", [[0, 1, 2]], [[0, float("inf")]], [[0, True]]):
+        row["section_reading"]["spans_mm"] = val
+        assert document_lines(live, report) == []
+
+
+def test_informational_cuts_are_not_constraints_or_live_after_changes():
+    from ui.intent_report import render_intent
+    from ui.theme import _LIGHT_COLORS
+    data = dict(stage="document", cut_sections=[dict(
+        source="<b>unsafe</b>", instance=2, size_mm=[2.5, 25, 4], min_mm=[1, -5, 0])])
+    shown = render_intent(data, _LIGHT_COLORS)
+    assert "&lt;b&gt;unsafe" in shown and "<b>unsafe" not in shown and "2.5" in shown
+    assert "2.5" not in render_intent(dict(data, stage="stale"), _LIGHT_COLORS)

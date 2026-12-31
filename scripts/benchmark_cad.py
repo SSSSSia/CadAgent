@@ -456,7 +456,8 @@ def _stop_reason(action):
             return "assumptions_pending"
         return "measured" if action.verified_count else "assistant"
     if action.summary in ("design_unknown", "design_fail", "design_stalled", "design_restored",
-                          "design_restore_failed", "design_conflict", "context_limit", "intent_limit", "preflight_limit"):
+                          "design_restore_failed", "design_conflict", "context_limit", "intent_limit", "preflight_limit",
+                          "section_scope", "section_anchor", "section_satisfied", "section_driver"):
         return action.summary
     return "incomplete"
 
@@ -617,6 +618,9 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
                         variables.clear()
                         variables.update(updated)
                         event = "committed"
+                        if score is not None:
+                            issues = measure("published-" + str(row["commits"]))
+                            row.setdefault("commit_differences", []).append(issues)
                         if row["attempts"] == 1:
                             first_issues = measure("first")
                             row["first_differences"] = first_issues
@@ -681,7 +685,7 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
         row["statuses"] = [s["status"] if s["status"] in ("pass", "fail", "unknown") else "unknown"
                            for s in report["rows"]]
         known = {"extent", "min", "max", "center", "volume", "solid_count", "outer_diameter",
-                 "bore_group", "end_centers", "face_span", "material", "preserve", "relation"}
+                 "bore_group", "end_centers", "face_span", "material", "preserve", "relation", "cut_section"}
         row["review_issues"] = dict(Counter(
             status + ":" + (s["kind"] if s.get("kind") in known else "unknown")
             for status, s in zip(row["statuses"], report["rows"]) if status != "pass"
@@ -700,6 +704,8 @@ def _run_turn(turn, session, variables, doc, online, geometry_dir=None, ordinal=
             "readings": [{"kind": r["spec"]["kind"], "status": r["status"]} for r in intent.readings],
             "failure_modes": dict(Counter(why for why in intent.reasons)),
         }
+    if score is not None and loop.review:
+        row["section_trial"] = bool(getattr(loop.review, "section_trial_used", False))
     row["outcome"] = _outcome(row)
     row["seconds"] = round(time.monotonic() - started + elapsed, 2)
     return row

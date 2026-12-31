@@ -657,6 +657,8 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
             require_original(review, args["plan"])
         except (AttributeError, ValueError, TypeError, RuntimeError, ReferenceError):
             return "ERROR: Local creation inputs or document changed. No geometry was changed."
+    if section_check and (review.section_stop or review.section_edit and not review.local_changes):
+        return "ERROR: A protected change requires a unique section and driver. No geometry was changed."
     deferred = None
     if intent and drafts and (drafts.brief_pending or
                               (not intent.brief and structured and request_form == "repair")):
@@ -739,11 +741,17 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                 try:
                     feature_model.check_candidate(model, review)
                 except feature_model.FeatureError as exc:
-                    # A complete spatial match is still just a private draft
-                    # if the separate user-target comparison rejects it.
-                    if intent:
-                        exc.diagnostic["passed_checks"] = list(range(len(intent.readings)))
-                    raise
+                    candidate = None
+                    if (section_check and "plan" in args and not keep_drivers and regions is None
+                            and not (target_doc and target_doc.Objects)):
+                        from agent.section_edit import try_private
+                        candidate = try_private(model, evaluation, review, intent, exc.diagnostic.get("section_issue"))
+                    if candidate is None:
+                        # Keep all passing spatial checks on the original rejected graph.
+                        if intent:
+                            exc.diagnostic["passed_checks"] = list(range(len(intent.readings)))
+                        raise
+                    model = candidate
         except Exception as exc:
             if evaluation is not None:
                 if intent and not keep_drivers and isinstance(exc, feature_model.FeatureError):

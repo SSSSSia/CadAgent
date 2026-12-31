@@ -491,6 +491,7 @@ def _layout(holes, spec, origin):
 def measure_requirements(shape, specs: list[dict]) -> list[dict]:
     """Return one verdict per requirement. Specific groups claim their bores first."""
     measurements = _Measurements(shape)
+    section_cache = {}
     rows = [None] * len(specs)
 
     def priority(i):
@@ -505,7 +506,7 @@ def measure_requirements(shape, specs: list[dict]) -> list[dict]:
         try:
             if specs[i].get("kind") == "cut_section":
                 from core.section_checks import measure_section
-                rows[i] = measure_section(shape, specs[i])
+                rows[i] = measure_section(shape, specs[i], cache=section_cache)
             elif specs[i].get("kind") == "material":
                 from core.material_checks import measure_material
                 bores = [s for s in specs if s.get("kind") == "bore_group"]

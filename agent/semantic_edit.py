@@ -43,6 +43,10 @@ def protected_patch(review, plan, *, preview=None):
     if len(current) != 1 or any(row["kind"] == "unknown" for row in rows):
         return None
     change = review.changes[0]
+    if section := getattr(review, "section_edit", None):
+        if change == section.spec and all(current[0].get(k) == v for k, v in change.items()):
+            return section.patch(plan)
+        return None
     if projection := getattr(review, "projection", None):
         if current[0] == dict(projection.target(), source=review.text):
             return projection.patch(plan, preview=preview)
@@ -84,7 +88,8 @@ def resolve_protected_edit(review):
 
         patch = protected_patch(review, state["plan"], preview=preview)
         if patch:
-            if getattr(review, "projection", None) and not review.preview_matches(preview(patch)):
+            if (getattr(review, "projection", None) or getattr(review, "section_edit", None)) and not (
+                    review.preview_matches(preview(patch))):
                 return None
             review.edit_record = state["record"]
             review.local_changes = patch.copy()

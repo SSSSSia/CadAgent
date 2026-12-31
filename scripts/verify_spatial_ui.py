@@ -316,6 +316,13 @@ def verify_spatial_ui(panel, send, preview):
         with patch("agent.contract_plan.prepare_creation", return_value=None):
             _verify_reference_ui(panel, send, doc)
 
+        from verify_cut_sections import verify_section_ui
+        for textual in (False, True):
+            switch_test_session()
+            App.closeDocument(doc.Name)
+            doc = App.newDocument("Sections")
+            doc = verify_section_ui(panel, send, preview, doc, textual=textual)
+
         switch_test_session()
         App.closeDocument(doc.Name)
         doc = App.newDocument("PairedPlacement")

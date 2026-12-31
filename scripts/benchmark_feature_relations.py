@@ -53,11 +53,12 @@ def _online(case, base, folder, backend, tmp):
             raise RuntimeError("backend isolation")
     logger.log_info = logger.log_error = logger.log_warning = logger.log_quiet = lambda *a, **kw: None
     import FreeCAD as App
-    from agent import tools
+    from unittest.mock import patch
+    from agent import feature_model, tools
     from agent.verification import _output
     from core.session import ChatSession
     import benchmark_cad as bench
-    from section_oracle import assess
+    from section_oracle import _same, assess
     from section_holdout import CASES
 
     if (App.GuiUp or App.listDocuments()
@@ -72,13 +73,39 @@ def _online(case, base, folder, backend, tmp):
                 continue
             before = None if index == 1 else _output(doc, "")[1].copy()
             turn = dict(prompt=text, expected=(case, index, before))
-            result = bench._run_turn(turn, session, variables, doc, True, folder, index, score=assess)
+            prepared = []
+            prepare = feature_model.prepare
+
+            def observe(*args, **kwargs):
+                model = prepare(*args, **kwargs)
+                # Only the initial privately evaluated geometry. Never change
+                # it or feed scoring information back to either agent.
+                prepared.append(model.shape)
+                return model
+
+            with patch.object(feature_model, "prepare", observe):
+                result = bench._run_turn(turn, session, variables, doc, True, folder, index, score=assess)
+            if prepared:
+                results = []
+                for shape in prepared:
+                    try:
+                        results.append(assess(shape, turn["expected"]))
+                    except Exception:
+                        results.append(["unmeasurable"])
+                result["prepared_differences"] = results
+            if not result["commits"]:
+                try:
+                    result["unchanged"] = not doc.Objects if before is None else _same(_output(doc, "")[1], before)
+                except Exception:
+                    result["unchanged"] = None
             # Keep only public categories and numerical evidence.
             row = {k: result[k] for k in (
                 "attempts", "calls", "seconds", "commits", "agent_success", "first_scorable",
                 "first_match", "first_outcome", "final_scorable", "final_match", "outcome",
                 "differences", "stop_reason", "events", "coverage", "statuses", "transport_error",
                 "usage_reported_calls", "tokens", "geometry_sha256", "volume_mm3", "review_issues",
+                "rejections", "commit_differences", "prepared_differences", "unchanged", "section_trial",
+                "diagnostics", "first_tool", "archive_errors", "transport_failures", "published_links",
             ) if k in result}
             row.update(id=case["id"], turn=index)
             rows.append(row)

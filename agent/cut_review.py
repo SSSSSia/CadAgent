@@ -72,7 +72,12 @@ def _placed_regions(nodes, parents, shapes, cut):
             or _volume(removed.cut(clipped), allow_empty=True)
             or _volume(clipped.cut(removed), allow_empty=True)):
         raise ValueError
-    regions = [removed]
+    return _transport(nodes, parents, shapes, key, removed)
+
+
+def _transport(nodes, parents, shapes, key, shape):
+    """Same rigid placement for actual removals and for driver localization."""
+    regions = [shape]
     while key != nodes[-1]["id"]:
         (role, node), = parents[key]
         op = node["op"]

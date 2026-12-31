@@ -477,6 +477,9 @@ class AgentLoop:
                     "id": "local", "type": "function",
                     "function": {"name": "apply_features", "arguments": args},
                 }])
+        if self.review and not self._read_only and not self._bounded:
+            if self.review.section_stop or self.review.section_edit:
+                return self._finish_action(success=False, summary=self.review.section_stop or "section_driver")
         return self.prepare_llm_call()
 
     def _build_context(self) -> str:
@@ -987,6 +990,8 @@ class AgentLoop:
     def _after_batch(self, executions):
         """Decide before the next request consumes a call or iteration budget."""
         self._checks.observe(executions)
+        if self.review and self.review.section_stop:
+            return self._finish_action(success=False, summary=self.review.section_stop, iterations=self._iteration)
         if self.intent:
             if self.intent.restoration_failed:
                 return self._finish_action(success=False, summary="design_restore_failed", iterations=self._iteration)
