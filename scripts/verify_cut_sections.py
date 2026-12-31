@@ -593,6 +593,28 @@ def run_section_edits(report, workdir):
             tools.set_code_history([])
     report(True, "Sections / all six axis orders, two entry signs, min, max and offset datums, zero requests")
 
+    for instruction, accept in (("两道槽允许不等宽", True), ("两道槽必须等宽", False), ("不要开槽", False)):
+        doc = App.newDocument("OpenDimensions")
+        doc.UndoMode = 1
+        try:
+            header = "新建方块，最小角点 (0,0,0)，尺寸 60×40×12。"
+            review = DesignReview(header + instruction, measure_design, capture=capture_design)
+            initial = state()
+            result = create(sample_plan(10, 6), review)
+            if accept:
+                from agent.completion import completion_coverage
+                assert result.edited and not review.section_trial_used
+                review.on_edit(result.target)
+                _confirm_geometry(doc.Objects[0].Shape, part((9, 19, 43, 49)))
+                assert not completion_coverage(review, review.text)["complete"]
+            else:
+                assert not getattr(result, "edited", False) and state() == initial
+        finally:
+            App.closeDocument(doc.Name)
+            tools.clear_persistent_vars()
+            tools.set_code_history([])
+    report(True, "Sections / stock, optional equality, required equality and forbidden cuts stay distinct")
+
     doc = App.newDocument("SectionTrials")
     doc.UndoMode = 1
     request = "新建60×40×12长方体，底面开两条槽，宽8mm，深4mm，中心X=14、46 mm。"

@@ -115,6 +115,7 @@ def valid_cut_section(row):
         pos = row["positions"]
         if (row["datum"] not in ("min", "max", "center") or not isinstance(pos, list)
                 or not 1 <= len(pos) <= n or not all(_number(v) for v in pos)
+                or "count" in row and "index" not in row and len(pos) != n
                 or "index" in row and len(pos) != 1 or len(pos) != len(set(pos))
                 or row.get("relative") and min(pos) < 0):
             return False

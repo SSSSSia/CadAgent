@@ -129,12 +129,20 @@ def material_constraints(text, tokens):
     spec = dict(kind="material", regions=[r for _, _, r in spans])
     if not valid_material(spec) or any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
         return None
+    remainder = text
+    for start, end, _ in reversed(spans):
+        remainder = remainder[:start] + " " + remainder[end:]
+    # A positive stock operand cannot stand for the whole finished part
+    # when subtraction is still described outside the recognized operands.
+    # This also applies if the user explicitly leaves cut sizes open.
+    if not any(r.get("operation") == "cut" or r["type"] == "pocket" for _, _, r in spans):
+        active = re.sub(r"(?:不要|禁止|无需|不需要|不必)\s*(?:加|开|挖|铣|切)[^，。;；,\n]*", "", remainder)
+        if re.search(r"槽|切口|缺口|凹口|直通道|切除|减去|扣除|挖掉|掏空|布尔差|差集|"
+                     r"\b(?:slots?|channels?|grooves?|notches|notch|cutouts?|subtract)\b", active, re.I):
+            return None
     if len(spans) > 1:
         # A list of boxes does not encode a cut or intersection. Do not
         # silently replace an unsupported operation with a union.
-        remainder = text
-        for start, end, _ in reversed(spans):
-            remainder = remainder[:start] + " " + remainder[end:]
         if (re.search(r"求交|交集|交叠|重叠部分|相交部分|切除|减去|差集|扣除|掏空|布尔差|"
                       r"布尔交|挖掉|去掉|不合并|不要|分别生成|独立实体|分离|交运算|减运算", remainder)
                 or any(region["type"] in _BASES and not region.get("operation")

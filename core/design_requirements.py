@@ -719,10 +719,6 @@ def ground_requirements(text, reply="", *, spatial_points=()):
             rows.append(section.row)
             covered.update(section.used)
     material = material_constraints(text, tokens)
-    # A stock description followed by partly specified cuts is an envelope.
-    # It cannot simultaneously require an entirely uncut final solid.
-    if section and material and not any(r.get("operation") == "cut" for r in material[0]["regions"]):
-        material = None
     quotes = []
     if material:
         material_row, used, quotes = material

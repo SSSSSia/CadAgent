@@ -231,6 +231,7 @@ def test_coordinates_in_adjacent_group_qualifier_preserve_source_and_units():
     "三条槽宽5。两个槽的中心在X=10、20。",
     "两个切口等宽。另两个切口宽 6 mm。",
     "两槽宽5。两槽X中心为14和14。",
+    "三条槽宽3，中心X分别为14和22。",
     "两道槽等宽。这两个孔的中心位于X=8和18。",
     "两处直槽等宽。上方有凸起。两处直槽中心在X=9和18。",
 ])
@@ -388,3 +389,18 @@ def test_missing_or_contradictory_role_cannot_authorize_width_transfer(part, rep
     text = "只把第三道槽改为与第一道同宽，保持第三道槽的 Y 最小值，其他不变"
     assert relative_edit(text)
     assert relative_edit(text.replace(part, replacement)) is None
+
+
+@pytest.mark.parametrize("tail", [
+    "在一侧开两道缺口，允许不等宽", "表面开三道槽，尺寸你定", "上表面切除一部分，比例自由",
+])
+def test_open_dimensions_do_not_turn_stock_into_final_material(tail):
+    text = "新建方块，最小角点 (0,0,0)，尺寸 28×48×32。" + tail
+    rows = ground_requirements(text).rows
+    assert {r["kind"] for r in rows} == {"extent", "min"}
+    assert len(rows) == 6
+
+
+def test_negated_subtraction_keeps_a_fully_specified_block():
+    text = "新建方块，最小角点 (0,0,0)，尺寸 28×48×32。不要开槽。"
+    assert [r["kind"] for r in ground_requirements(text).rows] == ["material"]
