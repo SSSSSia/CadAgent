@@ -263,3 +263,82 @@ def test_view_hint_reads_confirmed_directions_and_cannot_mutate_evidence():
     assert rows == before
     assert not viewing_direction([dict(status="unknown", spec={})])
     assert not viewing_direction([dict(status="pass", spec={"kind": "filled"})])
+
+
+@pytest.mark.parametrize("axis", ["+X", "-X", "+Y", "-Y", "+Z", "-Z"])
+def test_opposed_material_is_detected_before_freezing_and_both_corrections_are_possible(axis):
+    index = "XYZ".index(axis[1])
+    dims = [12] * 3
+    dims[index] = 17
+    start = [4] * 3
+    start[index] = 0 if axis[0] == "-" else 3
+    p = dict(nodes=[dict(id="stock", op="box", size=[20] * 3),
+                    dict(id="tool", op="box", origin=start, size=dims),
+                    dict(id="channel", op="cut", left="stock", right="tool")], output="channel")
+    declared = dict(node="channel", kind="through", axis=axis)
+    review = IntentReview("设计一个自由形体")
+    args = dict(plan=p, intent=proposal(openings=[declared]))
+    with pytest.raises(FeatureError, match="No geometry measured") as err:
+        review.bind(deepcopy(args), None)
+    info = err.value.diagnostic
+    assert info["conflict"] == "blocked_reverse" and info["axis"] != axis
+    assert info["sample"][index] == (18.5 if axis[0] == "-" else 1.5)
+    assert info["stage"] == "preflight" and info["code"] == "opening_conflict"
+    assert review.preflight_failures == 1 and not review.brief and not review.readings
+    assert review.failures == 0 and not review.live
+    drafts = DraftStore()
+    drafts.reject(p, None, Evaluation(), info)
+    assert drafts.base and not drafts.brief_pending and "corrected intent" in drafts.hint()
+    with pytest.raises(FeatureError, match="latest draft"):
+        drafts.resume({"base": "old"}, None)
+    patch = {"base": drafts.base}
+    for missing in (None, {}, proposal(openings=[]), proposal(openings=[dict(declared, node="other")])):
+        with pytest.raises(FeatureError, match="Re-declare"):
+            drafts.revised_opening(patch, missing)
+    same, _ = drafts.resume(patch, None)
+    correction = proposal(openings=[dict(declared, kind="recess")])
+    assert drafts.revised_opening(patch, correction)["kind"] == "recess" and same == p
+    review.bind(dict(plan=same, intent=correction), None)
+    opening, = [s for s in review.brief.data["checks"] if s["kind"] == "opening"]
+    assert opening["backed"] and opening["axis"] == axis
+    with pytest.raises(FeatureError, match="locked"):
+        review.bind(deepcopy(args), None)
+    # A through passage can instead be preserved, with a real geometry change.
+    moved, _ = drafts.resume(dict(patch, edits=[
+        dict(node="tool", path=f"size[{index}]", value=20),
+        dict(node="tool", path=f"origin[{index}]", value=0)]), None)
+    fixed = reviewed(moved, openings=[declared])
+    opening, = [s for s in fixed.brief.data["checks"] if s["kind"] == "opening"]
+    reverse, = [s for s in fixed.brief.data["checks"] if s["kind"] == "sections"]
+    assert not opening["backed"] and reverse["clear"] == [info["axis"]]
+    assert p == same and moved != same
+
+
+def test_declared_exit_is_checked_on_the_whole_plan_but_does_not_replace_a_user_check():
+    with pytest.raises(FeatureError) as err:
+        reviewed(plan(), openings=[dict(node="well", kind="recess", axis="-Z")])
+    assert err.value.diagnostic["conflict"] == "blocked_exit"
+    # A literal check is still frozen even if it will fail. It is not an inferred opening.
+    explicit = dict(kind="sections", at=[15, 12, 11], clear=["-Z"], material=[])
+    authored = reviewed(plan(), checks=[explicit])
+    assert authored.brief.data["checks"] == [explicit]
+    draft = DraftStore()
+    draft.reject(plan(), None, Evaluation(), dict(code="invalid_value"))
+    with pytest.raises(FeatureError, match="Change 1"):
+        draft.resume(dict(base=draft.base), None)
+
+
+@pytest.mark.parametrize("request_text", [
+    "设计一个有通孔的形体", "做一个必须贯通的切口", "Design a shape with a through hole",
+    "创建一个带盲孔的物件", "Design a part with a blind pocket",
+])
+def test_explicit_access_does_not_enter_reconsideration(request_text):
+    review = IntentReview(request_text)
+    assert review.concept
+    args = dict(plan=plan(), intent=proposal(openings=[dict(node="well", kind="through", axis="+Z")]))
+    review.bind(args, None)
+    assert not review.preflight_failures
+    assert any(s.get("clear") == ["-Z"] for s in review.brief.data["checks"])
+    with pytest.raises(FeatureError, match="locked"):
+        review.bind(dict(plan=plan(), intent=proposal(
+            openings=[dict(node="well", kind="recess", axis="+Z")])), None)

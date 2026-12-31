@@ -308,6 +308,16 @@ def _validate_layout(checks, solids):
                 _invalid("Witness balls are too close for the proposed clearance.", f"intent.checks[{i}]", "gap")
 
 
+_STRAIGHT_ACCESS = re.compile(
+    r"直通|贯通|贯穿|通孔|开口|敞开|直线|射线|\b(?:opening|straight|direct|ray|through)\b", re.I)
+
+
+def specifies_access(request):
+    """Conservative boundary for reconsidering an AI's own opening assumptions."""
+    return bool(_STRAIGHT_ACCESS.search(request) or re.search(
+        r"盲孔|穿透|打透|留底|有底|无底|背壁|底壁|\b(?:thru|blind|recess|backed|bottomless)\b", request, re.I))
+
+
 def _check_access(request, relations, checks, plan, regions):
     """Keep an exterior access requirement distinct from an extra straight opening.
 
@@ -316,8 +326,7 @@ def _check_access(request, relations, checks, plan, regions):
     """
     required = {spec["kind"] for _, spec in relations}
     if (plan is None or "open_void" not in required or "opening" in required
-            or re.search(r"直通|贯通|贯穿|通孔|开口|敞开|直线|射线|"
-                         r"\b(?:opening|straight|direct|ray|through)\b", request, re.I)):
+            or _STRAIGHT_ACCESS.search(request)):
         return
     for i, probe in enumerate(checks):
         if probe["kind"] != "opening":

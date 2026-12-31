@@ -61,6 +61,7 @@ _ISSUES = {
     **dict.fromkeys(("protected_change", "preservation_unknown"), "protect"),
     "unresolved_requirement": "requirement",
     "unresolved_dimension": "dimension", "dimension_mismatch": "dimension",
+    "opening_conflict": "opening_conflict",
     "invalid_intent": "intent", "frozen_intent": "intent", "spatial_mismatch": "spatial",
     "repair_scope": "scope", "published_design": "permission",
     "limit": "limit",
@@ -76,6 +77,8 @@ _ISSUES = {
 _REMEDIES = {
     "backing_removed": (("后续切削可能切穿原有壁面。", "保留壁厚，或明确指定贯通。"),
                         ("A later cut may remove a backing wall.", "Leave stock or specify a through opening.")),
+    "opening_conflict": (("开口要求与方案冲突", "确认开口方向和背面是否应当贯通，修正方案后再检查。"),
+                         ("Opening conflicts with the plan", "Check the exit direction and whether to retain a back wall.")),
     "intent": (("设计方案不完整或已锁定", "首次建模需给出设计假设和可测条件，重试时保留原方案。"),
                ("Brief missing or locked", "Include assumptions and measurable checks before building. Keep them on retry.")),
     "spatial": (("空间关系未通过核对", "按实测位置核对材料分布、开口方向与实体连接。"),

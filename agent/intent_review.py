@@ -7,7 +7,7 @@ import re
 from agent.design_state import capture_design, current_shape, same_output
 from core.design_intent import (
     CHECK_GUIDE, CONCEPT_GUIDE, GUIDE, MAX_CHECKS, POINT_GUIDE, RELATION_GUIDE,
-    DesignBrief, distinct_requirements, explicit_solid_count, needs_intent,
+    DesignBrief, distinct_requirements, explicit_solid_count, needs_intent, specifies_access,
 )
 from core.feature_plan import FeatureError
 from core.spatial_checks import failure_deltas, measure_spatial
@@ -175,7 +175,8 @@ class IntentReview:
                     from core.concept_checks import declared_checks
                     payload = dict(payload)
                     openings = payload.pop("openings", [])
-                    payload["checks"] = declared_checks(plan, payload["solids"], openings)
+                    payload["checks"] = declared_checks(
+                        plan, payload["solids"], openings, inferred=not rows and not specifies_access(self.request))
                     derived = True
                 proposed = DesignBrief.freeze(self.request, rows, payload, plan=plan)
                 if not self.brief:

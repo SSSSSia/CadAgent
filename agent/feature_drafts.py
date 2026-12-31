@@ -59,6 +59,7 @@ class DraftStore:
         self.passed = frozenset()
         self.protected_cuts = {}
         self.brief_pending = False
+        self.opening_conflict = ""
         self.numbered = False
         self._document = self._version = self._encoded = self._evaluation = None
 
@@ -114,6 +115,8 @@ class DraftStore:
                 self.protected_cuts = clearance_links({"nodes": evaluation.nodes})
             self.brief_pending = (diagnostic.get("code") == "invalid_intent"
                                   and not diagnostic.get("anchor_conflicts") and not diagnostic.get("join_gap"))
+            if diagnostic.get("code") == "opening_conflict":
+                self.opening_conflict = diagnostic.get("node", "")
             self.passed = passed
             self.focus = tuple(diagnostic.get("focus", ()))
             if self.focus and not self.local_fields():
@@ -127,6 +130,18 @@ class DraftStore:
             # Failed optional caching must not hide the original diagnostic.
             self.clear()
 
+    def revised_opening(self, patch, intent):
+        """Allow an intent-only retry exclusively for a cached opening conflict."""
+        if not self.opening_conflict or set(patch) != {"base"}:
+            return None
+        openings = intent.get("openings") if isinstance(intent, dict) else None
+        if isinstance(openings, list):
+            for entry in openings:
+                if isinstance(entry, dict) and entry.get("node") == self.opening_conflict:
+                    return entry
+        raise FeatureError("repair_scope", "Re-declare the conflicting opening or change the plan.",
+                           "intent.openings")
+
     def resume(self, patch, doc):
         if not self.base or patch.get("base") != self.base:
             raise FeatureError("stale_repair", "Use the latest draft id for the retained graph or send a complete plan.",
@@ -135,6 +150,10 @@ class DraftStore:
             self.clear()
             raise FeatureError("stale_repair", "Active document or output changed. Refresh the model.",
                                "repair.base")
+        if self.opening_conflict and set(patch) == {"base"}:
+            # A different declaration can resolve a conflict without a dummy
+            # edit. This graph is unbuilt and its checks are not frozen yet.
+            return json.loads(self._encoded), self._evaluation
         if self.brief_pending:
             if set(patch) != {"base"}:
                 raise FeatureError("repair_scope", "Resubmit the corrected intent and the draft id only.",
@@ -207,6 +226,11 @@ class DraftStore:
     def hint(self):
         if not self.base:
             return ""
+        if self.opening_conflict:
+            return (f'\nDraft {self.base} rejected. Use apply_features with '
+                    f'{{"repair":{{"base":"{self.base}"}},"intent":{{...}}}} to reuse the unbuilt plan. '
+                    'Re-submit the corrected intent including openings. To change geometry also supply '
+                    'repair.params or repair.edits, or send a new plan with intent instead.')
         if self.brief_pending:
             return (f'\nDraft {self.base} rejected. Use apply_features with '
                     f'{{"repair":{{"base":"{self.base}"}},"intent":{{...}}}}. '

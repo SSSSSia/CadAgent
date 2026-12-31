@@ -21,7 +21,39 @@ def opening_schema():
                        "kind": {"type": "string", "enum": ["recess", "through"]}}}}
 
 
-def _opening_targets(openings, candidates, regions):
+def _check_exit(regions, spec, point):
+    """Catch contradictory declarations while both the brief and graph can still change.
+
+    A material witness can disprove a required free ray. Failure to find one
+    says nothing about clearance. Every accepted plan still needs a B-rep check.
+    """
+    axis = spec["axis"]
+    directions = [axis] if spec["backed"] else [axis, reverse_axis(axis)]
+    for direction in directions:
+        try:
+            sample = regions.predicted_barrier(point, direction)
+        except Unavailable:
+            return
+        if sample is None:
+            continue
+        reverse = direction != axis
+        reason = (f"Through requires clearance in both directions. If backing is intended, "
+                  f"keep the plan and explicitly declare kind=recess with axis={axis}. "
+                  "If through is required, keep kind=through and change the geometry to clear both rays."
+                  if reverse else
+                  "The proposed exit is obstructed. Correct the declared outward axis or clear the exit.")
+        error = FeatureError(
+            "opening_conflict",
+            f"Before building {spec['node']}: the plan puts material at {sample} mm on the "
+            f"{direction} ray from {point} mm. No geometry measured. {reason} "
+            "Keep the user's requirements and re-declare all functional openings.",
+            "intent.openings", node=spec["node"])
+        error.diagnostic.update(stage="preflight", axis=direction, sample=sample,
+                                conflict="blocked_reverse" if reverse else "blocked_exit")
+        raise error
+
+
+def _opening_targets(openings, candidates, regions, *, inferred):
     """Map functional decisions to geometric checks before any B-rep exists."""
     targets = {}
 
@@ -45,9 +77,11 @@ def _opening_targets(openings, candidates, regions):
         axis = entry["axis"]
         spec = dict(kind="opening", at=token, axis=axis, backed=entry["kind"] == "recess", node=name)
         try:
-            regions.resolve(token, spec, "at")
+            point, _ = regions.resolve(token, spec, "at")
         except Unavailable as exc:
             invalid(f"No reliable sample for {name}. {exc}")
+        if inferred:
+            _check_exit(regions, spec, point)
         targets[sources[name]] = [spec]
         if not spec["backed"]:
             # An opening alone verifies one direction only.
@@ -143,7 +177,7 @@ def _pair(regions, node):
         return spec
 
 
-def declared_checks(plan, count, openings=()):
+def declared_checks(plan, count, openings=(), *, inferred=True):
     """Derive falsifiable hypotheses for one undimensioned, unanchored graph.
 
     Never relax user conditions, substitute a guessed point for an authored
@@ -160,7 +194,7 @@ def declared_checks(plan, count, openings=()):
         raise error
 
     candidates = list(_body_nodes(regions))
-    targets = _opening_targets(openings, candidates, regions)
+    targets = _opening_targets(openings, candidates, regions, inferred=inferred)
     checks = [s for group in targets.values() for s in group]
     seen = set()
     # Include distinct retained branches and important negative spaces. If

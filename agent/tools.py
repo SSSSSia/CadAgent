@@ -660,13 +660,16 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
     if section_check and (review.section_stop or review.section_edit and not review.local_changes):
         return "ERROR: A protected change requires a unique section and driver. No geometry was changed."
     deferred = None
+    revised_opening = None
     if intent and drafts and (drafts.brief_pending or
                               (not intent.brief and structured and request_form == "repair")):
         if not structured or request_form != "repair":
             return feature_model.Rejection(feature_model.FeatureError(
                 "repair_scope", "The previous graph is cached. Only correct intent.", "repair"), drafts=drafts)
         try:
-            deferred = drafts.resume(args.pop("repair"), target_doc)
+            patch = args.pop("repair")
+            deferred = drafts.resume(patch, target_doc)
+            revised_opening = drafts.revised_opening(patch, args.get("intent"))
             args["plan"] = deferred[0]
         except feature_model.FeatureError as exc:
             return feature_model.Rejection(exc, drafts=drafts)
@@ -674,6 +677,11 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         supplied = "intent" in args
         try:
             intent.bind(args, review)
+            if structured and supplied and intent.brief:
+                from agent.build_events import notify, proposed_checks
+                if revised_opening:
+                    notify("opening", revised_opening["kind"])
+                proposed_checks(intent.brief)
         except feature_model.FeatureError as exc:
             if (supplied and not intent.brief and drafts and (not deferred or not drafts.brief_pending) and structured
                     and "plan" in args and target_doc is FreeCAD.ActiveDocument):

@@ -79,6 +79,19 @@ def proposing(nodes, dirty=None):
 
 
 @_projection
+def proposed_checks(brief):
+    """Only the kinds of checks selected before the build, never the authored text."""
+    kinds = []
+    for check in brief.data["checks"]:
+        kind = check["kind"]
+        if kind == "opening" and check.get("backed") is True:
+            kind = "backed"
+        if kind not in kinds:
+            kinds.append(kind)
+    notify("criteria", tuple(kinds))
+
+
+@_projection
 def observed_miss(rows):
     """Reduce a failed private measurement to a condition, without relaying text."""
     for row in rows:
@@ -95,12 +108,23 @@ def observed_miss(rows):
             notify("miss", "separate")
             return
         if kind == "opening" and actual.get("path_clearance") == 0 and actual.get("material_span"):
+            axis, span = spec.get("axis"), actual["material_span"]
+            if (axis in ("+X", "-X", "+Y", "-Y", "+Z", "-Z") and isinstance(span, (tuple, list))
+                    and len(span) == 2 and all(isinstance(p, (tuple, list)) and len(p) == 3 for p in span)):
+                i = "XYZ".index(axis[1])
+                a, b = span[0][i], span[1][i]
+                if all(type(x) in (int, float) and abs(x) < 1e12 for x in (a, b)) and a != b:
+                    notify("barrier", (axis, abs(b - a)))
             notify("miss", "blocked")
             return
         if kind == "solids":
             notify("miss", "bodies")
             return
         if kind == "sections" and set(actual.get("conflicts", ())) & set(spec.get("clear", ())):
+            for axis in spec.get("clear", ()):
+                if axis in actual["conflicts"] and isinstance(actual.get("material_lengths"), dict):
+                    notify("barrier", (axis, actual["material_lengths"].get(axis)))
+                    break
             notify("miss", "obstructed")
             return
     notify("miss", "mismatch" if any(r["status"] == "fail" for r in rows) else "uncertain")
