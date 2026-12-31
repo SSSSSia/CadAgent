@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The workbench now builds open-ended drafts directly with FreeCAD Python by default. A successful first attempt displays the solid and its measured size in one model request. Select Precise modeling from the menu to use the feature planning workflow.
+- The first camera fit now uses the final viewing direction. Empty workspaces receive an undo snapshot before the first direct draft.
 - Open-ended creations can try one alternative construction with explicit checks after three failed graph preflights. The workbench shows when it switches methods and groups repeated findings.
 - Connection diagnostics identify upstream intersections and strict span limits. Numeric formulas accept either name or $name for a declared parameter and reject conflicting coefficients.
 - Open-ended requests can produce editable drafts with host-selected checks for material, joints and passages. The workbench separates design assumptions from geometry measured in the document.

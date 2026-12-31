@@ -50,11 +50,31 @@ def _visible_shapes() -> dict[str, dict[str, int]] | None:
         return None
 
 
+def _orient_before_fit(view, direction=None):
+    """Fit the final projection, even when FreeCAD animates its view commands."""
+    try:
+        from pivy import coin
+        eye = FreeCAD.Vector(*(direction or (1, -1, 1)))
+        rotation = FreeCAD.Rotation(FreeCAD.Vector(), FreeCAD.Vector(0, 0, 1), eye, "ZYX")
+        view.getCameraNode().orientation.setValue(coin.SbRotation(*rotation.Q))
+    except (ImportError, AttributeError, TypeError, RuntimeError, ValueError):
+        # Older hosts may lack the Coin bindings. Retain native view commands.
+        if direction:
+            view.setCameraOrientation(FreeCAD.Rotation(
+                FreeCAD.Vector(), FreeCAD.Vector(0, 0, 1), FreeCAD.Vector(*direction), "ZYX"))
+        else:
+            view.viewIsometric()
+
+
 def _first_view(view, name, before, intent):
     """Choose an initial angle only when the target had no visible geometry."""
     if before.get(name):
         return
-    if (intent and getattr(intent, "derived", False) is True and intent.live
+    if (intent and getattr(intent, "direct", False) is True and intent.live
+            and intent.live["target"].partition(".")[0] == name):
+        if name not in before or view.getViewDirection().z <= -.999999:
+            _orient_before_fit(view)
+    elif (intent and getattr(intent, "derived", False) is True and intent.live
             and intent.live["target"].partition(".")[0] == name):
         from agent.request_context import requested_outputs
         from ui.concept_view import viewing_direction
@@ -62,11 +82,7 @@ def _first_view(view, name, before, intent):
             return
         if name in before and view.getViewDirection().z > -.999999:
             return  # An existing document already has a custom orientation.
-        if direction := viewing_direction(intent.readings):
-            eye, up = FreeCAD.Vector(*direction), FreeCAD.Vector(0, 0, 1)
-            view.setCameraOrientation(FreeCAD.Rotation(FreeCAD.Vector(), up, eye, "ZYX"))
-            return
-        view.viewIsometric()
+        _orient_before_fit(view, viewing_direction(intent.readings))
     elif name not in before:
         view.viewIsometric()
 

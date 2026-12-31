@@ -220,6 +220,21 @@
 <!-- key:panel_more -->
 </message>
 <message>
+<source>Precise modeling</source>
+<translation>精确建模</translation>
+<!-- key:panel_precise -->
+</message>
+<message>
+<source>For open-ended requests, plan and check features before publishing. Leave off to build a draft directly. Dimension checks and protected edits stay active in both modes.</source>
+<translation>新建时只描述了大致想法，默认直接生成初稿。勾选后会先规划特征并核对再出图。尺寸核对和受保护的修改始终保留。</translation>
+<!-- key:panel_precise_tip -->
+</message>
+<message>
+<source>Precise modeling · Describe a part or edit…</source>
+<translation>精确建模 · 描述你想创建或修改的模型…</translation>
+<!-- key:panel_precise_input -->
+</message>
+<message>
 <source>‹ Back</source>
 <translation>‹ 返回</translation>
 <!-- key:panel_back -->
@@ -1939,6 +1954,21 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <source>No workable plan passed preflight. No model was published.</source>
 <translation>未找到能通过建模前检查的方案，已停止，未发布模型。</translation>
 <!-- key:preflight_limit -->
+</message>
+<message>
+<source>Draft created. Measured overall size {size} mm.</source>
+<translation>初稿已生成，实测外形 {size} mm。</translation>
+<!-- key:draft_ready -->
+</message>
+<message>
+<source>Geometry warnings are available in Activity.</source>
+<translation>有几何警告，可在执行记录查看。</translation>
+<!-- key:draft_warning -->
+</message>
+<message>
+<source>I couldn’t create a draft this time. Try describing the shape or a key dimension.</source>
+<translation>这次没能生成初稿。可以补充一下形状或关键尺寸再试。</translation>
+<!-- key:draft_failed -->
 </message>
 <message>
 <source>Design unconfirmed. Stopped without publishing.</source>

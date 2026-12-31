@@ -69,6 +69,7 @@ class _PanelInspectionMixin:
         self._draft_index = None
         self._request_text = ""
         self._restoring = historical
+        self._direct_draft = False
         self._journal = Journal("history" if historical else "empty")
         self._failed_action = False
         self._progress = TurnProgress()
@@ -102,6 +103,7 @@ class _PanelInspectionMixin:
         self.btn_details.hide()
         self.chat_display.end_steps()
         self._journal = Journal(mode, limit)
+        self._direct_draft = False
         self._failed_action = False
         self._progress = TurnProgress()
         self._step_offset = 0
@@ -131,8 +133,13 @@ class _PanelInspectionMixin:
             if self._turn_active:
                 self._progress.finish(name, result, feedback["status"])
                 # Append completed dispatches outside the stream and transaction.
-                rows = step_rows(self._progress.steps[self._step_offset:])
-                self._show_steps(rows)
+                steps = self._progress.steps[self._step_offset:]
+                if name == "execute_code" and self._loop and getattr(self._loop.intent, "direct", False):
+                    # A first-pass draft already has a measured caption. On a
+                    # retry keep the outcome alongside the earlier failed attempt.
+                    if not self._progress.retry:
+                        steps = [s for s in steps if s["kind"] != "edit" or s.get("fields")]
+                self._show_steps(step_rows(steps))
                 self._step_offset = len(self._progress.steps)
                 self._refresh_banner()
         return feedback
@@ -232,7 +239,8 @@ class _PanelInspectionMixin:
             at = self._watch_index
             self._reports[at]["stale"] = True
             if not (self._turn_active or getattr(self, "_local_running", False)):
-                self._status_finish(None, t("gap_stale"))
+                if not self._direct_draft:
+                    self._status_finish(None, t("gap_stale"))
                 self._update_params_label()
             self._watch_index = None
             self._watch.reset()
@@ -290,7 +298,8 @@ class _PanelInspectionMixin:
         self.pages.setTabToolTip(1, state["detail"])
         chat_idle = self.pages.currentIndex() == 0 and not self._turn_active
         self.banner.setVisible(not chat_idle)
-        self.result_badge.setVisible(chat_idle and (bool(self._turn_note) or kind != "empty"))
+        self.result_badge.setVisible(chat_idle and not self._direct_draft
+                                     and (bool(self._turn_note) or kind != "empty"))
         if self._turn_active:
             self._banner(*self._progress.live(), c.button_primary)
             return

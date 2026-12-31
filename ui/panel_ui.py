@@ -164,6 +164,10 @@ class _PanelUIMixin:
         self.btn_delete_session = menu.addAction(t("delete_session_tip"))
         self.btn_delete_session.triggered.connect(self._on_delete_session)
         menu.addSeparator()
+        self.precise_mode = menu.addAction(t("panel_precise"))
+        self.precise_mode.setCheckable(True)
+        self.precise_mode.setToolTip(t("panel_precise_tip"))
+        menu.setToolTipsVisible(True)
         self.btn_activity = menu.addAction(t("panel_steps"))
         self.btn_activity.triggered.connect(self._open_activity)
         self.btn_settings = menu.addAction(t("settings_tip"))
@@ -321,6 +325,7 @@ class _PanelUIMixin:
         self.text_input.setToolTip(t("panel_input_keys"))
         self.text_input.setFrameShape(W.QFrame.NoFrame)
         self.text_input.setPlaceholderText(t("panel_input"))
+        self.precise_mode.toggled.connect(lambda _: self._update_input_hint(self._turn_active))
         self.text_input.setAcceptRichText(False)
         self.text_input.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.text_input.setFixedHeight(48)
@@ -368,6 +373,10 @@ class _PanelUIMixin:
         self.chat_display.setAccessibleDescription(t("welcome"))
         self._refresh_session_list()
         self._update_undo_button_state()
+
+    def _update_input_hint(self, running):
+        key = "panel_precise_input" if self.precise_mode.isChecked() else "panel_input"
+        self.text_input.setPlaceholderText(t("panel_update" if running else key))
 
     def _setup_welcome(self):
         # This is an overlay, so an empty transcript stays empty on copy,

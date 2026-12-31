@@ -228,7 +228,7 @@ def _local_repair_schema(ticket, fields):
 
 def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=False, repair_op="",
                intent=False, scoped=False, brief_only=False, automatic=False, anchored=False, concept=False,
-               ticket_id="", local_fields=()):
+               ticket_id="", local_fields=(), direct=False):
     """Build the native tool list in stable order, without mutating the catalog."""
     result = []
     for tool in TOOL_DEFINITIONS:
@@ -250,6 +250,9 @@ def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=F
             fn = tool["function"]
             params = fn["parameters"]
             fields = {k: {"type": v["type"]} for k, v in params["properties"].items()}
+            if direct:
+                fields.pop("document", None)
+                params = {**params, "required": ["code"]}
             tool = {**tool, "function": {**fn, "parameters": {**params, "properties": fields},
                                         "description": "Python extension. The active document is the default."}}
         if brief_only and name == "apply_features":

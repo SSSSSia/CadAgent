@@ -801,7 +801,8 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
     doc_is_none = (target_doc is None) and (FreeCAD.ActiveDocument is None)
     auto_created_doc = False
     needs_doc = ("doc." in code and "newDocument" not in code) or "cq_show(" in code
-    if doc_is_none and model:
+    new_draft = bool(doc_is_none and needs_doc and intent and intent.direct)
+    if doc_is_none and (model or new_draft):
         auto_created_doc = True
     elif doc_is_none and needs_doc:
         doc_create_line = 'doc = FreeCAD.newDocument("CadAgentModel")\n'
@@ -848,6 +849,12 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         return ""
 
     try:
+        # Keep the first draft undoable when starting on the welcome page.
+        # The edit already captured the empty workspace, so a failed attempt
+        # closes this document and discards the tentative empty snapshot.
+        if new_draft:
+            edit.begin()
+            namespace["doc"] = target_doc = FreeCAD.newDocument("CadAgentModel")
         # Snapshot before execution (so user can undo)
         try:
             if doc_name and target_doc:
@@ -864,7 +871,8 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         if snapshot_path:
             from core.snapshot import bind_input_state
             bind_input_state(snapshot_path, _undo_inputs())
-        edit.begin()
+        if not new_draft:
+            edit.begin()
         if model:
             doc = target_doc if target_doc else FreeCAD.newDocument("CadAgentModel")
             checks.output = model.publish(doc).Name
@@ -1011,8 +1019,11 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
             edit.commit()
             if measured:
                 intent.committed(measured)
-                parts.append(f"Host measured {len(intent.readings)} AI design checks on {output_name}. "
-                             "State assumptions and limits. This does not certify the whole request.")
+                if intent.direct:
+                    parts.append("Draft created. Only geometric quality and extents were observed.")
+                else:
+                    parts.append(f"Host measured {len(intent.readings)} AI design checks on {output_name}. "
+                                 "State assumptions and limits. This does not certify the whole request.")
             _save_user_vars(namespace)
             if edited:
                 _LAST_MODEL = model

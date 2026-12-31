@@ -111,7 +111,8 @@ def verify_spatial_ui(panel, send, preview):
         from verify_open_design import verify_conflict_ui
         assert panel.chat_display.document().isEmpty() and panel.welcome.isVisible()
         assert not panel.banner.isVisible() and not panel.result_badge.isVisible()
-        assert panel.new_chat.isEnabled() and panel.text_input.placeholderText() == t("panel_input")
+        assert panel.precise_mode.isChecked()
+        assert panel.new_chat.isEnabled() and panel.text_input.placeholderText() == t("panel_precise_input")
         capture(panel, preview, "welcome")
         for through in (False, True):
             verify_conflict_ui(panel, send, preview, doc, through=through)

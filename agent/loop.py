@@ -89,6 +89,8 @@ class FinishAction(LoopActionBase):
     iterations: int = 0
     verified_count: int = 0
     planned_count: int = 0
+    draft_size: tuple = ()
+    draft_warning: bool = False
 
 
 _ACTION_FOR_KIND = {
@@ -147,8 +149,10 @@ class AgentLoop:
     """
 
     def __init__(self, controller, context: str, last_mode: str = "auto", *,
-                 measure=measure_design, capture=None, available_tools=None):
+                 measure=measure_design, capture=None, available_tools=None, direct=False):
         self._controller = controller
+        self._prefer_direct = direct
+        self._draft_calls = 0
         known = {t["function"]["name"] for t in TOOL_DEFINITIONS}
         self._available_tools = None if available_tools is None else known.intersection(available_tools)
         self._context = context
@@ -250,14 +254,29 @@ class AgentLoop:
             reference = (self.review.requirements.rows if numeric and not self.review.collecting
                          and not self.review.live and not self.review.inherited else ())
             self.intent = IntentReview(self._request, dimensional=bool(fixed), reference_rows=reference)
+            if (self._prefer_direct and self._free_creation() and not self.intent.needs_reply()
+                    and not self._missing_outputs() and not self.tool_restriction("execute_code", "{}")):
+                self.intent.direct = True
+                self._draft_calls = 0
+
+    @property
+    def _direct(self):
+        return bool(self.intent and self.intent.direct)
+
+    def _free_creation(self):
+        """Only choose the construction method when the user left it open."""
+        return (self.intent.concept and self._open_creation() and not self._published and not self.intent.anchors
+                and not explicit_solid_count(self._request) and not re.search(
+                    r"参数化|特征树|特征图|脚本|代码|apply_features|execute_code|python|cadquery|"
+                    r"\b(?:parametric|feature (?:tree|graph)|script|code)\b", self._request, re.I))
 
     @property
     def verification_notice(self):
         """UI message key and arguments based only on this turn's tool evidence."""
         if self._pending_verification is not None:
             return "verification_incomplete", {}
-        if self.design_report:
-            return None  # the detailed table supersedes the single-call notice
+        if self._direct or self.design_report:
+            return None  # the host recap supersedes the single-call notice
         if self._verified:
             return "verification_checked", self._verified
         if self._observed_geometry:
@@ -274,6 +293,8 @@ class AgentLoop:
             return "ERROR: Read-only request. Use the document measurements. No geometry was changed."
         if self._steering:
             return "ERROR: Request revised. Wait for the latest instructions before executing more tools."
+        if self._direct and name != "execute_code":
+            return "ERROR: Build the complete draft with execute_code in one call."
         if self.intent and self.intent.replanning and name != "execute_code":
             return "ERROR: The unbuilt draft expired. Use one execute_code call with a fresh checked design."
         if self._output_retry and name not in self._missing_outputs():
@@ -412,7 +433,8 @@ class AgentLoop:
                 fields.update(success=False, from_stream=False, summary="design_superseded")
         if fields.get("success") and self.intent and not self.intent.fresh():
             self._controller.session.discard_rejected_summary()
-            fields.update(success=False, from_stream=False, summary="design_unknown", verified_count=0, planned_count=0)
+            fields.update(success=False, from_stream=False, summary="design_unknown",
+                          verified_count=0, planned_count=0, draft_size=())
         if (self.review and self.review.restoration_failed) or (self.intent and self.intent.restoration_failed):
             fields.update(success=False, from_stream=False, summary="design_restore_failed")
         if self.review and self.review.report:
@@ -510,6 +532,9 @@ class AgentLoop:
         # --- Always: document context ---
         if self._context:
             parts.append(f"\nCURRENT DOCUMENT CONTEXT:\n{self._context}")
+        if self._direct:
+            # A direct request needs neither a graph grammar nor a sampling brief.
+            return "".join(parts)
         if self.intent:
             parts.append(self.intent.context(brief_only=self.drafts.brief_pending,
                                              allow_python=not self.tool_restriction("execute_code", "{}")))
@@ -633,12 +658,17 @@ class AgentLoop:
                     token_used=used, token_budget=budget, status_state="thinking",
                 )
 
+        if self._direct:
+            if self._draft_calls >= 3:
+                return self._finish_action(success=False, summary="draft_failed", iterations=self._iteration)
+            self._draft_calls += 1
         self._iteration += 1
         enabled = self._refresh_system_prompt()
         tools = None if self._mode == "react" else wire_tools(
             enabled, bounded=self._bounded, detailed=self._repair_tool == "apply_features",
             creating=self._creating_graph(), repair=bool(self.drafts.base), repair_op=self.drafts.operation,
-            intent=bool(self.intent and not self.intent.brief), scoped=bool(self.drafts.focus),
+            intent=bool(self.intent and not self.intent.brief and not self._direct), scoped=bool(self.drafts.focus),
+            direct=self._direct,
             automatic=bool(self.intent and self.intent.automatic),
             anchored=bool(self.intent and self.intent.anchors), concept=bool(self.intent and self.intent.concept),
             ticket_id=self.drafts.base, local_fields=self.drafts.local_fields(),
@@ -757,6 +787,18 @@ class AgentLoop:
                 from_stream=False,
                 iterations=self._iteration,
             )
+
+        if self._direct:
+            # A direct turn publishes once. Decline mixed or duplicate tool
+            # batches before the first call can mutate the document.
+            proposed = assistant_msg.get("tool_calls") or parse_react_tool_calls(content)
+            if proposed and (len(proposed) != 1 or proposed[0]["function"]["name"] != "execute_code"):
+                self._close_outstanding()
+                self._controller.session.add_feedback("Send one execute_code call with the complete shape.")
+                return self.prepare_llm_call()
+            if proposed and not has_tools:
+                self._mode = self._controller.session.last_mode = "react"
+                return LoopAction(kind=LoopActionKind.EXECUTE_TOOLS, tool_calls=proposed)
 
         # --- Mode auto-detection (first iteration) ---
         if self._mode == "auto" and finish_reason == "stop" and self._iteration == 1:
@@ -1004,6 +1046,18 @@ class AgentLoop:
         if self.intent:
             if self.intent.restoration_failed:
                 return self._finish_action(success=False, summary="design_restore_failed", iterations=self._iteration)
+            if self._direct:
+                if self.intent.live:
+                    ex = executions[0] if len(executions) == 1 else None
+                    if (ex and ex.tool_name == "execute_code" and not ex.is_error
+                            and isinstance(ex.result, GeometryResult) and ex.result.edited and not ex.result.failed
+                            and ex.result.target == self.intent.live["target"] and self._check_quality_gate()[0]):
+                        return self._finish_action(success=True, summary="Draft created.", iterations=self._iteration,
+                                                   draft_size=self.intent.live["size"], draft_warning=ex.result.warnings)
+                    return self._finish_action(success=False, summary="design_unknown", iterations=self._iteration)
+                if self._draft_calls >= 3:
+                    return self._finish_action(success=False, summary="draft_failed", iterations=self._iteration)
+                return None
             if not self.intent.brief and self.intent.preflight_failures >= 3:
                 if self._try_concept_replan(executions):
                     # Even an identical failed graph can be retired. Only the
@@ -1074,19 +1128,13 @@ class AgentLoop:
     def _try_concept_replan(self, executions):
         """Spend one existing call slot on a different construction, never on a fourth graph patch."""
         intent = self.intent
-        if (intent.replanning or not intent.concept or not self._open_creation() or self._published
-                or intent.live or intent.brief or intent.anchors or intent.failures >= 3
-                or explicit_solid_count(self._request)
+        if (intent.replanning or not self._free_creation()
+                or intent.live or intent.brief or intent.failures >= 3
                 or self._pending_verification is not None or self._unchanged_edits >= 2
                 or self.drafts.focus or self.drafts.passed or self.drafts.protected_cuts
                 or self.drafts.brief_pending or self.tool_restriction("execute_code", "{}")
                 or not executions or not all(ex.tool_name == "apply_features" and ex.is_error
                                              and getattr(ex.result, "diagnostic", None) for ex in executions)):
-            return False
-        # A requested modeling method is part of the deliverable. A script
-        # cannot promise an editable feature graph or parameter bindings.
-        if re.search(r"参数化|特征树|特征图|脚本|代码|apply_features|execute_code|python|cadquery|"
-                     r"\b(?:parametric|feature (?:tree|graph)|script|code)\b", self._request, re.I):
             return False
         # No checks have frozen and no edit ran. Drop only the unmeasured ticket.
         # Normal call limits, tool restrictions and transactional validation still apply.
@@ -1106,7 +1154,8 @@ class AgentLoop:
 
     def _creating_graph(self):
         """Use a creation-only schema until the first published design, including retries."""
-        if (self._read_only or self._bounded or self._output_retry or self.intent and self.intent.replanning
+        if (self._read_only or self._bounded or self._output_retry or self._direct
+                or self.intent and self.intent.replanning
                 or self._available_tools is not None and "apply_features" not in self._available_tools):
             return False
         if self.review is None:
@@ -1123,7 +1172,7 @@ class AgentLoop:
         template = system_prompt(self._mode == "react", enabled, bounded=self._bounded, compact=True,
                                  python_help=python_help, creating=self._creating_graph(),
                                  repair=bool(self.drafts.base), scoped=bool(self.drafts.focus),
-                                 brief_only=self.drafts.brief_pending)
+                                 brief_only=self.drafts.brief_pending, direct=self._direct)
         self._controller.session.set_system_prompt(
             template.replace("{context}", self._build_context())
         )
@@ -1142,6 +1191,8 @@ class AgentLoop:
         Escape hatch: after 3 consecutive quality gate blocks, allow FINISH
         with success=False to prevent infinite retry loops.
         """
+        if self._direct and not self.intent.live:
+            return False, "No published draft. Build the complete shape and display it with cq_show."
         if self._view_only:
             return self._view_ok, "Use set_view to adjust the camera without modifying geometry."
         if self._pending_verification is not None:

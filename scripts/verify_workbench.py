@@ -392,7 +392,13 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     def spatial_checks():
         from verify_spatial_ui import verify_spatial_ui
         panel_module.dispatch_panel_tool = original_dispatch
-        verify_spatial_ui(panel, send, preview)
+        from verify_direct_ui import verify_direct_ui
+        verify_direct_ui(panel, send, preview)
+        panel.precise_mode.setChecked(True)
+        try:
+            verify_spatial_ui(panel, send, preview)
+        finally:
+            panel.precise_mode.setChecked(False)
 
     if intent_only:
         return spatial_checks()

@@ -297,8 +297,20 @@ TOOL CALLING FORMAT — you MUST use this exact format:
 # Assembled prompts
 # ---------------------------------------------------------------------------
 
+_DIRECT = """Build the requested 3D object now in one execute_code call. Pick sensible proportions
+and dimensions in mm where unspecified. Preserve the defining functions, connections and clearances.
+Use FreeCAD's Part API directly. FreeCAD, Part, math, cq and cq_show are already available.
+Use FreeCAD.Vector(x,y,z). No imports or new documents. Keep intermediate shapes in memory.
+Assign boolean results (a.cut(b), a.fuse(b), a.common(b)). translate and rotate modify in place.
+Place editable numeric assignments on separate lines. Avoid unrequested finishing operations.
+Call cq_show(result, 'Design') once with the complete shape. The host fits the view and measures it.
+If execution fails use the actual error, change the construction and retry the complete script.
+Do not ask for optional dimensions or substitute an explanation for building.
+"""
+
+
 def system_prompt(react=False, available_tools=None, *, bounded=False, compact=False, python_help=False,
-                  creating=False, repair=False, scoped=False, brief_only=False):
+                  creating=False, repair=False, scoped=False, brief_only=False, direct=False):
     """Use the same host capabilities for tool lists, instructions and examples."""
     if available_tools is None:
         enabled = _TOOLS
@@ -326,6 +338,8 @@ def system_prompt(react=False, available_tools=None, *, bounded=False, compact=F
         tools += f"This host provides only: {names}.\n\n"
     elif compact and not react:
         tools = f"This host provides only: {names}.\n\n"
+    if direct and "execute_code" in enabled:
+        return _P_HEAD.format(features="", python="") + tools + _DIRECT + "{context}"
     if compact:
         missing = ("When dimensions are unspecified, build a provisional design with reasonable assumptions. "
                    "Ask only for essential information that cannot be inferred. " if creating else

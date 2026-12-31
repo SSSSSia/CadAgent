@@ -261,10 +261,10 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         # request is in flight. Stop disables submission until cleanup.
         self.btn_send.setEnabled(True)
         self.btn_send.setText(t("send_update" if running else "send"))
-        self.text_input.setPlaceholderText(t("panel_update" if running else "panel_input"))
+        self._update_input_hint(running)
         self.btn_stop.setEnabled(running)
         self.btn_stop.setVisible(running)
-        for button in (self.btn_params, self.btn_measure, self.btn_models, self.btn_settings):
+        for button in (self.btn_params, self.btn_measure, self.btn_models, self.btn_settings, self.precise_mode):
             button.setEnabled(not running)
         self.btn_suggest.setEnabled(not running)
         self.btn_process.setEnabled(not running)
@@ -328,7 +328,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             # Initialize controller and loop
             self._controller = AgentController(self._session)
 
-            self._loop = AgentLoop(self._controller, document_context(), self._session.last_mode)
+            self._loop = AgentLoop(self._controller, document_context(), self._session.last_mode,
+                                   direct=not self.precise_mode.isChecked())
             self._mode = self._session.last_mode
 
             self._store.save_if_not_empty(self._session)
@@ -648,7 +649,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         draft = bool(action.success and action.planned_count and intent.get("graph_checks") is True
                      and intent.get("stage") == "document" and latest.get("target")
                      and summarize_report(latest)["state"] == "partial")
-        retry_request = not action.success and action.summary in ("intent_limit", "preflight_limit")
+        self._direct_draft = bool(action.success and action.draft_size)
+        retry_request = not action.success and action.summary in ("intent_limit", "preflight_limit", "draft_failed")
         self._flush_narration(attach=bool(latest and summarize_report(latest)["state"] != "empty"))
         log_info(f"Agent finished: success={action.success}, iterations={action.iterations}")
         shown = t("stopped_by_user") if action.summary == "Stopped by user." else action.summary
@@ -661,6 +663,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             "Max iterations reached.": "request_limit",
             "design_stalled": "design_stalled", "intent_limit": "intent_limit",
             "preflight_limit": "preflight_limit",
+            "draft_failed": "draft_failed",
             "design_unconfirmed_check": "design_unconfirmed_check",
             "design_local_unconfirmed": "design_local_unconfirmed",
             "design_unknown": "design_unresolved", "design_fail": "design_discrepancy",
@@ -686,7 +689,13 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         if not latest and progress.get("finding") and not action.success and not self._step_offset:
             from ui.turn_progress import recap, recap_html
             self._insert_html(recap_html(recap(progress), self._get_colors()))
-        if action.success and (action.verified_count or action.planned_count):
+        if self._direct_draft:
+            size = " × ".join(f"{dimension:.6g}" for dimension in action.draft_size)
+            shown = t("draft_ready", size=size)
+            if action.draft_warning:
+                shown += " " + t("draft_warning")
+            self._controller.session.add_assistant_message({"content": shown})
+        elif action.success and (action.verified_count or action.planned_count):
             shown = (t("intent_measured", count=action.planned_count) if action.planned_count
                      else t("design_measured_complete", count=action.verified_count))
             self._controller.session.add_assistant_message({"content": shown})
@@ -720,7 +729,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             self._session.design_reports.append(persisted)
         elif retry_request and (link := self._retry_link(self._request_text)):
             self._show_actions([link])
-        if self._loop and self._loop.verification_notice and action.summary != "design_unconfirmed_check":
+        if (not self._direct_draft and self._loop and self._loop.verification_notice
+                and action.summary != "design_unconfirmed_check"):
             key, values = self._loop.verification_notice
             self._append_system_msg(t(key, **values))
 
@@ -792,7 +802,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
                 self._turn_note = t("panel_no_pass")
             elif not action.success:
                 self._turn_note = t("panel_failure")
-            elif any(entry["status"] == "failed" for entry in self._journal.entries):
+            elif not self._direct_draft and any(entry["status"] == "failed" for entry in self._journal.entries):
                 self._turn_note = t("panel_no_pass")
         self._poll_inspection()
         self._refresh_banner()

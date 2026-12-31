@@ -13,6 +13,19 @@ from core.feature_plan import FeatureError
 from core.spatial_checks import failure_deltas, measure_spatial
 
 
+def _draft_snapshot(doc, label, shape):
+    """A lightweight identity for one open-ended draft, never a design verification."""
+    import math
+    obj = doc.getObject(label.partition(".")[2])
+    if not getattr(getattr(obj, "ViewObject", None), "Visibility", True):
+        raise ValueError("The result is hidden. Show the finished solid with cq_show.")
+    box = shape.optimalBoundingBox(False, False)
+    size = tuple(getattr(box, axis + "Length") for axis in "XYZ")
+    if not all(math.isfinite(v) and v > 0 for v in (*size, shape.Volume)):
+        raise ValueError("Publish a solid with a positive volume and finite dimensions.")
+    return dict(target=label, identity=(doc.Uid, obj.ID), stamp=obj.Shape.hashCode(), size=size)
+
+
 def _preflight_reference(proposed, rows):
     """Check the proposed contract against the user's material, never the generated plan.
 
@@ -87,6 +100,7 @@ class IntentReview:
         self.failures = 0
         self.preflight_failures = 0
         self.replanning = False
+        self.direct = False
         self.adjustments = []
         self.trial_used = False
         self.preview_used = False
@@ -157,6 +171,10 @@ class IntentReview:
         """Freeze criteria even if the following compilation or edit fails."""
         if self.live:
             raise FeatureError("published_design", "The checked result is already published. Do not rebuild.")
+        if self.direct:
+            if review or "code" not in args or args.get("document") or "intent" in args:
+                raise FeatureError("invalid_request", "Call execute_code with code and optional description only.")
+            return
         if "intent" in args or not self.brief:
             try:
                 rows = review.requirements.rows if review else []
@@ -296,6 +314,10 @@ class IntentReview:
         except ValueError:
             self.failures += 1
             raise
+        if self.direct:
+            # A direct sketch has no invented acceptance points. Validate the
+            # published solid and measure its actual extent inside the transaction.
+            return _draft_snapshot(doc, label, shape)
         if self.using_reference and not review:
             raise FeatureError("measurement_unavailable", "The original material reference is missing.", "output")
         if review:
@@ -319,7 +341,11 @@ class IntentReview:
             return False
         try:
             name = self.live["target"]
-            if same_output(self.live, capture_design(name)):
+            if self.direct:
+                doc, label, shape = current_shape(name)
+                if self.live == _draft_snapshot(doc, label, shape):
+                    return True
+            elif same_output(self.live, capture_design(name)):
                 _, _, shape = current_shape(name)
                 self.readings = measure_spatial(shape, self.brief)
                 if all(r["status"] == "pass" for r in self.readings):
