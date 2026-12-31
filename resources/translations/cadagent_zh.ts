@@ -1990,6 +1990,11 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:design_relation -->
 </message>
 <message>
+<source>Measured cut section</source>
+<translation>切削截面</translation>
+<!-- key:design_cut_section -->
+</message>
+<message>
 <source>Bores</source>
 <translation>孔组</translation>
 <!-- key:design_bore_group -->

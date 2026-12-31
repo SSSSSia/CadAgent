@@ -168,7 +168,8 @@ class IntentReview:
                         return
                     raise FeatureError("frozen_intent", "Omit intent. Original sample points are locked.", "intent")
                 plan = args.get("plan") if "code" not in args and not self.brief else None
-                if (self.concept and not rows and plan is not None and isinstance(payload, dict)
+                if (self.concept and all(row["kind"] == "cut_section" for row in rows)
+                        and plan is not None and isinstance(payload, dict)
                         and payload.keys() - {"openings"} == {"assumptions", "solids"}):
                     from core.concept_checks import declared_checks
                     payload = dict(payload)

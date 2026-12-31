@@ -29,7 +29,12 @@ _QUERY = re.compile(
 
 
 def needs_review(text):
-    if read_only(text) or view_only(text) or not re.search(r"\d", text):
+    from core.section_requirements import parse
+    if read_only(text) or view_only(text):
+        return False
+    if parse(text):
+        return True
+    if not re.search(r"\d", text):
         return False
     return requests_edit(text) or bool(_DIMENSION.search(text) and not _QUERY.search(text))
 
@@ -206,7 +211,7 @@ class DesignReview:
     def steer(self, text):
         """Local corrections from the user may supersede a single named dimension."""
         self.revision += 1
-        self.rejected = None
+        self.report = self.rejected = None
         if classify_revision(text) == "replace":
             self.inherited = []
             self.preserve = False

@@ -115,6 +115,11 @@ def merge_targets(old, new, text):
     changed = {(s["kind"], s.get("axis")) for s in new
                if "value" in s or s["kind"] in ("end_centers", "face_span", "material")}
     retained = [s for s in old if (s["kind"], s.get("axis")) not in changed]
+    if not adding_features(text):
+        from core.section_requirements import retain_sections
+        retained = retain_sections(retained, new, text)
+        if retained is None:
+            return DesignRequirements(json.dumps([*old, {"kind": "unknown", "source": text}]))
     for item in new:
         if item["kind"] != "bore_group" or adding_features(text):
             continue

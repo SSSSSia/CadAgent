@@ -44,6 +44,7 @@ from agent.references import (
 )
 from core.context_history import compact_history
 from core.token_budget import TurnBudget
+from core.section_requirements import parse as cut_sections
 import core.config as _config
 from core.logger import log_info
 
@@ -234,16 +235,19 @@ class AgentLoop:
         if not self._open_creation() and not (self.review and needs_review(self._request)
                                               and classify_revision(self._request) not in ("edit", "preserve")):
             return
-        numeric = self.review and any(row.get("kind") != "unknown" for row in self.review.requirements.rows)
+        # A relation such as equal width leaves the dimensions of a draft open.
+        numeric = self.review and any(
+            r["kind"] != "unknown" and (r["kind"] != "cut_section" or re.search(r"\d", self._request))
+            for r in self.review.requirements.rows)
         if needs_intent(self._request, dimensional=bool(numeric)):
             if self.review and requests_edit(self._request) and classify_revision(self._request) == "replace":
                 if self.review.assign_spatial_points(self._request) and not self.review.requirements.rows:
                     # All numeric tokens belong to mandatory spatial checks.
                     # An empty dimension review issues an unrelated unknown.
                     self.review = None
-            fixed = self.review and any(r.get("kind") not in ("unknown", "solid_count")
+            fixed = numeric and any(r.get("kind") not in ("unknown", "solid_count")
                                         for r in self.review.requirements.rows)
-            reference = (self.review.requirements.rows if self.review and not self.review.collecting
+            reference = (self.review.requirements.rows if numeric and not self.review.collecting
                          and not self.review.live and not self.review.inherited else ())
             self.intent = IntentReview(self._request, dimensional=bool(fixed), reference_rows=reference)
 
@@ -344,7 +348,7 @@ class AgentLoop:
             inspect = inspection_request(text)
             if inspect or view_only(text) or read_only(text):
                 self.review = None
-                if inspect and re.search(r"\d", text):
+                if inspect and (re.search(r"\d", text) or cut_sections(text)):
                     self.review = self._new_review(text, inspection=True)
             elif needs_review(text) or requests_edit(text):
                 if restarting:
@@ -437,7 +441,7 @@ class AgentLoop:
         self._view_only = view_only(user_text)
         self._inspection = inspection_request(user_text)
         self._read_only = read_only(user_text) or self._view_only or self._inspection or output_only(user_text)
-        if self._inspection and re.search(r"\d", user_text):
+        if self._inspection and (re.search(r"\d", user_text) or cut_sections(user_text)):
             self.review = self._new_review(user_text, inspection=True)
         elif not self._read_only and (needs_review(user_text)
                 or classify_revision(user_text) in ("edit", "preserve") and

@@ -15,6 +15,7 @@ import re
 from core.bore_edit import single_bore_edit
 from core.design_action import creation_request
 from core.face_span import face_spans
+from core.section_requirements import parse as cut_sections, valid_cut_section
 from core.material_requirements import bind_local_bores, material_constraints, valid_material
 from core.pattern_dimensions import pattern_positions
 from core.explicit_dimensions import (
@@ -244,6 +245,9 @@ def supported_requirement(spec, source=None):
         return False
     if "axis" in spec and spec["axis"] not in ("X", "Y", "Z"):
         return False
+    if kind == "cut_section":
+        # Ground locally from the user message. Never import a proposal's own acceptance rule.
+        return source is None and valid_cut_section(spec)
     if kind == "material":
         return source is None and valid_material(spec)
     if kind == "relation":
@@ -679,8 +683,9 @@ def ground_requirements(text, reply="", *, spatial_points=()):
     scale = global_length_scale(text)
     if scale is None:
         return DesignRequirements(json.dumps([dict(kind="unknown", source=text[:300])], ensure_ascii=False))
+    section = cut_sections(text)
     edit = single_bore_edit(text)
-    if edit:
+    if edit and not section:
         return DesignRequirements(json.dumps([edit], ensure_ascii=False))
     tokens = measurements(text)
     word_counts = [(m.start(), m.end(), _count_value(m[1] or m[2])) for m in _WORD_BORE.finditer(text)]
@@ -699,6 +704,12 @@ def ground_requirements(text, reply="", *, spatial_points=()):
     groups = []
     unknown = []
     fixed = {}
+    if section:
+        if section.row["kind"] == "unknown":
+            unknown.append(section.row["source"])
+        else:
+            rows.append(section.row)
+            covered.update(section.used)
     material = material_constraints(text, tokens)
     quotes = []
     if material:
@@ -729,6 +740,10 @@ def ground_requirements(text, reply="", *, spatial_points=()):
             if count is not None:
                 spec.setdefault("count", count)
         if spec.get("kind") == "unknown":
+            if (section and section.row["kind"] == "cut_section" and text.count(source) == 1
+                    and source in section.row["source"] and (nums := source_numbers(source))
+                    and all(text.index(source)+a in section.used for a, _, _ in nums)):
+                continue
             if (source_numbers(source) and text.count(source) == 1
                     and any(source in quote for quote in quotes)):
                 continue  # Exact subspan was bound by the local material parser.
@@ -834,6 +849,10 @@ def ground_requirements(text, reply="", *, spatial_points=()):
             if (field in ("axis", "uniform") and layout_span
                     and layout_span[0] <= match.start() < layout_span[1]):
                 continue  # Each individual station is already constrained.
+            if (field == "through" and section and section.row.get("through")
+                    and section.start <= match.start() < section.end
+                    and not _BORE.search(section.row["source"])):
+                continue
             if field == "through" and in_clause(match.start(), kept):
                 continue
             if field == "axis":
