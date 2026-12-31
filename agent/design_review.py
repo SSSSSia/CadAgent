@@ -314,6 +314,10 @@ class DesignReview:
             self.report = self._compare(self.target, self.live)
 
     @property
+    def requires_sections(self):
+        return any(r["kind"] == "cut_section" for r in self.requirements.rows)
+
+    @property
     def guarded(self):
         return not self.inspection and bool(self.baseline or self.repairs and self.live)
 

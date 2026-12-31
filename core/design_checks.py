@@ -503,7 +503,10 @@ def measure_requirements(shape, specs: list[dict]) -> list[dict]:
 
     for i in sorted(range(len(specs)), key=priority, reverse=True):
         try:
-            if specs[i].get("kind") == "material":
+            if specs[i].get("kind") == "cut_section":
+                from core.section_checks import measure_section
+                rows[i] = measure_section(shape, specs[i])
+            elif specs[i].get("kind") == "material":
                 from core.material_checks import measure_material
                 bores = [s for s in specs if s.get("kind") == "bore_group"]
                 rows[i] = measure_material(shape, specs[i], bores)

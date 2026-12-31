@@ -57,6 +57,7 @@ _ISSUES = {
     "obstructed": ("通道未通过净空检查", "The passage failed a clearance check"),
     "blocked": ("开口方向仍有材料阻挡", "Material still blocked the opening"),
     "uncertain": ("现有测量无法确认这版造型", "Measurements were inconclusive"),
+    "section": ("切削后的实际截面与要求不符", "The finished cut missed a section requirement"),
     "mismatch": ("实测结果与方案有偏差", "The measured shape differed from the plan"),
     "backing_removed": ("按原方案切削可能切穿已有壁面", "A planned cut could break through a wall"),
     "disconnected_join": ("待连接的部分没有接上", "The parts did not join"),

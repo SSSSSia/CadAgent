@@ -97,6 +97,57 @@ def _placed_regions(nodes, parents, shapes, cut):
     return regions
 
 
+def section_observations(model, shape):
+    """Informational, never an acceptance rule.
+
+    Transport actual missing material into the output frame. Subtract final
+    material again so a later union cannot be described as an open region.
+    Split a pattern cutter into its actual disjoint instances when possible.
+    """
+    from core.section_checks import bounds, length, rectangle
+
+    if not model:
+        return []
+    try:
+        nodes = compile_plan(decode(model.record))
+        cuts = [n for n in nodes if n["op"] == "cut"]
+        parents = _parents(nodes)
+        if not 1 <= len(cuts) <= 8 or len(shape.Faces) > 512:
+            return []
+    except Exception:
+        return []
+    rows = []
+    for cut in cuts:
+        try:
+            tool = model.shapes[cut["right"]]
+            if len(tool.Solids) > 32 or len(tool.Faces) > 192:
+                continue
+            for solid in tool.Solids:
+                rectangle(solid)
+            groups = _placed_regions(nodes, parents, model.shapes, cut)
+            if len(rows)+sum(len(g.Solids) for g in groups) > 32:
+                return []
+            readings = []
+            for group in groups:
+                if len(tool.Solids) != len(group.Solids):
+                    raise ValueError
+                for solid in sorted(group.Solids, key=bounds):
+                    rectangle(solid)
+                    left = solid.cut(shape)
+                    if (len(left.Solids) != 1 or not math.isclose(
+                            _volume(left) + _volume(solid.common(shape), allow_empty=True),
+                            solid.Volume, abs_tol=1e-6, rel_tol=1e-9)):
+                        raise ValueError
+                    spans = rectangle(left.Solids[0])
+                    readings.append(dict(source=cut["id"], instance=len(readings)+1,
+                                         min_mm=[lo for lo, _ in spans], max_mm=[hi for _, hi in spans],
+                                         size_mm=[length(s) for s in spans]))
+            rows.extend(readings)
+        except Exception:
+            continue  # Discard the entire uncertain group, never a partial array.
+    return rows
+
+
 def protected_regions(nodes, shapes):
     cuts = [n for n in nodes if n.get("keep_clear")]
     if not cuts:

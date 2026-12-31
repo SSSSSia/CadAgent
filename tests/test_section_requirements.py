@@ -44,6 +44,7 @@ def test_mixed_dimensions():
 
 @pytest.mark.parametrize(("text", "target"), [
     ("两处都要 8 mm 宽，其他不动", dict(count=2, width=8)),
+    ("两处都要8±0.01mm宽", dict(count=2, width=8, width_tolerance=.01)),
     ("第二处左边界固定在 X=42 mm", dict(index=2, axis="X", positions=[42], datum="min")),
     ("第2条凹槽右边缘在 X=-1.1 cm", dict(index=2, axis="X", positions=[-11], datum="max")),
     ("两条槽宽0.8±0.02厘米，中心 X=2、4 cm", dict(count=2, width=8, width_tolerance=.2, positions=[20, 40],

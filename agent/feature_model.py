@@ -340,8 +340,8 @@ def _owned(doc):
     if len(objects) > 1:
         raise FeatureError("ambiguous_target", "Ambiguous feature output. Use a single CadAgent object.", "document")
     if objects:
-        obj = objects[0]
-        if not obj.getGlobalPlacement().multiply(obj.Placement.inverse()).isIdentity():
+        from agent.verification import parent_transform
+        if parent_transform(objects[0]) is not None:
             raise FeatureError("ambiguous_target", "A transformed parent would change world coordinates.", "document")
     return objects
 
@@ -409,6 +409,16 @@ def check_targets(shape, review, output, *, require_material=False):
         return
     failures = []
     for target, measured in zip(specs, measure_requirements(shape, specs), strict=True):
+        if target["kind"] == "cut_section" and measured["status"] != "pass":
+            from agent.build_events import notify
+            confirmed = measured["status"] == "fail"
+            notify("miss", "section" if confirmed else "uncertain")
+            issue = FeatureError("target_mismatch" if confirmed else "measurement_unavailable",
+                                 "Final solid, world mm. " + measured["measured"] +
+                                 ". Keep user constraints fixed. Do not infer dimensions from the tool.",
+                                 "output", node=output)
+            issue.diagnostic["section_issue"] = dict(target=target, status=measured["status"])
+            raise issue
         if require_material and (measured["status"] != "pass" or not measured.get("measured")):
             raise FeatureError("target_mismatch" if measured["status"] == "fail" else "measurement_unavailable",
                                f"Confirm {target['kind']} against the reference before publication. "

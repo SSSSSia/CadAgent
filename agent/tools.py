@@ -648,6 +648,7 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                 or review or intent or drafts or regions is not None):
             return "ERROR: A reviewed edit must be a separate local parameter change."
     creation = bool(review and getattr(review, "creation_record", None))
+    section_check = bool(review and getattr(review, "requires_sections", False))
     if creation:
         from agent.contract_plan import require_original
         try:
@@ -732,7 +733,7 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
             if intent:
                 from agent.spatial_repair import check_private
                 model = check_private(intent, model, args, evaluation, review)
-            if review is not None and not review.guarded:
+            if review is not None and (not review.guarded or section_check):
                 from agent.build_events import notify
                 notify("measure")
                 try:
@@ -805,7 +806,8 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
     namespace = _build_exec_namespace(target_doc if target_doc else FreeCAD.ActiveDocument, checks)
 
     edit = DocumentEdit(FreeCAD, target_doc)
-    existing = {obj.ID for obj in target_doc.Objects} if intent and not model and target_doc else set()
+    existing = ({obj.ID for obj in target_doc.Objects}
+                if (intent or section_check) and not model and target_doc else set())
     snapshot_path = None
 
     def discard_tentative_snapshot():
@@ -820,7 +822,7 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
         except Exception as exc:
             if intent:
                 intent.restoration_failed = True
-            if creation:
+            if creation or section_check:
                 review.restoration_failed = True
             log_warning(f"Could not roll back CAD edit: {exc}")
             if snapshot_path:
@@ -966,13 +968,19 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                 output_name, live_shape = _output(target, checks.output)
                 feature_model._confirm_geometry(live_shape, model.shape)
                 feature_model.check_targets(live_shape, review, checks.output, require_material=True)
-            if edited and intent:
+            if edited and (intent or section_check):
                 try:
                     if any(key not in edit.before and doc is not target
                            for key, doc in FreeCAD.listDocuments().items()):
                         raise ValueError("A single planned result cannot leave auxiliary documents open.")
-                    measured = intent.tentative(target, checks.output, model, review, existing=existing)
-                    output_name = measured["target"]
+                    if intent:
+                        measured = intent.tentative(target, checks.output, model, review, existing=existing)
+                        output_name = measured["target"]
+                    else:
+                        from agent.verification import checked_output
+                        output_name, actual = checked_output(target, checks.output, model, existing,
+                                                             allow_existing=review.guarded)
+                        feature_model.check_targets(actual, review, checks.output)
                 except Exception as exc:
                     error = rollback()
                     rejected = GeometryResult("FAIL: Planned geometry not accepted. " + str(exc)

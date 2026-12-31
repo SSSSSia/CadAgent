@@ -85,6 +85,19 @@ def comparison_fields(specs):
     return fields
 
 
+def parent_transform(obj):
+    """Return only a true parent transform, without moving an already-world shape.
+
+    Reopened rotations can leave a tiny translation even in P * inverse(P).
+    Exact matrix comparison avoids that roundoff without relaxing the guard.
+    """
+    world, local = obj.getGlobalPlacement(), obj.Placement
+    if world.toMatrix().A == local.toMatrix().A:
+        return None
+    parent = world.multiply(local.inverse())
+    return None if parent.isIdentity() else parent
+
+
 def _output(doc, name):
     if doc is None:
         raise ValueError("No document to measure.")
@@ -117,11 +130,32 @@ def _output(doc, name):
     # Parent App::Part placements are absent from the Shape's local placement.
     # Transform a private copy, never the document object.
     if hasattr(obj, "getGlobalPlacement"):
-        parent = obj.getGlobalPlacement().multiply(obj.Placement.inverse())
-        if not parent.isIdentity():
+        parent = parent_transform(obj)
+        if parent is not None:
             shape = shape.copy()
             shape.Placement = parent.multiply(shape.Placement)
     return f"{doc.Name}.{obj.Name}", shape
+
+
+def checked_output(doc, name, model, existing=(), *, allow_existing=False):
+    """One checked result, including native feature history, inside the transaction."""
+    label, shape = _output(doc, name)
+    if model:
+        from agent.feature_model import _confirm_geometry
+        _confirm_geometry(shape, model.shape)
+    else:
+        output = doc.getObject(label.split(".", 1)[1])
+        if not name and not allow_existing and output.ID in existing:
+            raise ValueError("No new output. Publish the complete result with cq_show.")
+        history = {obj.ID for obj in output.OutListRecursive if obj.Document is doc}
+        for obj in doc.Objects:
+            if obj.ID in existing or obj.ID == output.ID or obj.ID in history:
+                continue
+            candidate = getattr(obj, "Shape", None)
+            if candidate is not None and not candidate.isNull() and candidate.Solids:
+                raise ValueError("Additional independent solid output. Keep intermediate shapes "
+                                 "in memory and publish only the complete result.")
+    return label, shape
 
 
 def measure_design(target, specs):

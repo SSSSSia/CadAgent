@@ -1635,6 +1635,11 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_sample -->
 </message>
 <message>
+<source>{source} #{index} · Still empty within cut, XYZ {size} mm · Minimum {origin} mm</source>
+<translation>{source} #{index} · 切除区内仍为空的范围 XYZ {size} mm · 起点 {origin} mm</translation>
+<!-- key:intent_cut_section -->
+</message>
+<message>
 <source>{source} #{index} · Removed {removed} mm³ · Refilled {volume} mm³</source>
 <translation>{source} #{index} · 切除 {removed} mm³ · 回填 {volume} mm³</translation>
 <!-- key:intent_protected_cut -->

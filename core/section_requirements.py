@@ -42,6 +42,7 @@ _UNIT = r"(?:millimet(?:er|re)s?|mm|cm|inch(?:es)?|[μµu]m|m|毫米|厘米|公�
 _LENGTH = rf"{_NUMBER}\s*(?:{_UNIT})?"
 _LINK = r"\s*(?:(?:都|均|各|要|需|应|须|必须|保持|固定|分别|度|改|调|设|变|修改|调整){0,6}[成为到是:=：]?|(?:is|of|to|must be)\b)\s*"
 _WIDTH = re.compile(rf"(?:宽(?:度)?|\bwidths?\b){_LINK}(?P<a>{_LENGTH})|(?P<b>{_LENGTH})\s*(?:宽(?!\s*\d)|\bwide\b)", re.I)
+_WIDTH_BAND = re.compile(rf"(?P<b>{_LENGTH})\s*(?:±|\+/-)\s*{_LENGTH}\s*(?:宽|\bwide\b)", re.I)
 _DEPTH = re.compile(rf"(?:深(?:度)?|\bdepth\b){_LINK}(?P<a>{_LENGTH})|(?P<b>{_LENGTH})\s*(?:深(?!\s*\d)|\bdeep\b)", re.I)
 _PLANE = re.compile(rf"(?:在|沿|取|at\s+)?\s*([xyz])\s*=\s*({_LENGTH})\s*(?:处|的)?\s*(?:截面|剖面|截线|section)", re.I)
 _PLUS_MINUS = re.compile(rf"\s*(?:±|\+/-)\s*({_LENGTH})", re.I)
@@ -164,6 +165,9 @@ def parse(text):
         return Parsed(start, right, frozenset(), dict(kind="unknown", source=phrase[:300]))
     equal, closed = bool(_EQ.search(scrub)), bool(_SIDES_CLOSED.search(scrub))
     widths = list(_WIDTH.finditer(scrub))
+    for band in _WIDTH_BAND.finditer(scrub):
+        widths = [m for m in widths if m.end() <= band.start() or m.start() >= band.end()]
+        widths.append(band)
     # Do not bind stock, wall or bore dimensions to the negative space.
     at = feature.start()-start
     widths = [m for m in widths if (m.end() >= at or re.fullmatch(
@@ -205,7 +209,7 @@ def parse(text):
         return found
 
     def scalar(m):
-        a, b = m.span("a" if m["a"] else "b")
+        a, b = m.span("a" if m.groupdict().get("a") else "b")
         return values(a, b)[0]
 
     try:
@@ -217,11 +221,11 @@ def parse(text):
         if "±" in scrub or "+/-" in scrub:
             if len(widths) != 1 or scrub.count("±")+scrub.count("+/-") != 1:
                 return unknown
-            pm = _PLUS_MINUS.match(scrub, widths[0].end())
+            a, b = widths[0].span("a" if widths[0].groupdict().get("a") else "b")
+            pm = _PLUS_MINUS.match(scrub, b)
             if not pm:
                 return unknown
             shared = measurements(pm[1])[0][3]
-            a, b = widths[0].span("a" if widths[0]["a"] else "b")
             spec["width"] = values(a, b, shared)[0]
             spec["width_tolerance"] = values(*pm.span(1), measurements(scrub[a:b])[0][3])[0]
         depths = [m for m in _DEPTH.finditer(scrub) if m.start() >= feature.start()-start]

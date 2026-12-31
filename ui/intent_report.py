@@ -222,6 +222,14 @@ def render_intent(data, colors, *, past=False):
         html.append(f'<p style="color:{muted}">{t("intent_reference_points")}</p>')
     if data.get("graph_checks") is True:
         html.append(f'<p style="color:{muted}">{t("intent_graph_checks")}</p>')
+    if stage == "document":
+        for row in _items(data, "cut_sections")[:32]:
+            try:
+                text = t("intent_cut_section", source=row["source"], index=row["instance"],
+                         size=_point(row["size_mm"]), origin=_point(row["min_mm"]))
+                html.append('<p style="color:' + muted + '">' + escape(text) + '</p>')
+            except (TypeError, ValueError, KeyError, OverflowError):
+                continue
     for row in _items(data, "clearances")[:32]:
         try:
             text = t("intent_protected_cut", source=row["source"], index=row["instance"],

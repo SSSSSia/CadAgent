@@ -82,6 +82,7 @@ class IntentReview:
         self.readings = []
         self.refills = []
         self.clearances = []
+        self.cut_sections = []
         self.stage = "pending"
         self.failures = 0
         self.preflight_failures = 0
@@ -235,6 +236,7 @@ class IntentReview:
         from agent.cut_review import refilled_regions
         self.refills = refilled_regions(model, shape, self.brief)
         self.clearances = [dict(r) for r in getattr(model, "clearance_readings", ())]
+        self.cut_sections = []
         self.stage = "candidate"
         failures = [r for r in self.readings if r["status"] != "pass"]
         if failures:
@@ -278,27 +280,14 @@ class IntentReview:
 
     def tentative(self, doc, name, model=None, review=None, *, existing=()):
         """Read actual world geometry inside the open transaction, including Python output."""
-        from agent.feature_model import _confirm_geometry, check_targets
-        from agent.verification import _output
+        from agent.feature_model import check_targets
+        from agent.verification import checked_output
 
-        label, shape = _output(doc, name)
-        if model:
-            _confirm_geometry(shape, model.shape)
-        else:
-            # cq_show names one result. A correct result cannot vouch for other
-            # newly created solids, even hidden ones. Allow native feature history.
-            output = doc.getObject(label.split(".", 1)[1])
-            if not name and output.ID in existing:
-                raise ValueError("No new output. Publish the complete result with cq_show.")
-            history = {obj.ID for obj in output.OutListRecursive if obj.Document is doc}
-            for obj in doc.Objects:
-                if obj.ID in existing or obj.ID == output.ID or obj.ID in history:
-                    continue
-                candidate = getattr(obj, "Shape", None)
-                if candidate is not None and not candidate.isNull() and candidate.Solids:
-                    self.failures += 1
-                    raise ValueError("Additional independent solid output. Keep intermediate shapes "
-                                     "in memory and publish only the complete result.")
+        try:
+            label, shape = checked_output(doc, name, model, existing)
+        except ValueError:
+            self.failures += 1
+            raise
         if self.using_reference and not review:
             raise FeatureError("measurement_unavailable", "The original material reference is missing.", "output")
         if review:
@@ -306,6 +295,8 @@ class IntentReview:
         failures = self.check(shape, model)
         if failures:
             raise self.rejection(failures)
+        from agent.cut_review import section_observations
+        self.cut_sections = section_observations(model, shape)
         live = capture_design(label)
         if not live or live["target"] != label:
             raise ValueError("No stable identity for the planned output.")
@@ -351,6 +342,8 @@ class IntentReview:
                 "witnesses": [dict(index=i, field=k, source=value) for i, k, value in self.brief.witnesses],
             }
             if self.stage == "document" and self.live:
+                if self.cut_sections:
+                    report["intent"]["cut_sections"] = [dict(r) for r in self.cut_sections]
                 # The observation comes only from the published shape snapshot.
                 # Never display the planned envelope as measured dimensions.
                 bounds = self.live.get("snapshot", {}).get("bounds", {})
