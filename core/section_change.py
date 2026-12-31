@@ -16,7 +16,7 @@ _REFERENCE = re.compile(
     r"以(?:第([一二三四五六七八1-8])(?:处|道|条|个)?(?:槽|缺口|切口)?|([左右])(?:边|侧)?(?:的)?槽?)为准|"
     r"(?:保持)?第([一二三四五六七八1-8])(?:处|道|条|个)(?:槽|缺口|切口)?(?:保持)?(?:不动|不改|不变)")
 _KEEP = re.compile(
-    r"(?:其余|其他|其它|剩余)(?:部分|尺寸|形状|几何|特征)?(?:均|全部|都)?(?:保持)?(?:不变|不动|不改|原样)|"
+    r"(?:其余|其他|其它|剩余)(?:部分|部位|尺寸|形状|几何|特征)?(?:均|全部|都)?(?:保持)?(?:不变|不动|不改|原样)|"
     r"(?:保持|保留)(?:其余|其他|其它)(?:部分|尺寸|形状|几何|特征)?(?:不变|不动|不改|原样)|"
     r"\b(?:keep|leave) (?:everything else|the rest|all other geometry) (?:unchanged|intact)\b", re.I)
 _FIXED = re.compile(
@@ -125,6 +125,11 @@ class Motion:
                     datum="center", positions=[value])
 
 
+def _protected_tail(text, match):
+    tail = text[match.end():].strip("，,；; ")
+    return _KEEP.fullmatch(tail) if tail else re.match(r"(?:请)?(?:只|仅)", text)
+
+
 def motion(text):
     from core.explicit_dimensions import measurements
     if not text or len(text) > 180:
@@ -133,8 +138,7 @@ def motion(text):
     match = _SHIFT.match(text)
     if not match:
         return
-    tail = text[match.end():].strip("，,；; ")
-    if not (_KEEP.fullmatch(tail) if tail else re.match(r"(?:请)?(?:只|仅)", text)):
+    if not _protected_tail(text, match):
         return
     axis = (match["front"] or match["back"]).upper()
     if match["rank_axis"] and match["rank_axis"].upper() != axis:
@@ -146,3 +150,54 @@ def motion(text):
     order = match["ordinal"] or "0"
     return Motion(axis, sign*distance, match["rank"] or "",
                   int(order) if order.isdigit() else 1+"一二三四五六七八".index(order))
+
+
+# Width transfer has two distinct roles. The ordinal that supplies the
+# width is read before the edit. Only the named destination may move a wall.
+_ORDER = r"([一二三四五六七八1-8])"
+_DESTINATION = rf"第\s*{_ORDER}\s*(?:条|道|个|处)(?:矩形|直)?(槽|切口|缺口)"
+_COPY = re.compile(
+    rf"(?:请)?(?:只|仅)?(?:将|把)?{_DESTINATION}(?:的)?(宽度?)?"
+    r"(?:改成|改为|设为|调成|调为|调整为|变成)?(?:与|跟|和)"
+    rf"第\s*{_ORDER}\s*(?:条|道|个|处)(?:矩形|直)?(槽|切口|缺口)?"
+    r"(?:的)?(同宽|等宽|相同宽度|宽度相同|宽度一致|一样宽|相同|一致)[,，；;]\s*"
+    rf"(?:固定|保留|保持)(?:{_DESTINATION})?(?:的)?\s*([XYZ])\s*(?:向|轴)?\s*"
+    r"(最小值|最大值|最小边界|最大边界|中心线?|中线)(?:不变|不动)?", re.I)
+
+
+@dataclass(frozen=True)
+class CopyWidth:
+    axis: str
+    ordinal: int
+    master: int
+    anchor: str
+
+    def target(self, layout):
+        from core.section_checks import datum, length
+        if layout is None or "XYZ"[layout.width] != self.axis or max(self.ordinal, self.master) > len(layout.regions):
+            raise ValueError("Unresolved cut reference")
+        position = datum(layout.span(self.ordinal-1), self.anchor)
+        width = length(layout.span(self.master-1))
+        return dict(kind="cut_section", count=len(layout.regions), index=self.ordinal, axis=self.axis,
+                    positions=[position], datum=self.anchor, width=width)
+
+
+def _member(value):
+    return int(value) if value.isdigit() else 1+"一二三四五六七八".index(value)
+
+
+def relative_edit(text):
+    if not text or len(text) > 180:
+        return
+    if move := motion(text):
+        return move
+    text = text.strip(" 。.")
+    match = _COPY.match(text)
+    if not match or not _protected_tail(text, match):
+        return
+    target, noun, field, master, other, relation, fixed, named, axis, landmark = match.groups()
+    if (other not in (None, noun) or named not in (None, noun) or _member(target) == _member(master)
+            or fixed and _member(fixed) != _member(target) or not field and relation in ("相同", "一致")):
+        return
+    anchor = {"最小": "min", "最大": "max"}.get(landmark[:2], "center")
+    return CopyWidth(axis.upper(), _member(target), _member(master), anchor)

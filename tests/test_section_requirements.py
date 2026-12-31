@@ -365,3 +365,26 @@ def test_complete_subtractions_with_independent_datum_and_origin(position, edges
 def test_stock_requires_distinct_axes_consistent_units_and_no_additional_instructions(bad):
     from core.operation_contract import construction
     assert construction("做一个长方体，" + bad + "。顶面开两条沿 Y 贯通的槽，宽2，深1，中心X=4、8。") is None
+
+
+@pytest.mark.parametrize(("text", "axis", "dst", "src", "anchor"), [
+    ("只将第三条槽的宽度调为与第一条槽相同，固定第三条槽的 Z 最大值，其余不变。", "Z", 3, 1, "max"),
+    ("仅把第一道槽改为与第三道同宽，保持第一道槽的 Y 最小值，其他不变。", "Y", 1, 3, "min"),
+    ("请将第2道切口宽度设为与第1道切口一样宽，保留第2道切口的 X 中心线，其他部位不变。", "X", 2, 1, "center"),
+])
+def test_target_and_reference_keep_independent_roles(text, axis, dst, src, anchor):
+    from core.section_change import relative_edit, CopyWidth
+    assert needs_review(text)
+    assert relative_edit(text) == CopyWidth(axis, dst, src, anchor)
+
+
+@pytest.mark.parametrize(("part", "replacement"), [
+    ("第一道同宽", "第三道同宽"), ("保持第三道", "保持第二道"), ("第三道槽改", "第三道切口改"),
+    ("第一道同宽", "第一道相同"), ("Y", ""), ("同宽", "一样高"), ("保持", "不要保持"),
+    ("只把", "不要把"), ("，其他不变", "，再移动第四道"), ("其他不变", "其他不变？"),
+])
+def test_missing_or_contradictory_role_cannot_authorize_width_transfer(part, replacement):
+    from core.section_change import relative_edit
+    text = "只把第三道槽改为与第一道同宽，保持第三道槽的 Y 最小值，其他不变"
+    assert relative_edit(text)
+    assert relative_edit(text.replace(part, replacement)) is None

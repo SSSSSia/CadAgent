@@ -30,9 +30,10 @@ _QUERY = re.compile(
 
 def needs_review(text):
     from core.section_requirements import parse
+    from core.section_change import relative_edit
     if read_only(text) or view_only(text):
         return False
-    if parse(text):
+    if parse(text) or relative_edit(text):
         return True
     if not re.search(r"\d", text):
         return False
@@ -158,16 +159,16 @@ class DesignReview:
                 proposed = DesignRequirements(json.dumps([dict(kind="unknown", source=self.text)]))
             else:
                 self.bore_resize = (matches[0], "depth" if "depth" in edit else "diameter")
-        from core.section_change import Authority, authority, motion
-        movement = motion(self.text) if not self.inspection else None
-        if movement:
+        from core.section_change import Authority, authority, relative_edit
+        relative = relative_edit(self.text) if not self.inspection else None
+        if relative:
             from core.section_checks import select_along
             self.collecting = False
             try:
                 if self.conflict or not self.baseline:
                     raise ValueError
                 original = current_shape(self.baseline["target"])[2]
-                target = movement.target(select_along(original, movement.axis))
+                target = relative.target(select_along(original, relative.axis))
                 proposed = DesignRequirements(json.dumps([dict(target, source=self.text)], ensure_ascii=False))
             except Exception:
                 self.section_stop = "section_scope"
@@ -177,7 +178,7 @@ class DesignReview:
                 and self.changes[0]["kind"] == "cut_section" and not adding_features(self.text)):
             from agent.section_edit import Stop, reference, updated_material
             spec = self.changes[0]
-            permission = Authority(explicit_anchor=True) if movement else authority(self.text, spec)
+            permission = Authority(explicit_anchor=True) if relative else authority(self.text, spec)
             if self.preserve or permission:
                 self.preserve = True
                 try:

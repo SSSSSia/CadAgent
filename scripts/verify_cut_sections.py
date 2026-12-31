@@ -364,6 +364,7 @@ def verify_section_contract(panel, send, preview, doc):
     QApplication.processEvents()
     assert not panel.chat_display.horizontalScrollBar().maximum()
     assert "30.5" in panel.chat_display.toPlainText()
+    assert "第 2 处 Y 中心 30 → 32 mm" in panel.chat_display.toPlainText()
     capture(panel, preview, "sections-local")
     if preview:
         picture = preview.with_name(preview.stem + "-sections-solid.png")
@@ -545,10 +546,16 @@ def run_section_edits(report, workdir):
             Part.makeBox(3, 20, .4, Vector(-3, 8, 7.5))).fuse(Part.makeBox(3, 20, .4, Vector(-3, 8, 12.1))))
         new = doc.Objects[0].Shape
         assert abs(new.cut(origin).Volume-48) < 1e-6 and abs(origin.cut(new).Volume) < 1e-6
+        expected = new.fuse(Part.makeBox(3, 20, .8, Vector(-3, 8, 37.5)))
+        loop = local("只将第三条槽的宽度调为与第一条槽相同，固定第三条槽的 Z 最大值，其余不变。", expected)
+        assert set(loop.review.local_changes) == {"volume4_center_Z", "volume4_Z"}
+        local("只将第二处切口改成与第一处等宽，固定 Z 最小值，其余不动。",
+              expected.fuse(Part.makeBox(3, 20, .8, Vector(-3, 8, 23.7))))
+        assert abs(doc.Objects[0].Shape.Volume-origin.Volume-144) < 1e-6
         assert tools.dispatch_tool("undo_last", "{}").startswith("SUCCESS")
         doc = App.ActiveDocument
-        _confirm_geometry(doc.Objects[0].Shape, origin)
-        report(True, "Sections / retained material reference across three edits, exact added volume and undo")
+        _confirm_geometry(doc.Objects[0].Shape, expected)
+        report(True, "Sections / explicit peer width, two different locked sides, exact material and one undo")
     finally:
         App.closeDocument(doc.Name)
         tools.clear_persistent_vars()

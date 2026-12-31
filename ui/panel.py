@@ -668,6 +668,10 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             elif shown.startswith("Internal error:"):
                 shown = t("chat_internal_error")
         progress = self._progress.snapshot()
+        if latest and action.success and action.verified_count and self._loop.local_edit:
+            from ui.turn_progress import section_progress
+            if delta := section_progress(self._loop.review):
+                progress["section_delta"] = delta
         if not latest and progress.get("finding") and not action.success:
             from ui.turn_progress import recap, recap_html
             self._insert_html(recap_html(recap(progress), self._get_colors()))

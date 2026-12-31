@@ -259,3 +259,22 @@ def test_unknown_event_shapes_cannot_break_the_transaction_or_publish_a_false_ob
         observed_miss([dict(opening(0, "fail"), spec=dict(kind="opening", backed="false"))])
         notify("build")
     assert seen == [("miss", "mismatch"), ("build", None)]
+
+
+def test_verified_local_section_change_uses_previous_and_live_measurements():
+    data = dict(actions=["box", "cut"], edited=True, section_delta=["Y", 2, [-1, 5], [2, 8]])
+    rows = recap(data, ["Y 范围 2–8 mm"], published=True)
+    assert rows == [("调整", "第 2 处 Y 中心 2 → 5 mm"), ("复测", "Y 范围 2–8 mm")]
+    assert "2 → 5" not in str(recap(data, ["Y 范围 2–8 mm"], published=True, past=True))
+    assert "2 → 5" not in str(recap(data, published=True))
+    assert not recap(data, ["Y 范围 2–8 mm"])
+    data["section_delta"] = ["Z", 3, [7.5, 12.5], [7.9, 12.1]]
+    assert recap(data, ["ok"], published=True)[0] == ("调整", "第 3 处 Z 向宽度 5 → 4.2 mm")
+
+
+@pytest.mark.parametrize("value", [
+    ["X", True, [1, 3], [1, 4]], ["X", 2, [1, 3], [1, float("nan")]],
+    ["<div>", 2, [4, 7], [3, 7]], ["Y", 1, [2, 4], "7"], ["Z", 2, [1, 3], [1, 3]],
+])
+def test_bad_or_unchanged_sections_cannot_supply_a_change(value):
+    assert recap(dict(edited=True, section_delta=value), ["ok"], published=True) == [("实测", "ok")]

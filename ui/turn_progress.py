@@ -242,6 +242,48 @@ class TurnProgress:
         return data
 
 
+def section_progress(review):
+    """Pair the old measured span with the new live reading of the same member."""
+    edit = getattr(review, "section_edit", None)
+    if not edit or not isinstance(review.report, dict) or len(edit.changes) != 1:
+        return
+    layout = edit.layout
+    old, _ = edit.changes[0]
+    member = layout.regions.index(old)
+    selected = layout.members(edit.spec)
+    axis = "XYZ"[layout.width]
+    for row in review.report.get("rows", []):
+        if (row.get("status") != "pass" or row.get("inherited")
+                or any(row.get(k) != v for k, v in edit.spec.items())):
+            continue
+        fresh = row.get("section_reading")
+        if not isinstance(fresh, dict) or fresh.get("axis") != axis:
+            return
+        spans = fresh.get("spans_mm")
+        if isinstance(spans, list) and len(spans) == len(selected) and member in selected:
+            return [axis, member+1, list(old[layout.width]), spans[selected.index(member)]]
+
+
+def _changed_section(values):
+    if not isinstance(values, list) or len(values) != 4:
+        return ""
+    axis, member, before, after = values
+    if (axis not in ("X", "Y", "Z") or type(member) is not int or not 1 <= member <= 8
+            or not all(isinstance(span, list) and len(span) == 2 and all(
+                type(v) in (float, int) and abs(v) <= 1e7 for v in span) and span[0] < span[1]
+                for span in (before, after))):
+        return ""
+    a, b = (hi-lo for lo, hi in (before, after))
+    if abs(b-a) <= 1e-6:
+        a, b = sum(before)/2, sum(after)/2
+        label = _say(f"第 {member} 处 {axis} 中心", f"Cut {member} center on {axis}")
+    else:
+        label = _say(f"第 {member} 处 {axis} 向宽度", f"Cut {member} width along {axis}")
+    if f"{a:.8g}" == f"{b:.8g}":
+        return ""
+    return f"{label} {a:.8g} → {b:.8g} mm"
+
+
 def _section_lines(report):
     """One live observation for the latest change, without implying overall success."""
     from ui.report_state import report_rows
@@ -325,7 +367,11 @@ def recap(data, measurements=(), *, past=False, published=False):
     retried = data.get("retried") is True and data.get("edited") is True and finding
     rows = []
     change = _change(data.get("change"), finding) if retried else ""
-    if published and (not retried or change) and actions:
+    updated = (_changed_section(data.get("section_delta")) if
+               published and not past and not finding and measurements and data.get("edited") is True else "")
+    if updated:
+        rows.append((_say("调整", "Change"), updated))
+    elif published and (not retried or change) and actions:
         rows.append((_say("建模", "Build") if not past else _say("上次", "Earlier"), actions))
     if isinstance(finding, str) and finding in _ISSUES:
         rows.append((_say("发现", "Found"), _say(*_ISSUES[finding])))
@@ -336,7 +382,7 @@ def recap(data, measurements=(), *, past=False, published=False):
                 label = "重建" if data.get("measured_miss") is True else "再试"
                 rows.append((_say(label, "Retry"), actions or _say("已更新模型", "Updated the model")))
     if measurements and published and not past:
-        again = retried and data.get("measured_miss") is True
+        again = updated or retried and data.get("measured_miss") is True
         rows.append((_say("复测", "Recheck") if again else _say("实测", "Measured"), "\n".join(measurements)))
     return rows
 
