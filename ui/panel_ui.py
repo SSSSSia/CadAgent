@@ -89,14 +89,16 @@ class _PanelUIMixin:
         sessions.addWidget(self.btn_models)
         self.btn_session = W.QToolButton()
         self.btn_session.setText("•••")
-        self.btn_session.setAccessibleName(t("panel_sessions"))
-        self.btn_session.setToolTip(t("panel_sessions"))
+        self.btn_session.setAccessibleName(t("panel_more"))
+        self.btn_session.setToolTip(t("panel_more"))
         menu = W.QMenu(self.btn_session)
         self.btn_new_session = menu.addAction(t("new_session_title"))
         self.btn_new_session.triggered.connect(self._on_new_session)
         self.btn_delete_session = menu.addAction(t("delete_session_tip"))
         self.btn_delete_session.triggered.connect(self._on_delete_session)
         menu.addSeparator()
+        self.btn_activity = menu.addAction(t("panel_steps"))
+        self.btn_activity.triggered.connect(self._open_activity)
         self.btn_settings = menu.addAction(t("settings_tip"))
         self.btn_settings.triggered.connect(self._on_settings)
         self.btn_session.setPopupMode(W.QToolButton.InstantPopup)
@@ -113,6 +115,7 @@ class _PanelUIMixin:
         self.model_status = W.QLabel()
         self.model_status.setTextFormat(QtCore.Qt.PlainText)
         self.model_status.setObjectName("StatusTitle")
+        self.model_status.setWordWrap(True)
         self.model_label = _ElidedLabel()
         heading.addWidget(self.model_status)
         heading.setSpacing(10)
@@ -124,6 +127,7 @@ class _PanelUIMixin:
         banner.addWidget(self.model_detail)
         layout.addWidget(self.banner)
 
+        self.views = W.QStackedWidget()
         self.pages = W.QTabWidget()
         self.pages.setDocumentMode(True)
         self.pages.tabBar().setExpanding(False)
@@ -159,19 +163,24 @@ class _PanelUIMixin:
         check_buttons.addWidget(self.btn_suggest)
         check_layout.addLayout(check_buttons)
         self.pages.addTab(checks, t("panel_checks"))
-        activity = W.QWidget()
+        self.views.addWidget(self.pages)
+        self.activity = W.QWidget()
         actions = W.QHBoxLayout()
+        self.btn_back = _button("panel_back", self._close_activity)
+        self.btn_back.setShortcut("Esc")
         self.btn_process = _button("process_map", self._open_process)
         self.btn_history = _button("usage_history", self._open_history)
+        actions.addWidget(self.btn_back)
+        actions.addStretch()
         actions.addWidget(self.btn_process)
         actions.addWidget(self.btn_history)
-        activity_layout = W.QVBoxLayout(activity)
+        activity_layout = W.QVBoxLayout(self.activity)
         activity_layout.setContentsMargins(0, 5, 0, 0)
         activity_layout.addLayout(actions)
         self.steps_display = _browser(self._on_activity_link)
         activity_layout.addWidget(self.steps_display, 1)
-        self.pages.addTab(activity, t("panel_steps"))
-        layout.addWidget(self.pages, 1)
+        self.views.addWidget(self.activity)
+        layout.addWidget(self.views, 1)
 
         tools = W.QHBoxLayout()
         tools.setSpacing(4)
@@ -220,12 +229,13 @@ class _PanelUIMixin:
         self.status_label.setText(t("ready"))
         self.token_label = _ElidedLabel()
         self.token_label.setTextFormat(QtCore.Qt.PlainText)
-        self.btn_usage = _button("panel_usage", self._open_usage)
-        self.btn_usage.setFlat(True)
-        self.btn_usage.setObjectName("UsageButton")
+        self.btn_details = _button("panel_details", self._open_activity)
+        self.btn_details.setFlat(True)
+        self.btn_details.setObjectName("DetailsButton")
+        self.btn_details.hide()
         status.addWidget(self.status_label, 7)
         activity_layout.addWidget(self.token_label)
-        status.addWidget(self.btn_usage)
+        status.addWidget(self.btn_details)
         layout.addLayout(status)
         self.setWidget(self.container)
         self._setup_status()
@@ -262,9 +272,9 @@ class _PanelUIMixin:
             QPushButton#SendAction:hover {{background:{c.button_primary_hover};}}
             QPushButton#StopAction {{background:{c.status_error};color:{c.chat_bg};font-weight:600;}}
             QPushButton#SendAction:disabled, QPushButton#StopAction:disabled {{background:{c.button_disabled};}}
-            QPushButton#UsageButton {{padding:3px 4px; color:{c.button_primary}; background:transparent;
+            QPushButton#DetailsButton {{padding:3px 4px; color:{c.button_primary}; background:transparent;
                 border:1px solid transparent;}}
-            QPushButton#UsageButton:hover, QPushButton#UsageButton:focus {{ border-color:{c.button_primary}; }}
+            QPushButton#DetailsButton:hover, QPushButton#DetailsButton:focus {{ border-color:{c.button_primary}; }}
             QTextEdit {{color:{c.text};placeholder-text-color:{c.status_idle};min-width:0;border:1px solid {c.border}; border-radius:5px; padding:5px; font-size:14px;
                 background:{c.input_bg}; selection-background-color:{c.selection_bg};selection-color:{c.selection_text};}}
             QTextBrowser {{color:{c.text};background:{c.chat_bg};border:none; padding:4px; font-size:14px;}}

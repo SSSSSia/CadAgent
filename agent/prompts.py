@@ -37,25 +37,20 @@ evidence as unverified. Stop once the request is met.{capture}
 
 _P_FINAL_AGENT = """\
 7. Respond with a plain text summary of only the actual result. \
-A tube open at both ends does not hold liquid. A ring at z=0 is a \
-foot, not a rim. make_box_handle is a flat slab.
+Distinguish your design assumptions from measured geometry.
 
 """
 
 _P_FINAL_REACT = """\
 7. Respond with a plain text summary of only the actual result, \
-WITHOUT any <tool> tags. A tube open at both ends does not hold \
-liquid. A ring at z=0 is a foot, not a rim. make_box_handle is a flat slab.
+WITHOUT any <tool> tags. Distinguish your design assumptions from measured geometry.
 
 """
 
 _P_TAIL = """\
 CLARIFICATION POLICY:
-- ASSUME reasonable defaults when not specified (e.g., standard clearance holes, \
-wall thickness ~2-5mm for small parts, origin at center for symmetric parts).
-- ASK only when: no dimensions at all are given, or safety-critical / compliance-\
-bound requirements are implied.
-- Do NOT ask for every dimension — infer from context and common engineering practice.
+- For an open design choose coherent proportions, name the assumptions and build a first version.
+- Ask only about essential unknowns, including safety-critical or compliance-bound requirements.
 
 CRITICAL RULES:
 - Build the simplest valid solid first. All dimensions in mm.
@@ -81,13 +76,22 @@ Never leave a declared parameter unused. Use only fields of the selected op.
 """
 
 _P_LINKS = """\
+add_arch is one complete operation. {"id":"b","op":"add_arch","input":"a","side":"+Z","axis":"X",\
+"span":36,"gap":13,"radius":3} returns solid a plus a rounded open bridge centered on its top. \
+Use the existing body directly as input. Both feet and the union are automatic. \
+Choose outward side and perpendicular axis for foot separation. span must fit the side and exceed \
+2*rod radius. gap is free space from the surface to the inside of the bridge, independent of body size. \
+Omit offset for centered placement.
+arc_sweep is a separate solid of round radius along three noncollinear XYZ centerline points \
+start, via, end. Use cylinder for straight spans.
 Prefer feature links over hand-calculated coordinates. For lengths use "@id.center.X" \
 (min/max/center/size, X/Y/Z) or {"terms":{"@id.size.Z":1,"t":-1},"offset":1}. \
 Use exact upstream world bounds, typically before cuts. No cycles or arithmetic strings.
-attach may replace anchor with a source selector on input. Both ends accept kind bounds, \
-at=[min|center|max per XYZ]. Optional align=mate opposes two planes with nonnegative gap \
-and in-plane offset. align=coaxial matches cylinder/circle/line axes with signed directions \
-and axial offset. Both rotate the input. Omit align for translation.
+For sloping geometry use an extruded profile or rotate with input, axis, signed angle in degrees \
+and world pivot origin (default zero). Right-hand rule. Place the pivot on the joint.
+attach takes either anchor or source on input, never both. anchor is XYZ or [min|center|max per XYZ]. \
+Use kind bounds with at=[min|center|max per XYZ] for translation only. Omit align and gap with bounds. \
+align=mate requires two planes. align=coaxial matches two directed axes.
 Use keep_clear=true on a cut only when its removed volume must stay empty after later joins.
 """
 
@@ -156,18 +160,14 @@ execute_code (Python only):
 - Do NOT `import cadquery` — the 'cq' module is pre-injected. Use: cq.Workplane("XY")
 - Put each editable size on its own line at column 0, \
 as `OD = 80`, and use the name below. Indented assignments are not parameters.
-- A cup, mug, bowl, or pot must be closed at the bottom. \
-.circle(R1).circle(R2).extrude(H) is a tube open at both ends. Close it with \
-a solid floor disk, or .cylinder(H, R).shell(wall, open="top"). A mug handle \
-is make_arc_handle. make_box_handle is a flat slab; use it only when a flat \
-grip was requested.
+- Choose which faces stay closed. For a recess, leave a positive backing thickness. \
+For a through cut extend past both boundaries.
 - fillet(radius) and chamfer(length) take edges="all", "vertical", \
 "horizontal", or an index list. There is no "top". Skip them on tangled \
 boolean chains — one failed edge is skipped, but a bad radius can still \
 collapse the solid. Sweeps, loft and .faces() are not available.
 - Variables PERSIST between execute_code calls — reuse Workplane objects directly.
-- For fuse/union to work, shapes MUST physically overlap by at least 0.5mm. \
-Extend one shape INTO the other.
+- Prefer positive overlap at each intended joint. Keep adjacent clearances.
 - cq_show() is needed to display shapes in the FreeCAD viewport.
 """
 _P_PYTHON_API = """\
@@ -202,7 +202,7 @@ cq API Quick Reference:
 
 2D sketch → extrude (rises from the workplane along its normal, NOT centered):
 - .circle(R).extrude(H) — solid cylinder. On XY the span is z=0 → +H; on XZ, y=0 → -H; on YZ, x=0 → +H
-- .circle(R1).circle(R2).extrude(H) — tube open at both ends (R1=outer, R2=inner). Not a cup.
+- .circle(R1).circle(R2).extrude(H) — tube open at both ends (R1=outer, R2=inner).
 - .rect(L, W).extrude(H) — box rising from the workplane
 - .extrude(H, both=True) — extrude the full height both ways (z=-H → +H)
 
@@ -225,33 +225,26 @@ Document output:
 """
 _P_PYTHON = _P_PYTHON_HEAD + _P_PYTHON_API + """\
 Legacy helpers:
-- make_box_handle(cup_radius, width, depth, height, z) — box handle with 2mm overlap into cup wall
-- make_arc_handle(cup_radius, handle_r, arc_r, z_center) — half-torus arc handle
 - make_hollow_cylinder(outer_r, inner_r, height, bottom=0) — hollow cylinder
 - extract_solid, safe_fuse, safe_cut, make_ring, ensure_doc
 
-Example — mug that holds liquid (named sizes, floor, wall, arc handle):
+Example — partial-depth cut with linked sizes:
   OD = 80
-  WALL = 3
-  HEIGHT = 100
-  FLOOR = 5
+  HEIGHT = 24
+  DEPTH = 8
   outer_r = OD / 2
-  inner_r = outer_r - WALL
-  floor = cq.Workplane("XY").circle(outer_r).extrude(FLOOR)
-  wall = (cq.Workplane("XY").workplane(offset=FLOOR)
-          .circle(outer_r).circle(inner_r).extrude(HEIGHT - FLOOR))
-  handle = make_arc_handle(cup_radius=outer_r, handle_r=6, arc_r=18, z_center=HEIGHT / 2)
-  mug = floor.union(wall).union(handle)
-  cq_show(mug, "Mug")
+  stock = cq.Workplane("XY").circle(outer_r).extrude(HEIGHT)
+  tool = (cq.Workplane("XY").workplane(offset=HEIGHT - DEPTH)
+          .circle(outer_r / 2).extrude(DEPTH + 1))
+  cq_show(stock.cut(tool), "Recess")
 
-Example — flanged cylinder with bolt holes:
+Example — repeated cuts and a union:
   body = cq.Workplane("XY").cylinder(360, 100)
-  flange = (cq.Workplane("XY").cylinder(20, 125)
-            .translate((0, 0, 360))
+  end = (cq.Workplane("XY").cylinder(20, 125)
+            .translate((0, 0, 359))
             .polarArray(115, 0, 360, 12)
             .hole(10))
-  body = body.union(flange)
-  cq_show(body, "Housing")
+  cq_show(body.union(end), "Array")
   # Fallback when polarArray does not fit: a for-loop of cylinder().cut() at cos/sin points.
 
 """

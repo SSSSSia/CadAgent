@@ -120,6 +120,13 @@ _PLAN = {
                 }, ["radius", "height"]),
                 _node(["cylinder"], {"radius": _SCALAR, "start": _VECTOR, "end": _VECTOR},
                       ["radius", "start", "end"]),
+                _node(["arc_sweep"], {"radius": _SCALAR, "start": _VECTOR, "via": _VECTOR, "end": _VECTOR},
+                      ["radius", "start", "via", "end"]),
+                _node(["add_arch"], {
+                    "input": _ID, "side": {"type": "string", "enum": ["+X", "-X", "+Y", "-Y", "+Z", "-Z"]},
+                    "axis": {"type": "string", "enum": ["X", "Y", "Z"]}, "radius": _SCALAR,
+                    "span": _SCALAR, "gap": _SCALAR, "offset": _VECTOR,
+                }, ["input", "side", "axis", "radius", "span", "gap"]),
                 _node(["extrude"], {
                     "profile": _PROFILE,
                     "distance": {**_SCALAR, "description": (
@@ -138,8 +145,11 @@ _PLAN = {
                     "origin": {**_VECTOR, "default": [0, 0, 0]},
                 }, ["profile", "axis"]),
                 _node(["translate"], {"input": _ID, "offset": _VECTOR}, ["input", "offset"]),
+                _node(["rotate"], {"input": _ID, "origin": _VECTOR, "axis": _SIGNED_AXIS, "angle": _ANGLE},
+                      ["input", "angle"]),
                 _node(["attach"], {"input": _ID, "reference": _REFERENCE,
-                                   "anchor": _VECTOR, "source": _SOURCE, "offset": _VECTOR,
+                                   "anchor": {"anyOf": [_VECTOR, _SOURCE["properties"]["at"]]},
+                                   "source": _SOURCE, "offset": _VECTOR,
                                    "align": {"type": "string", "enum": ["mate", "coaxial"]},
                                    "gap": _SCALAR}, ["input", "reference"]),
                 _node(["linear_pattern"], {

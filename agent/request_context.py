@@ -227,7 +227,7 @@ def _local_repair_schema(ticket, fields):
 
 
 def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=False, repair_op="",
-               intent=False, scoped=False, brief_only=False, automatic=False, anchored=False,
+               intent=False, scoped=False, brief_only=False, automatic=False, anchored=False, concept=False,
                ticket_id="", local_fields=()):
     """Build the native tool list in stable order, without mutating the catalog."""
     result = []
@@ -273,9 +273,12 @@ def wire_tools(names, *, bounded=False, detailed=False, creating=False, repair=F
             fn = tool["function"]
             params = fn["parameters"]
             brief = intent_schema(features=name == "apply_features", automatic=automatic)
-            if anchored and name == "apply_features":
+            if (anchored or concept) and name == "apply_features":
                 brief["required"].remove("checks")
                 del brief["properties"]["checks"]
+                if concept:
+                    from core.concept_checks import opening_schema
+                    brief["properties"]["openings"] = opening_schema()
             fields = {"intent": brief, **params["properties"]}
             tool = {**tool, "function": {**fn, "parameters": {
                 **params, "properties": fields, "required": ["intent", *params.get("required", [])]}}}

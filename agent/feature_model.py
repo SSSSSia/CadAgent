@@ -35,9 +35,13 @@ class Rejection(str):
         if plan is not None and details["code"] in {
                 "invalid_plan", "invalid_value", "unknown_field", "missing_parameter", "missing_node",
                 "duplicate_node", "unused_node", "cycle", "unsupported_operation"}:
-            from core.plan_diagnostics import invalid_inputs, reference_issues
+            from core.plan_diagnostics import invalid_inputs, placement_issues, reference_issues
             issues = reference_issues(plan)
             invalid = invalid_inputs(plan)
+            if conflicts := placement_issues(plan):
+                message += ("\n" + "\n".join(conflicts) + "\nUse offset for displacement. "
+                            "For a tilt, use rotate with a pivot origin or extrude a sloping profile. "
+                            "Use null to delete an optional field in repair.edits.")
             if invalid:
                 message += ("\nFix all invalid numeric slots together. No arithmetic strings. "
                             'Use a number, "$name", {"terms":{"name":-0.5},"offset":1} '
@@ -47,6 +51,17 @@ class Rejection(str):
                 message += "\nRepair all listed references together. Node ids are bare. Declare "
                 message += "numeric params before using $name or bare keys in terms.\n"
                 message += json.dumps(issues, ensure_ascii=False, separators=(",", ":"))
+            nodes = plan.get("nodes") if isinstance(plan, dict) else None
+            if details.get("operation") == "add_arch" or (
+                    details["code"] == "unused_node" and isinstance(nodes, list)
+                    and any(isinstance(n, dict) and n.get("op") == "add_arch" for n in nodes[:128])):
+                message += ("\nadd_arch returns the support plus a fused span. For direct mounting, input is "
+                            "the supporting body. Set side perpendicular to the span axis. "
+                            "Use gap for the clear distance from the body. Omit offset for centered placement.")
+        if details["code"] == "invalid_intent" and (gap := details.get("join_gap")):
+            from core.concept_checks import gap_message
+            message += ("\nThe unbuilt plan also has a connection problem. " + gap_message(gap)
+                        + " Correct the graph and the brief together before building.")
         if conflicts := details.get("anchor_conflicts"):
             message += ("\nThe unbuilt graph also places material at requested air coordinates "
                         + json.dumps(conflicts, separators=(",", ":"))
@@ -62,7 +77,11 @@ class Rejection(str):
                         "not the last trial. Preserve those checks.")
         elif details.get("kept_measured_draft"):
             message += "\nDiscarded trial. Apply the next patch to the retained earlier measured graph."
-        if drafts and drafts.base:
+        if (drafts and drafts.base and not drafts.focus and not drafts.brief_pending
+                and any(i["code"] in ("unused_node", "duplicate_node") for i in issues)):
+            message += ("\nNo edit. Send a complete corrected plan without repair. Remove unused nodes and "
+                        "parameters. An input patch cannot remove nodes.")
+        elif drafts and drafts.base:
             message += drafts.hint()
         result = super().__new__(cls, message)
         result.diagnostic = details.copy()
@@ -144,7 +163,7 @@ def _check_body_joins(nodes, shapes, output, *, require_single=False):
         name, op = node["id"], node["op"]
         if name not in body:
             continue
-        if op in ("translate", "attach"):
+        if op in ("translate", "rotate", "attach", "add_arch"):
             body.add(node["input"])
         elif op == "cut":
             body.add(node["left"])
@@ -196,6 +215,32 @@ def _cut(node, left, right):
     return result
 
 
+def _add_arch(node, support):
+    import Part
+    from FreeCAD import Vector
+    from core.arch_feature import Arch
+
+    arch = Arch.from_node(node)
+    for u in (-arch.half, arch.half):
+        seat = arch.point(u, -arch.inset)
+        if not support.isInside(Vector(*seat), 1e-6, False):
+            raise FeatureError("disconnected_join", f"Seat {seat} is not inside {node['input']}. "
+                               "Check the chosen side, span and in-plane offset. "
+                               "Both feet must penetrate material.", node["id"])
+    path = [[Vector(*p) for p in segment] for segment in arch.path()]
+    edges = [Part.makeLine(*pts) if len(pts) == 2 else Part.Arc(*pts).toShape() for pts in path]
+    rim = Part.makeCircle(arch.radius, path[0][0], path[0][1]-path[0][0])
+    rail = Part.Wire(edges).makePipeShell([Part.Wire([rim])], True, False)
+    length = 2*(arch.inset + arch.rise + arch.half - 2*arch.bend) + math.pi*arch.bend
+    if (len(rail.Solids) != 1 or not rail.isValid()
+            or not math.isclose(rail.Volume, math.pi*arch.radius**2*length, rel_tol=1e-6)):
+        raise FeatureError("invalid_solid", "Unreliable round span. Check section and bend radii.", node["id"])
+    result = support.fuse(rail)
+    if len(result.Solids) > len(support.Solids) or not support.Volume < result.Volume < support.Volume + rail.Volume:
+        raise FeatureError("disconnected_join", "No reliable volumetric join for the two feet.", node["id"])
+    return result
+
+
 def _evaluate(node, shapes):
     from FreeCAD import Vector
     import Part
@@ -207,6 +252,14 @@ def _evaluate(node, shapes):
         direction = node["direction"] if "direction" in node else AXES[node["axis"]]
         return Part.makeCylinder(node["radius"], node["height"], Vector(*node["origin"]),
                                  Vector(*direction))
+    if op == "arc_sweep":
+        from core.arc_sweep import Arc
+        arc = Arc.from_node(node)
+        rim = Part.makeCircle(arc.radius, Vector(*node["start"]), Vector(*arc.tangent))
+        disk = Part.Face(Part.Wire([rim]))
+        return disk.revolve(Vector(*arc.center), Vector(*arc.normal), math.degrees(arc.angle))
+    if op == "add_arch":
+        return _add_arch(node, shapes[node["input"]])
     if op in ("extrude", "revolve"):
         plane = node["plane"]
         origin = Vector(*node["origin"])
@@ -230,6 +283,10 @@ def _evaluate(node, shapes):
     if op == "translate":
         result = shapes[node["input"]].copy()
         result.translate(Vector(*node["offset"]))
+        return result
+    if op == "rotate":
+        result = shapes[node["input"]].copy()
+        result.rotate(Vector(*node["origin"]), Vector(*AXES[node["axis"]]), node["angle"])
         return result
     left, right = shapes[node["left"]], shapes[node["right"]]
     if op == "cut":
@@ -393,7 +450,13 @@ def _build(plan, previous=None, dirty=None, *, submitted=False, preserve=None, r
     record = json.dumps({"version": 1, "plan": plan}, separators=(",", ":"), allow_nan=False)
     if len(record) > _MAX_LENGTH:
         raise FeatureError("limit", "Feature plan is too large.")
+    if submitted or dirty is not None:
+        from agent.build_events import proposing
+        proposing(nodes, dirty)
     preflight(nodes, requirements)
+    if submitted or dirty is not None:
+        from agent.build_events import notify
+        notify("build")
     cache = dict(previous.shapes) if previous else {}
     if evaluation is not None:
         cache = evaluation.start(nodes)
@@ -429,14 +492,14 @@ def _build(plan, previous=None, dirty=None, *, submitted=False, preserve=None, r
                 except ValueError as exc:
                     raise FeatureError("invalid_solid", "Pattern failed strict geometry checks. "
                                        "Check for touching or overlapping instances.", name) from exc
-            elif node["op"] == "revolve":
+            elif node["op"] in ("revolve", "arc_sweep", "add_arch"):
                 # Topological validity alone misses radial faces that overlap
                 # within OCC's tolerance. The gap depends on the profile too.
                 try:
                     shape.check(True)
                 except ValueError as exc:
                     raise FeatureError(
-                        "invalid_solid", "Revolution failed the kernel's strict geometry check. "
+                        "invalid_solid", "Sweep or revolution failed the kernel's strict geometry check. "
                         "Check for self-intersections or nearly coincident sweep faces.", name,
                     ) from exc
         except FeatureError as exc:

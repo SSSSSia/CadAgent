@@ -25,7 +25,7 @@ def test_mismatched_parameterized_span_never_touches_the_kernel(monkeypatch):
         feature_model._build(plan, submitted=True, requirements=[
             dict(kind="face_span", point=[8, -3, 2], distance=-9, axis="Y", circular=True)])
     assert err.value.diagnostic == dict(code="target_mismatch", path="a", operation="cylinder",
-                                        node="a", stage="preflight")
+                                        node="a", stage="preflight", conflict="bounds")
     assert "Y max" in str(err.value)
 
 

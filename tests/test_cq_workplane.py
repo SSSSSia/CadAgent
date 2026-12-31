@@ -910,13 +910,13 @@ def test_unsupported_primitive_chains_do_not_drop_geometry_or_positions():
 # ---- Prompt examples must execute under the mock sandbox (S5 exit criteria) ----
 
 class TestPromptExamplesExecutable:
-    """Both agent prompts' mug/flange examples must run as-is against the
+    """Both agent prompts' operation examples must run as-is against the
     mocked cq sandbox — locks prompt text to implementation semantics."""
 
     @pytest.mark.parametrize("prompt_name", ["AGENT_SYSTEM_PROMPT", "REACT_SYSTEM_PROMPT"])
     @pytest.mark.parametrize("title", [
-        "Example — mug that holds liquid (named sizes, floor, wall, arc handle):",
-        "Example — flanged cylinder with bolt holes:",
+        "Example — partial-depth cut with linked sizes:",
+        "Example — repeated cuts and a union:",
     ])
     def test_example_executes(self, prompt_name, title):
         prompts_mod = load_module("prompts_s5_examples", "agent", "prompts.py")

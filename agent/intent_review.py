@@ -6,8 +6,8 @@ import re
 
 from agent.design_state import capture_design, current_shape, same_output
 from core.design_intent import (
-    CHECK_GUIDE, GUIDE, MAX_CHECKS, POINT_GUIDE, RELATION_GUIDE,
-    DesignBrief, distinct_requirements, explicit_solid_count,
+    CHECK_GUIDE, CONCEPT_GUIDE, GUIDE, MAX_CHECKS, POINT_GUIDE, RELATION_GUIDE,
+    DesignBrief, distinct_requirements, explicit_solid_count, needs_intent,
 )
 from core.feature_plan import FeatureError
 from core.spatial_checks import failure_deltas, measure_spatial
@@ -74,6 +74,9 @@ class IntentReview:
         # Keep literal fields available for user coordinates, image/selection
         # references and dimensions even if extraction only covered part of them.
         self._prefer_automatic = not dimensional and not re.search(r"\d|\[(?:mark|image)\b", request, re.I)
+        self._concept = (self._prefer_automatic and not reference_rows and not requirements
+                         and not needs_intent(request, dimensional=True))
+        self.derived = False
         self.brief = self.live = None
         self._proposal = None
         self.readings = []
@@ -93,6 +96,10 @@ class IntentReview:
         self.reasons = []
 
     @property
+    def concept(self):
+        return self._concept and self.automatic
+
+    @property
     def automatic(self):
         # If the analytic selector is unavailable, a second declaration for
         # the same unbuilt graph may use literal points. Never after locking.
@@ -101,15 +108,17 @@ class IntentReview:
     def needs_reply(self):
         """Leave non-geometric deliverables to the model, never assume they are done."""
         from agent.request_context import requested_capability
+        from core.design_action import polite_request
         return (requested_capability("capture_view", self.request)
                 or requested_capability("analyze_image", self.request)
+                or bool(re.search(r"[?？]", self.request) and not polite_request(self.request))
                 or bool(re.search(
-                    r"解释|说明|理由|描述|汇报|报告|总结|概述|列出|给出|告诉|计算|比较|对比|分析|建议|示例|代码|步骤|[?？]|"
+                    r"解释|说明|理由|描述|汇报|报告|总结|概述|列出|给出|告诉|计算|比较|对比|分析|建议|示例|代码|步骤|"
                     r"\b(?:explain|describe|why|report|list|summari[sz]e|summary|compute|calculate|compare|"
                     r"suggest|code|steps)\b",
                     self.request, re.I)))
 
-    def context(self, *, brief_only=False):
+    def context(self, *, brief_only=False, allow_python=True):
         if not self.brief:
             required = list(distinct_requirements(self.request))
             if count := explicit_solid_count(self.request):
@@ -123,7 +132,13 @@ class IntentReview:
                          "in world mm. Keep their positions unchanged. Publish one complete result. "
                          "For execute_code only, also include intent.checks with the fixed checks. "
                          "Fixed checks: " + json.dumps(self.anchors, separators=(",", ":")))
+            elif self.concept:
+                guide += "\n" + CONCEPT_GUIDE
+                if allow_python:
+                    guide += ("\nOnly for execute_code include 1-12 intent.checks with literal points.\n"
+                              + CHECK_GUIDE)
             else:
+                guide += "\nInclude intent.checks with 1-12 geometric checks."
                 guide += "\n" + (RELATION_GUIDE if self.automatic else POINT_GUIDE)
                 guide += "\n" + CHECK_GUIDE
             return "\n" + guide + ("\nExplicit relations: " + json.dumps(required) if required else "")
@@ -139,18 +154,27 @@ class IntentReview:
             try:
                 rows = review.requirements.rows if review else []
                 payload = args.pop("intent", None)
+                original = payload
+                derived = False
                 from_reference = False
                 if (self.anchors and "code" not in args and "plan" in args and isinstance(payload, dict)
                         and payload.keys() == {"assumptions", "solids"}):
                     payload = dict(payload, checks=self.anchors)
                     from_reference = self._reference_points
-                if self.brief and self.brief.witnesses:
+                if self.brief and (self.brief.witnesses or self.derived):
                     # Never resample after a repair, even when the original
                     # symbolic declaration is repeated alongside a new graph.
                     if payload == self._proposal or payload == self.brief.data:
                         return
                     raise FeatureError("frozen_intent", "Omit intent. Original sample points are locked.", "intent")
                 plan = args.get("plan") if "code" not in args and not self.brief else None
+                if (self.concept and not rows and plan is not None and isinstance(payload, dict)
+                        and payload.keys() - {"openings"} == {"assumptions", "solids"}):
+                    from core.concept_checks import declared_checks
+                    payload = dict(payload)
+                    openings = payload.pop("openings", [])
+                    payload["checks"] = declared_checks(plan, payload["solids"], openings)
+                    derived = True
                 proposed = DesignBrief.freeze(self.request, rows, payload, plan=plan)
                 if not self.brief:
                     if from_reference and len([r for r in rows if r["kind"] == "material"]) != 1:
@@ -176,6 +200,14 @@ class IntentReview:
                         self.anchor_conflicts = _anchor_conflicts(self.request, plan)
                         if self.anchor_conflicts:
                             exc.diagnostic["anchor_conflicts"] = self.anchor_conflicts
+                        if plan and isinstance(payload, dict) and payload.get("solids") == 1:
+                            from core.concept_checks import join_gap
+                            from core.witness_regions import Regions
+                            try:
+                                if gap := join_gap(Regions(plan)):
+                                    exc.diagnostic["join_gap"] = gap
+                            except (ArithmeticError, ValueError, TypeError, RecursionError):
+                                pass  # Preserve the primary diagnosis.
                 self.failures += 1
                 raise
             if self.brief and proposed != self.brief:
@@ -186,21 +218,27 @@ class IntentReview:
             self.reference_conflicts = []
             self.anchor_conflicts = []
             self.invalid_issue = ""
-            if proposed.witnesses:
+            if proposed.witnesses or derived:
                 from copy import deepcopy
-                self._proposal = deepcopy(payload)
+                self._proposal = deepcopy(original if derived else payload)
             if not self.brief:
                 self.using_reference = from_reference
+                self.derived = derived
             self.brief = proposed
 
     def check(self, shape, model=None):
         """Check a candidate before graph publication or transaction commit."""
+        from agent.build_events import notify, observed_miss
+        notify("measure")
         self.readings = measure_spatial(shape, self.brief)
         from agent.cut_review import refilled_regions
         self.refills = refilled_regions(model, shape, self.brief)
         self.clearances = [dict(r) for r in getattr(model, "clearance_readings", ())]
         self.stage = "candidate"
-        return [r for r in self.readings if r["status"] != "pass"]
+        failures = [r for r in self.readings if r["status"] != "pass"]
+        if failures:
+            observed_miss(failures)
+        return failures
 
     def rejection(self, failures, *, focus=(), hint=""):
         self.failures += 1
@@ -305,11 +343,18 @@ class IntentReview:
             report["intent"] = {
                 "stage": self.stage, "sources": list(self.brief.sources),
                 "reference_points": self.using_reference,
+                "graph_checks": self.derived,
                 "assumptions": self.brief.data["assumptions"], "readings": self.readings,
                 "adjustments": self.adjustments.copy(), "refills": [dict(r) for r in self.refills],
                 "clearances": [dict(r) for r in self.clearances],
                 "witnesses": [dict(index=i, field=k, source=value) for i, k, value in self.brief.witnesses],
             }
+            if self.stage == "document" and self.live:
+                # The observation comes only from the published shape snapshot.
+                # Never display the planned envelope as measured dimensions.
+                bounds = self.live.get("snapshot", {}).get("bounds", {})
+                if all(k in bounds for k in "XYZ"):
+                    report["intent"]["size_mm"] = [bounds[k][1]-bounds[k][0] for k in "XYZ"]
         if self.restoration_failed:
             report["restore_failed"] = True
         if self.stage == "stale":

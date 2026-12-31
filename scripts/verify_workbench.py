@@ -85,6 +85,10 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
             delta, reason = {"content": json.dumps(step, ensure_ascii=False)}, "stop"
         elif step is None:
             delta, reason = {"content": "Finished."}, "stop"
+        elif isinstance(step, str) and "<tool name=" in step:
+            # The service can return only textual ReAct instructions. The
+            # production parser must handle the fallback and the next repair.
+            delta, reason = {"content": step}, "stop"
         else:
             name, args = step
             delta = {"tool_calls": [{
@@ -167,6 +171,35 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     from verify_usage_dialog import verify_usage_chunks
     verify_usage_chunks()
 
+    def verify_request_failure():
+        from ui.strings import t
+
+        def interrupted(payload):
+            raise TimeoutError("Fixture transport detail must stay private")
+
+        assert not steps
+        steps.append(interrupted)
+        panel.text_input.setPlainText("请介绍常用的测量方法")
+        panel.btn_send.click()
+        timeout = time.monotonic() + 12
+        while panel._turn_active or panel._live_threads():
+            QApplication.processEvents()
+            if time.monotonic() >= timeout:
+                raise TimeoutError("The simulated request failed to close")
+            time.sleep(.01)
+        QApplication.processEvents()
+        assert not steps and panel._journal.tools == 0
+        assert t("chat_timeout") in panel.chat_display.toPlainText()
+        assert panel.btn_details.isVisible() and panel.pages.count() == 2
+        panel.btn_details.click()
+        assert panel.steps_display.isVisible() and not panel.btn_details.isVisible()
+        for widget in (panel.chat_display, panel.steps_display):
+            assert "Fixture transport" not in widget.toPlainText()
+        assert "Fixture transport" not in str(panel._session.to_dict())
+        panel.btn_back.click()
+        assert panel.chat_display.isVisible()
+        print("PASS request timeout shown without raw transport text, details available on demand", flush=True)
+
     def verify_stop():
         from ui.strings import t
 
@@ -184,6 +217,20 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
             assert waiting.is_set() and panel._turn_active and panel.btn_stop.isVisible()
             assert panel.btn_send.isEnabled() and not panel.session_combo.isEnabled()
             assert not panel.btn_undo.isEnabled()
+            assert panel.btn_session.isEnabled() and panel.btn_activity.isEnabled()
+            assert not panel.btn_details.isVisible()
+            panel.pages.setCurrentIndex(1)
+            panel._status_tick()
+            assert "已用时" in panel.status_label.text() and "[" not in panel.status_label.text()
+            assert panel.model_status.text() == panel._progress.live()[0]
+            panel.pages.setCurrentIndex(0)
+            assert not any(action.isEnabled() for action in (
+                panel.btn_settings, panel.btn_delete_session, panel.btn_new_session))
+            panel.btn_activity.trigger()
+            assert panel.steps_display.isVisible() and panel.btn_stop.isVisible()
+            assert not panel.btn_process.isEnabled() and not panel.chat_display.isVisible()
+            panel.btn_back.click()
+            assert panel.chat_display.isVisible() and panel.btn_stop.isEnabled()
             capture(panel, preview, "running")
             panel.btn_stop.click()
             assert not panel.btn_stop.isEnabled() and not panel.btn_send.isEnabled()
@@ -205,6 +252,7 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
         print("PASS stop during pending SSE, status and controls restored without running a tool", flush=True)
 
     if panel_only:
+        verify_request_failure()
         verify_stop()
         run_panel_checks(panel, lambda: (len(requests), len(extractions), len(captures)), preview)
         from verify_inspection_view import verify_inspection_view
@@ -512,6 +560,7 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     if preview:
         capture_panel(rejected_path)
     assert panel.model_status.text() == "修改已回滚", panel.model_status.text()
+    assert "试改影响了要求保留的部分" in panel.chat_display.toPlainText()
     assert "protected_change" not in panel.chat_display.toPlainText()
     assert "候选实测" not in panel.chat_display.toPlainText()
     assert any("protected_change" in step["detail"] for step in panel._journal.entries)
@@ -1314,6 +1363,7 @@ def run(root, preview=None, editor_preview=None, models_only=False, examples=Non
     verify_usage_dialog(panel, preview)
     verify_evidence_coverage()
     verify_models()
+    verify_request_failure()
     verify_stop()
     run_panel_checks(panel, lambda: (len(requests), len(extractions), len(captures)), preview)
     from verify_inspection_view import verify_inspection_view

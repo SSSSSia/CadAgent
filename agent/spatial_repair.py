@@ -84,6 +84,8 @@ def _try_one(intent, model, evaluation, review, focus, failures):
     feature_model._confirm_geometry(candidate.shape, expected)
     if review:
         feature_model.check_candidate(candidate, review)
+    from agent.build_events import notify
+    notify("measure")
     readings = measure_spatial(candidate.shape, intent.brief)
     if any(r["status"] != "pass" for r in readings):
         return None

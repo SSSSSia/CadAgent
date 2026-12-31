@@ -42,6 +42,10 @@ class _PanelStreamMixin:
             self._narration.append(t("chat_rejected") + "\n" + prose)
             return  # Only inside the explicitly opened transcript, never an inline claim.
         self._narration.append(prose)
+        if (getattr(self, "_restoring", False) is True or
+                getattr(self, "_turn_active", False) is True and self._loop
+                and (self._loop.intent or self._loop.review)):
+            return  # Plans may contain unverified claims. Keep the full text one click away.
         # Keep an initial plan or assumptions visible. Brief transitions and
         # later attempts share a single full-text link at the end of the turn.
         if len(self._narration) != 1 or not ("\n" in prose or any(c.isdigit() for c in prose) or len(prose) > 80):
@@ -56,7 +60,7 @@ class _PanelStreamMixin:
             f'<span style="color:{c.status_idle};font-size:12px">{esc(t("chat_process"))}</span><br>'
             f'{esc(preview)}</td></tr></table>')
 
-    def _flush_narration(self):
+    def _flush_narration(self, *, attach=False):
         """Publish one immutable snapshot, independent of any deferred final reply."""
         if not self._narration:
             return
@@ -65,6 +69,9 @@ class _PanelStreamMixin:
         lines = [f"{i}. {text}" for i, text in enumerate(self._narration, 1)]
         self._reply_notes.append(t("chat_process") + "\n\n" + "\n\n".join(lines))
         self._narration.clear()
+        if attach and self._note_to_link is None:
+            self._note_to_link = index
+            return
         c = self._get_colors()
         self._insert_html(
             f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
@@ -173,6 +180,10 @@ class _PanelStreamMixin:
         if self._loop.mode == "react" if self._loop else False:
             return
         self._streaming_text += delta_text
+        if self._loop and self._loop.intent:
+            # Keep the stream for the final response, but never flash a claim
+            # of success before the host has accepted the design.
+            return
         if self._stream_timer is None:
             self._stream_timer = QtCore.QTimer(self)
             self._stream_timer.setSingleShot(True)

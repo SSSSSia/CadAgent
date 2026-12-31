@@ -10,7 +10,7 @@ import itertools
 import math
 from dataclasses import dataclass
 
-from core.coordinates import AXES, rotate_vec
+from core.coordinates import AXES, rotate_vec, turn
 from core.feature_plan import MAX_PATTERN_INSTANCES, PATTERN_OPS, FeatureError
 
 _AXES = "XYZ"
@@ -88,6 +88,21 @@ def _swept(node):
     return _bounds(vertices()).shifted(node["origin"])
 
 
+def _rotated(node, seed, angle):
+    k = _AXES.index(node["axis"][-1])
+    corners = (turn(p, node["origin"], node["axis"], angle)
+               for p in itertools.product(*zip(seed.lo, seed.hi)))
+    # A rotated bounding box can have empty corners. Only right-angle
+    # permutations preserve guaranteed supports on the other axes.
+    tight = [v and (i == k or angle % 90 == 0) for i, v in enumerate(seed.tight)]
+    if angle % 180 == 90:
+        a, b = (k+1) % 3, (k+2) % 3
+        tight[a], tight[b] = tight[b], tight[a]
+    if seed.members:
+        return _union([_rotated(node, m, angle) for m in seed.members], pattern=True)
+    return _bounds(corners, tuple(tight))
+
+
 def _pattern(node, seed):
     boxes = [seed]
     count = node["count"]
@@ -97,29 +112,18 @@ def _pattern(node, seed):
     else:
         total = node["angle"]
         step = total / (count if abs(total) == 360 else count - 1)
-        k = _AXES.index(node["axis"][-1])
-        a, b = (k+1) % 3, (k+2) % 3
-        center = node["origin"]
         for i in range(1, count):
-            angle = math.radians(step * i * AXES[node["axis"]][k])
-            c, s = math.cos(angle), math.sin(angle)
-            corners = []
-            for p in itertools.product(*zip(seed.lo, seed.hi)):
-                point = list(p)
-                x, y = p[a] - center[a], p[b] - center[b]
-                point[a] = center[a] + c*x - s*y
-                point[b] = center[b] + s*x + c*y
-                corners.append(point)
-            # The rotated envelope may contain empty corners.
-            boxes.append(_bounds(corners, tuple(j == k and seed.tight[k] for j in range(3))))
+            boxes.append(_rotated(node, seed, step*i))
     return _union(boxes, pattern=True)
 
 
-def _reject(node, code, message, field=None):
+def _reject(node, code, message, field=None, *, conflict=""):
     name = node["id"]
     exc = FeatureError(code, "Preflight, before kernel evaluation. " + message,
                        f"{name}.{field}" if field else name, node=name, operation=node["op"])
     exc.diagnostic["stage"] = "preflight"
+    if conflict:
+        exc.diagnostic["conflict"] = conflict
     raise exc
 
 
@@ -191,12 +195,20 @@ def _propagate(node, known):
         return Envelope(start, tuple(a + b for a, b in zip(start, node["size"])))
     if op == "cylinder":
         return _cylinder(node)
+    if op == "arc_sweep":
+        from core.arc_sweep import Arc
+        return Envelope(*Arc.from_node(node).bounds())
     if op in ("extrude", "revolve"):
         return _swept(node)
     if "input" in node:
         seed = known[node["input"]]
         if seed is None:
             return None
+        if op == "add_arch":
+            from core.arch_feature import Arch
+            return _union((seed, Envelope(*Arch.from_node(node).bounds())))
+        if op == "rotate":
+            return _rotated(node, seed, node["angle"])
         if op in ("translate", "attach"):
             delta = placement_offset(node, known)
             return seed.shifted(delta) if delta is not None else None
@@ -236,7 +248,7 @@ def _targets(node, envelope, rows):
                 _reject(node, "target_mismatch",
                         f"Expected {axis} {field} {expected:.9g} mm. {node['id']} can only give "
                         f"[{low:.9g},{high:.9g}] mm. World envelope {envelope.intervals()}. "
-                        "Check size, anchor, origin and signed direction.")
+                        "Check size, anchor, origin and signed direction.", conflict="bounds")
 
 
 def _passage(nodes, known, rows):
@@ -281,7 +293,7 @@ def _passage(nodes, known, rows):
                     f"depth {row.get('depth', 'unspecified')}. Stock {stock['id']} "
                     f"{axis}=[{a.lo[k]:.9g},{a.hi[k]:.9g}], cutter {tool['id']} "
                     f"{axis}=[{b.lo[k]:.9g},{b.hi[k]:.9g}]. Their overlap is {depth:.9g} mm. "
-                    "Check start, end or axial height.")
+                    "Check start, end or axial height.", conflict="passage")
 
 
 def envelope_for(node, known):
@@ -301,7 +313,7 @@ def preflight(nodes, requirements=()):
     for node in nodes:
         if node["op"] in PATTERN_OPS:
             counts[node["id"]] = node["count"]
-        elif node["op"] in ("translate", "attach"):
+        elif node["op"] in ("translate", "rotate", "attach"):
             counts[node["id"]] = counts.get(node["input"], 0)
         elif node["op"] == "cut":
             uses += counts.get(node["right"], 0)
@@ -322,5 +334,6 @@ def preflight(nodes, requirements=()):
             overlap = _overlap(left, right)
             if any(a-b > _TOL for a, b in zip(overlap.lo, overlap.hi)):
                 _reject(last, "target_mismatch", f"Separated union inputs {last['left']} ({left.intervals()}) "
-                        f"and {last['right']} ({right.intervals()}) cannot form one solid.", "right")
+                        f"and {last['right']} ({right.intervals()}) cannot form one solid.", "right",
+                        conflict="gap")
     return known

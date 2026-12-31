@@ -42,7 +42,7 @@ _DIAGNOSTIC_CODES = {
     "clearance_refilled", "unverified_clearance",
     "measurement_unavailable", "preservation_unknown", "rollback_failed", "unused_parameter", "lost_binding",
 }
-_OPERATIONS = {"box", "cylinder", "extrude", "revolve", "translate", "cut", "union", "intersect",
+_OPERATIONS = {"box", "cylinder", "arc_sweep", "add_arch", "extrude", "revolve", "translate", "rotate", "cut", "union", "intersect",
                "linear_pattern", "polar_pattern", "attach"}
 
 
@@ -71,7 +71,8 @@ def _fault_slot(result):
     """Keep schema field names only. Never log parameter names or raw model messages."""
     import re
     keys = {"size", "origin", "offset", "height", "radius", "axis", "direction", "anchor",
-            "start", "end", "step", "angle", "count", "profile", "distance", "left", "right",
+            "start", "via", "end", "step", "angle", "count", "profile", "distance", "left", "right",
+            "side", "span",
             "input", "terms", "reference", "output", "plan", "params", "repair", "assumptions",
             "solids", "checks", "id", "op", "nodes", "intent", "edits", "base", "plane"}
     info = getattr(result, "diagnostic", {})
@@ -762,7 +763,7 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None, case_i
     from cad_benchmark_cases import (
         CASES, HOLDOUT_CASES, PROFILE_CASES, PATTERN_CASES, FRESH_CASES, TRANSFER_CASES, SPATIAL_CASES, RELATION_CASES,
     )
-    from core.design_intent import CHECK_GUIDE, GUIDE, POINT_GUIDE, RELATION_GUIDE
+    from core.design_intent import CHECK_GUIDE, CONCEPT_GUIDE, GUIDE, POINT_GUIDE, RELATION_GUIDE
     logger.log_info = logger.log_error = logger.log_warning = logger.log_quiet = lambda *_a, **_kw: None
     from agent import tools
     from agent.prompts import system_prompt
@@ -778,7 +779,7 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None, case_i
     modes.append(dict(bounded=True))
     modes.extend((dict(creating=True, repair=True, scoped=True), dict(creating=True, repair=True, intent=True, brief_only=True)))
     source = json.dumps({
-        "intent": [GUIDE, CHECK_GUIDE, POINT_GUIDE, RELATION_GUIDE,
+        "intent": [GUIDE, CHECK_GUIDE, POINT_GUIDE, RELATION_GUIDE, CONCEPT_GUIDE,
                    wire_tools(HEADLESS_TOOLS, creating=True, intent=True, automatic=True, anchored=True),
                    wire_tools(HEADLESS_TOOLS, creating=True, intent=True, anchored=True),
                    wire_tools(HEADLESS_TOOLS, creating=True, intent=True, automatic=True),
@@ -815,7 +816,9 @@ def run(temp, online, suite="baseline", geometry_dir=None, previous=None, case_i
         "agent/intent_review.py", "agent/spatial_repair.py", "agent/cut_review.py", "core/design_intent.py",
         "core/spatial_checks.py", "core/spatial_relations.py", "core/spatial_repair.py", "core/witness_regions.py",
         "core/feature_dimensions.py", "core/reference_points.py",
-        "core/coordinates.py", "core/feature_plan.py", "core/design_requirements.py",
+        "core/coordinates.py", "core/arc_sweep.py", "core/arch_feature.py", "core/feature_plan.py",
+        "core/design_requirements.py",
+        "core/design_action.py", "core/concept_checks.py",
         "core/planar_profile.py", "core/bore_edit.py", "core/face_span.py",
         "core/region_dimensions.py", "core/profile_dimensions.py", "core/pattern_dimensions.py",
         "core/material_requirements.py", "core/material_checks.py",

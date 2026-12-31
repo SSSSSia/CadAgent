@@ -502,7 +502,8 @@ class AgentLoop:
         if self._context:
             parts.append(f"\nCURRENT DOCUMENT CONTEXT:\n{self._context}")
         if self.intent:
-            parts.append(self.intent.context(brief_only=self.drafts.brief_pending))
+            parts.append(self.intent.context(brief_only=self.drafts.brief_pending,
+                                             allow_python=not self.tool_restriction("execute_code", "{}")))
         if self.review:
             parts.append(self.review.context())
             if self.review.report:
@@ -547,8 +548,10 @@ class AgentLoop:
             parts.append("\nOnly resubmit the corrected intent with repair.base=" + self.drafts.base +
                          ". The unexecuted plan is cached. Do not repeat its nodes or parameters.")
         elif self.drafts.base:
-            parts.append("\nOnly the retained draft can be repaired. Its current repair.base is "
-                         + self.drafts.base + ". Keep its unaffected nodes and parameter bindings.")
+            parts.append("\nFor a patch use repair.base=" + self.drafts.base
+                         + ". Keep unaffected nodes and parameter bindings.")
+            if not self.drafts.focus:
+                parts.append(" To remove, add or replace nodes send the complete corrected plan without repair.")
             if self.intent and not self.intent.brief:
                 parts.append("\nIntent has not been frozen. Include intent together with the repaired graph or patch.")
             if self.drafts.passed:
@@ -628,7 +631,7 @@ class AgentLoop:
             creating=self._creating_graph(), repair=bool(self.drafts.base), repair_op=self.drafts.operation,
             intent=bool(self.intent and not self.intent.brief), scoped=bool(self.drafts.focus),
             automatic=bool(self.intent and self.intent.automatic),
-            anchored=bool(self.intent and self.intent.anchors),
+            anchored=bool(self.intent and self.intent.anchors), concept=bool(self.intent and self.intent.concept),
             ticket_id=self.drafts.base, local_fields=self.drafts.local_fields(),
             brief_only=self.drafts.brief_pending)
         messages = self._controller.session.get_messages()

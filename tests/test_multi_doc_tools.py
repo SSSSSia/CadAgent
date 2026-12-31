@@ -65,7 +65,7 @@ def test_apply_features_definition_and_react_example():
     nodes = plan["properties"]["nodes"]["items"]["anyOf"]
     assert all(not n["additionalProperties"] for n in nodes)
     ops = {op for n in nodes for op in n["properties"]["op"]["enum"]}
-    assert ops == {"box", "cylinder", "extrude", "revolve", "translate", "attach",
+    assert ops == {"box", "cylinder", "arc_sweep", "add_arch", "extrude", "revolve", "translate", "rotate", "attach",
                    "linear_pattern", "polar_pattern", "cut", "union", "intersect"}
     calls = parse_react_tool_calls(REACT_SYSTEM_PROMPT)
     args = next(c["function"]["arguments"] for c in calls if c["function"]["name"] == fn["name"])

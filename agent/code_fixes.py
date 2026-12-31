@@ -132,52 +132,6 @@ def unsupported_cq_call(code: str) -> str | None:
     return None
 
 
-_VESSEL_RE = re.compile(r"马克杯|杯子|水杯|茶杯|碗|mug|\bcup\b|\bpot\b", re.I)
-_HOLLOW_WALL_RE = re.compile(
-    r"\.circle\s*\([^)]*\)(?:\s|#.*\n)*\.circle\s*\(|make_hollow_cylinder\s*\("
-)
-_SOLID_DISK_RE = re.compile(
-    r"\.circle\s*\([^)]*\)(?:\s|#.*\n)*\.extrude\s*\("
-)
-_SHELL_TOP_RE = re.compile(r"\.shell\s*\([^)]*open\s*=\s*['\"]top['\"]")
-_FLAT_GRIP_RE = re.compile(r"方手柄|扁平|flat grip|box handle|矩形手柄", re.I)
-
-
-def vessel_floor_warning(code: str, description: str = "") -> str | None:
-    """Tell the model a labeled cup is still an open tube or a slab handle.
-
-    The quality gate only checks that one solid exists. A hollow extrude
-    passes that and still cannot hold liquid.
-    """
-    labels = "\n".join(re.findall(r"""['"]([^'"]*)['"]""", code))
-    blob = f"{description}\n{labels}"
-    if not _VESSEL_RE.search(blob):
-        return None
-    notes = []
-    hollow = _HOLLOW_WALL_RE.search(code) is not None
-    shelled = _SHELL_TOP_RE.search(code) is not None
-    if hollow and not shelled:
-        rest = _HOLLOW_WALL_RE.sub(" ", code)
-        has_floor = _SOLID_DISK_RE.search(rest) is not None or ".cylinder(" in code
-        if not has_floor:
-            notes.append(
-                "This is a tube open at both ends, so it cannot hold liquid. "
-                "Add a floor with one .circle(outer_r).extrude(floor_h) "
-                "unioned under the wall, or start from "
-                ".cylinder(H, R).shell(wall, open='top'). "
-                "A second hollow extrude is a flange, not a bottom."
-            )
-    if "make_box_handle" in code and "make_arc_handle" not in code:
-        if not _FLAT_GRIP_RE.search(blob):
-            notes.append(
-                "make_box_handle is a rectangular slab. "
-                "A mug handle is make_arc_handle unless a flat grip was requested."
-            )
-    if not notes:
-        return None
-    return " ".join(notes)
-
-
 def pre_validate_code(code: str) -> tuple[bool, str]:
     """Validate code syntax via compile(). Returns (ok, error_msg)."""
     try:

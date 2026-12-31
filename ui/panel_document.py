@@ -50,7 +50,28 @@ def _visible_shapes() -> dict[str, dict[str, int]] | None:
         return None
 
 
-def _fit_changed_views(before: dict[str, dict[str, int]]) -> None:
+def _first_view(view, name, before, intent):
+    """Choose an initial angle only when the target had no visible geometry."""
+    if before.get(name):
+        return
+    if (intent and getattr(intent, "derived", False) is True and intent.live
+            and intent.live["target"].partition(".")[0] == name):
+        from agent.request_context import requested_outputs
+        from ui.concept_view import viewing_direction
+        if "set_view" in requested_outputs(intent.request):
+            return
+        if name in before and view.getViewDirection().z > -.999999:
+            return  # An existing document already has a custom orientation.
+        if direction := viewing_direction(intent.readings):
+            eye, up = FreeCAD.Vector(*direction), FreeCAD.Vector(0, 0, 1)
+            view.setCameraOrientation(FreeCAD.Rotation(FreeCAD.Vector(), up, eye, "ZYX"))
+            return
+        view.viewIsometric()
+    elif name not in before:
+        view.viewIsometric()
+
+
+def _fit_changed_views(before: dict[str, dict[str, int]], intent=None) -> None:
     for name, shapes in (_visible_shapes() or {}).items():
         if not shapes or shapes == before.get(name):
             continue
@@ -59,8 +80,10 @@ def _fit_changed_views(before: dict[str, dict[str, int]]) -> None:
             view = gui_doc.activeView() if gui_doc else None
             if view is None:
                 continue
-            if name not in before:
-                view.viewIsometric()
+            try:
+                _first_view(view, name, before, intent)
+            except Exception as exc:
+                log_warning(f"Could not orient initial view for {name}: {exc}")
             view.fitAll()
         except Exception as exc:
             log_warning(f"Failed to adjust 3D view for {name}: {exc}")
@@ -124,7 +147,7 @@ def dispatch_panel_tool(loop, name: str, args: str) -> str:
         loop.review.on_edit(result.target)
         result.reviewed = True
     if before is not None and result.startswith("OK:"):
-        _fit_changed_views(before)
+        _fit_changed_views(before, getattr(loop, "intent", None))
     if editing or name == "undo_last":
         # A failed exec may already have changed the document. Undo restores
         # its own camera and can also replace the document with a new name.

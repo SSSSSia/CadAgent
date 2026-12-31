@@ -48,8 +48,13 @@ def check_usage(panel, preview):
     assert journal.tools == journal.requests == 2
     assert journal.usage == {"prompt_tokens": (2, 180), "completion_tokens": (2, 20), "total_tokens": (2, 200)}
     assert [row["status"] for row in journal.entries].count("failed") == 1
-    panel.btn_usage.click()
+    assert panel.pages.count() == 2 and not panel.btn_details.isVisible()
+    assert panel.btn_activity in panel.btn_session.menu().actions()
+    panel.btn_activity.trigger()
     QApplication.processEvents()
+    assert not panel.pages.isVisible() and panel.steps_display.isVisible()
+    assert panel.model_status.text() == t("panel_steps")
+    panel.steps_display.anchorClicked.emit(QUrl("usage:toggle"))
     text = panel.steps_display.toPlainText()
     assert "target_mismatch" in text and t("panel_transport") in text and "200" in text, text[:350]
     capture(panel, preview, "activity")
@@ -59,6 +64,8 @@ def check_usage(panel, preview):
     assert "target_mismatch" in panel.steps_display.toPlainText()
     panel.steps_display.anchorClicked.emit(QUrl("usage:toggle"))
     assert t("panel_transport") not in panel.steps_display.toPlainText()
+    panel.btn_back.click()
+    assert panel.pages.isVisible() and not panel.steps_display.isVisible()
     panel.pages.setCurrentIndex(0)
     print("PASS usage breakdown, live rejection, repair, expandable step and per-field provider counts", flush=True)
 
@@ -99,7 +106,8 @@ def run_panel_checks(panel, counters, preview):
         assert panel.model_status.text() == summarize_report(expected)["title"], (
             panel.model_status.text(), summarize_report(expected))
         assert not panel.btn_stop.isVisible()
-        assert panel.pages.count() == 3
+        assert panel.pages.count() == 2
+        assert [panel.pages.tabText(i) for i in range(2)] == [t("panel_chat"), t("panel_checks")]
 
     # Use the real ChatSession serializer. Doubled, orphan and missing replies
     # must never draw success for the request before its actual result.
@@ -122,9 +130,10 @@ def run_panel_checks(panel, counters, preview):
     assert summarize_report(mismatch)["title"] in panel.chat_display.toPlainText()
     assert summarize_report(old_session.design_reports[-1])["title"] in panel.chat_display.toPlainText()
     assert summarize_report(report)["title"] not in panel.chat_display.toPlainText()
-    panel.pages.setCurrentIndex(2)
+    panel.btn_activity.trigger()
     assert panel.steps_display.toPlainText().count("执行脚本") == 3
-    panel.pages.setCurrentIndex(0)
+    panel.btn_back.click()
+    assert panel.pages.currentIndex() == 0 and panel.chat_display.isVisible()
     assert panel._reply_notes[-1] == "Unverified final claim"
     assert "Unverified final claim" not in panel.chat_display.toPlainText()
     assert t("design_covered") not in panel.check_display.toPlainText()

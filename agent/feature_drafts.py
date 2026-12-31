@@ -113,7 +113,7 @@ class DraftStore:
             if evaluation.nodes:
                 self.protected_cuts = clearance_links({"nodes": evaluation.nodes})
             self.brief_pending = (diagnostic.get("code") == "invalid_intent"
-                                  and not diagnostic.get("anchor_conflicts"))
+                                  and not diagnostic.get("anchor_conflicts") and not diagnostic.get("join_gap"))
             self.passed = passed
             self.focus = tuple(diagnostic.get("focus", ()))
             if self.focus and not self.local_fields():

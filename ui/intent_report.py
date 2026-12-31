@@ -128,6 +128,42 @@ def stopped_caption(data):
     return t("intent_limit")
 
 
+def concept_lines(data):
+    """Only actual document observations. Do not summarize generated assumptions as facts."""
+    if (not isinstance(data, dict) or data.get("stage") != "document"
+            or not (rows := _items(data, "readings"))
+            or any(not isinstance(r, dict) or r.get("status") != "pass" for r in rows)):
+        return []
+    lines, counts, walls, paths = [], [], [], []
+    for row in rows:
+        spec, actual = row.get("spec"), row.get("measured")
+        if not isinstance(spec, dict) or not isinstance(actual, dict) or actual.get("reason"):
+            continue
+        if spec.get("kind") == "solids":
+            count = actual.get("count")
+            if type(count) is int and 0 < count < 10000 and count == spec.get("count"):
+                counts.append(t("intent_body_count", count=count))
+        if spec.get("kind") == "opening" and spec.get("backed") is True:
+            stock = actual.get("back_material")
+            if type(stock) in (int, float) and 0 < stock < 1e15:
+                key = "intent_base_stock" if actual.get("back_axis") == "-Z" else "intent_rear_stock"
+                walls.append(t(key, size=f"{stock:.6g}"))
+        if spec.get("kind") == "sections" and actual.get("conflicts") == []:
+            lengths = actual.get("material_lengths")
+            for axis in "XYZ":
+                if isinstance(lengths, dict) and all(
+                        sign+axis in _items(spec, "clear") and type(lengths.get(sign+axis)) in (float, int)
+                        and lengths[sign+axis] == 0 for sign in "+-"):
+                    paths.append(t("intent_clear_section", axis=axis))
+    size = data.get("size_mm")
+    if isinstance(size, list) and len(size) == 3 and all(
+            type(x) in (int, float) and 0 < x < 1e15 for x in size):
+        lines.append(t("intent_observed_size", size=" × ".join(f"{x:.6g}" for x in size)))
+    if counts:
+        lines.append(counts[0])
+    return lines + walls[:1] + paths[:1]
+
+
 def render_intent(data, colors, *, past=False):
     if not isinstance(data, dict):
         return ""
@@ -184,6 +220,8 @@ def render_intent(data, colors, *, past=False):
     html.append("<p><b>" + t(title.get(str(stage), "intent_pending")) + "</b></p>")
     if data.get("reference_points") is True:
         html.append(f'<p style="color:{muted}">{t("intent_reference_points")}</p>')
+    if data.get("graph_checks") is True:
+        html.append(f'<p style="color:{muted}">{t("intent_graph_checks")}</p>')
     for row in _items(data, "clearances")[:32]:
         try:
             text = t("intent_protected_cut", source=row["source"], index=row["instance"],

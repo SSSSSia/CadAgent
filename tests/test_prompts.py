@@ -29,14 +29,17 @@ HELPER_NAMES = [
     "safe_cut",
     "make_hollow_cylinder",
     "make_ring",
-    "make_box_handle",
-    "make_arc_handle",
     "ensure_doc",
 ]
 
 
 class TestAgentPromptsContainHelpers:
-    """Agent prompts must reference all helper functions."""
+    """Offer domain-neutral helpers and preserve existing calls in the runtime."""
+
+    @pytest.mark.parametrize("name", ["make_box_handle", "make_arc_handle", "cup_radius", "mug that"])
+    def test_specialized_legacy_constructions_are_not_promoted(self, name):
+        for prompt in ALL_PROMPTS.values():
+            assert name not in prompt
 
     @pytest.mark.parametrize("helper", HELPER_NAMES)
     def test_agent_prompt_has_helper(self, helper):
@@ -179,5 +182,7 @@ class TestSharedPromptSections:
             assert "Sweeps, loft" in prompt
             assert "open at both ends" in prompt
             assert "OD = 80" in prompt
-            assert "make_arc_handle(cup_radius=outer_r" in prompt
+            assert "workplane(offset=HEIGHT - DEPTH)" in prompt
+            assert "arc_sweep" in prompt and "add_arch" in prompt
+            assert "Example — mug" not in prompt
             assert 'There is no "top"' in prompt

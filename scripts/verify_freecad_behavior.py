@@ -762,32 +762,49 @@ def part_f(workdir):
             f"{name} bores clear at both ends and midplane, adjacent walls intact",
         )
 
-    # Run the code the agent actually sees, including the primitive-based array.
-    for name, title in (("F3Mug", "mug that holds liquid"), ("F4Housing", "flanged cylinder")):
+    # Keep old API coverage independent of any object examples in prompts.
+    legacy = _tool_shape("F3Legacy", textwrap.dedent("""
+        floor = cq.Workplane("XY").circle(40).extrude(5)
+        wall = cq.Workplane("XY").workplane(offset=5).circle(40).circle(37).extrude(95)
+        handle = make_arc_handle(cup_radius=40, handle_r=6, arc_r=18, z_center=50)
+        cq_show(floor.union(wall).union(handle), "Legacy")
+    """))
+    if legacy is not None:
+        _report(
+            _inside(legacy, 0, 0, 4.99) and not _inside(legacy, 0, 0, 5.01)
+            and _inside(legacy, 38, 0, 99) and not _inside(legacy, 36, 0, 99)
+            and _inside(legacy, 56, 0, 50) and not _inside(legacy, 46, 0, 50),
+            "F3 legacy helper retains the base, wall and clearance",
+        )
+    for name, title in (("F3Recess", "partial-depth cut"), ("F4Array", "repeated cuts")):
         block = AGENT_SYSTEM_PROMPT.split("Example — " + title, 1)[1]
         code = textwrap.dedent(block.split("\n", 1)[1].split("\n\n", 1)[0])
         shape = _tool_shape(name, code)
         if shape is None:
             continue
-        if name == "F3Mug":
+        if name == "F3Recess":
             _report(
-                _inside(shape, 0, 0, 4.99) and not _inside(shape, 0, 0, 5.01)
-                and _inside(shape, 38, 0, 99) and not _inside(shape, 36, 0, 99)
-                and _inside(shape, 56, 0, 50) and not _inside(shape, 46, 0, 50),
-                "F3 prompt example has a floor, cavity, wall and open handle",
+                _inside(shape, 0, 0, 15.99) and not _inside(shape, 0, 0, 16.01)
+                and _inside(shape, 20.01, 0, 23) and not _inside(shape, 19.99, 0, 23)
+                and _bounds(shape) == (-40, -40, 0, 40, 40, 24)
+                and math.isclose(shape.Volume, math.pi * (40**2*24 - 20**2*8)),
+                "F3 prompt example cuts a recess of radius 20 with 16 mm remaining",
             )
         else:
-            expected = sorted(
-                (round(115 * math.cos(i * math.pi / 6), 6),
-                 round(115 * math.sin(i * math.pi / 6), 6), 5, 360, 380)
-                for i in range(12)
-            )
-            _report(
-                _axial_bores(shape) == expected
-                and _bounds(shape) == (-125, -125, 0, 125, 125, 380)
-                and math.isclose(shape.Volume, math.pi * (100**2 * 360 + (125**2 - 12 * 25) * 20)),
-                "F4 prompt example has a coaxial body and twelve through bores on PCD 230",
-            )
+            for base in (359, 360):
+                if base == 360:
+                    shape = _tool_shape("F4Flush", code.replace("(0, 0, 359)", "(0, 0, 360)"))
+                expected = sorted(
+                    (round(115 * math.cos(i * math.pi / 6), 6),
+                     round(115 * math.sin(i * math.pi / 6), 6), 5, base, base+20)
+                    for i in range(12)
+                )
+                _report(
+                    shape is not None and _axial_bores(shape) == expected
+                    and _bounds(shape) == (-125, -125, 0, 125, 125, base+20)
+                    and math.isclose(shape.Volume, math.pi * (100**2 * base + (125**2 - 12 * 25) * 20)),
+                    f"F4 coaxial union at Z={base} and twelve through bores on PCD 230",
+                )
 
     for plane, expected in (
         ("XY", (6, -8, 3, 16, 2, 7)), ("XZ", (6, -2, -7, 16, 2, 3)),
@@ -1855,6 +1872,8 @@ def main():
         run_spatial_checks(_report)
         from verify_feature_links import run_feature_links
         run_feature_links(_report, workdir)
+        from verify_open_design import run_open_checks
+        run_open_checks(_report, workdir)
         from verify_placements import run_placements
         run_placements(_report, workdir)
         from verify_functional import run_functional

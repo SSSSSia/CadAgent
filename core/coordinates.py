@@ -14,6 +14,22 @@ BOX_ANCHORS = {"min": (False, False, False), "base": (True, True, False),
                "center": (True, True, True)}
 
 
+def turn(point, origin, axis, degrees):
+    """Rigid right-hand rotation about a signed world axis through a pivot."""
+    k = "XYZ".index(axis[-1])
+    a, b = (k+1) % 3, (k+2) % 3
+    angle = degrees*AXES[axis][k]
+    if angle % 90 == 0:
+        c, s = ((1, 0), (0, 1), (-1, 0), (0, -1))[int(angle/90) % 4]
+    else:
+        c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    x, y = point[a]-origin[a], point[b]-origin[b]
+    out = list(point)
+    out[a] = origin[a] + c*x - s*y
+    out[b] = origin[b] + s*x + c*y
+    return tuple(out)
+
+
 def rotate_vec(x, y, z, plane):
     if plane == "XY":
         return x, y, z

@@ -13,6 +13,7 @@ import math
 import re
 
 from core.bore_edit import single_bore_edit
+from core.design_action import creation_request
 from core.face_span import face_spans
 from core.material_requirements import bind_local_bores, material_constraints, valid_material
 from core.pattern_dimensions import pattern_positions
@@ -82,10 +83,6 @@ _RESTART = re.compile(
     r"替换(?:成|为|当前|现有|整个|原有|模型|零件)|新(?:的)?(?:任务|模型|设计|零件)|"
     r"\b(?:start (?:over|from scratch)|new (?:task|model|design|part)|"
     r"replace (?:the |this |current |existing )*(?:part|model|design|object)|replace with)\b", re.I,
-)
-_CREATE = re.compile(
-    r"^(?:请|帮我|给我|再|现在|麻烦|\s)*(?:创建|生成|构建|制作|绘制|(?:建|做)(?:一?个|一?件|一?组)|画|设计)|"
-    r"^\s*(?:please )?(?:create|make|build|draw|design)\b", re.I,
 )
 _EDIT = re.compile(
     r"改为|改到|改成|修改|更改|调整|调到|调为|设为|加厚|加宽|加长|增大|减小|扩大|缩小|"
@@ -225,7 +222,7 @@ def classify_revision(text: str) -> str:
             or single_bore_edit(text)):
         return "preserve"
     existing = re.search(r"现有|当前|原有|\b(?:existing|current|previous)\b", active, re.I)
-    if _CREATE.search(active) and not existing:
+    if creation_request(active) and not existing:
         return "replace"
     if _EDIT.search(active):
         return "edit"

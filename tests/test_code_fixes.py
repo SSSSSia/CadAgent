@@ -11,7 +11,6 @@ _mod = load_module("code_fixes", "agent", "code_fixes.py")
 pre_validate_code = _mod.pre_validate_code
 error_hint = _mod.error_hint
 unsupported_cq_call = _mod.unsupported_cq_call
-vessel_floor_warning = _mod.vessel_floor_warning
 
 
 # ---- pre_validate_code ----
@@ -563,36 +562,19 @@ def test_workplane_offset_is_allowed():
     assert unsupported_cq_call(code) is None
 
 
-def test_open_mug_tube_is_rejected():
-    code = (
-        'body = cq.Workplane("XY").circle(40).circle(37).extrude(100)\n'
-        'cq_show(body, "Simple Mug")\n'
-    )
-    note = vessel_floor_warning(code, "创建简化版的马克杯")
-    assert note is not None
-    assert "both ends" in note
-
-
-def test_mug_with_floor_and_arc_handle_is_accepted():
-    code = (
-        "floor = cq.Workplane('XY').circle(outer_r).extrude(FLOOR)\n"
-        "wall = cq.Workplane('XY').circle(outer_r).circle(inner_r).extrude(95)\n"
-        "handle = make_arc_handle(cup_radius=outer_r, handle_r=6, arc_r=18, z_center=50)\n"
-        'cq_show(mug, "Mug")\n'
-    )
-    assert vessel_floor_warning(code, "mug") is None
-
-
-def test_box_handle_on_a_mug_is_rejected():
-    code = (
-        "floor = cq.Workplane('XY').circle(40).extrude(5)\n"
-        "wall = cq.Workplane('XY').circle(40).circle(37).extrude(95)\n"
-        "handle = make_box_handle(cup_radius=40, width=12, depth=20, height=70, z=15)\n"
-        'cq_show(mug, "Mug")\n'
-    )
-    note = vessel_floor_warning(code, "mug")
-    assert note is not None
-    assert "make_arc_handle" in note
+@pytest.mark.parametrize("label", ["Simple Mug", "Bearing", "马克杯", "Sleeve", "Body"])
+@pytest.mark.parametrize("construction", [
+    "cq.Workplane('XY').circle(40).circle(37).extrude(100)",
+    "cq.Workplane('XY').cylinder(30, 14)",
+    "make_box_handle(40, 12, 20, 70, 15)",
+    "make_arc_handle(40, 6, 18, 50)",
+])
+def test_prevalidation_accepts_the_same_supported_operations_for_every_label(label, construction):
+    # A shape's function cannot be inferred from its label or syntax. Actual
+    # backing, connections and clearances are verified in verify_open_design.
+    code = f'body = {construction}\ncq_show(body, "{label}")'
+    assert pre_validate_code(code) == (True, "")
+    assert unsupported_cq_call(code) is None
 
 
 def test_workplane_loft_hint_does_not_suggest_makeloft():

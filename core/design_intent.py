@@ -503,10 +503,23 @@ def intent_schema(*, features=False, automatic=False):
 
 GUIDE = """Before building, include top-level intent alongside plan or code in the SAME first call.
 intent={assumptions:[short design decisions in the user's language, especially unspecified dimensions],
-solids:final connected solid count after all Booleans,checks:[...]} is frozen before geometry.
+solids:final connected solid count after all Booleans}. Follow the check policy below.
 Cover functional structure. Choose reasonable optional sizes as assumptions.
-Use 1-12 checks. Only count material solids. Never change criteria after building.
+Only count material solids. Never change criteria after building.
 Publish one complete result. Checks cover only the listed relations."""
+
+CONCEPT_GUIDE = """Design a usable, recognisable first version. Infer the essential functions from the request.
+Explain the essential parts, how they work together and their proportions in short assumptions.
+Choose coherent editable sizes. Use the minimum features needed for the silhouette and functions.
+Avoid optional details. Do not claim performance, safety or manufacturability.
+Prefer a profile for changing sections, cut with keep_clear for a recess that must stay empty,
+add_arch for a raised loop with clear space between two contacts. Use only what the design needs.
+Check the axis and anchor of each part. Seat each intended contact inside material.
+With apply_features give assumptions and solids. For functional openings include intent.openings:
+[{node:cut or revolve id,axis:outward signed direction,kind:"recess" or "through"}].
+A recess needs material behind it. Through requires clear access both ways. Declare these functions
+independently of how you construct them. Omit openings if none. The host locks checks before building.
+Do not add coordinates or intent.checks for apply_features."""
 
 RELATION_GUIDE = """For apply_features declare relationships only. Omit at and to for host sampling
 before building. Example checks: [{"kind":"filled"},{"kind":"connected"}].

@@ -65,7 +65,14 @@ def test_negated_or_informational_export(text):
 
 def test_repair_details_load_only_for_the_failing_interface():
     loop, first = start("做一个实体")
-    full = wire_tools(names(first), detailed=True, creating=True, intent=True, automatic=True)
+    full = wire_tools(names(first), detailed=True, creating=True, intent=True, automatic=True, concept=True)
+    for surface in (first.tools, full):
+        contracts = {t["function"]["name"]: t["function"]["parameters"]["properties"]["intent"]
+                     for t in surface if t["function"]["name"] in ("execute_code", "apply_features")}
+        assert "checks" not in contracts["apply_features"]["properties"]
+        assert "openings" in contracts["apply_features"]["properties"]
+        assert "openings" not in contracts["execute_code"]["properties"]
+        assert "checks" in contracts["execute_code"]["required"]
     original = json.dumps(TOOL_DEFINITIONS)
     assert estimate_tokens(json.dumps(first.tools)) < estimate_tokens(json.dumps(full))
     assert first.token_used < estimate_tokens(system_prompt()) + estimate_tokens(original)

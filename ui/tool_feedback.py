@@ -69,10 +69,13 @@ _ISSUES = {
     "empty_cut": "empty_cut",
     "clearance_refilled": "refilled", "unverified_clearance": "uncertain_clearance",
     "disconnected_join": "disconnected_join",
+    "backing_removed": "backing_removed",
 }
 
 # Each pair is the short diagnosis and a suggested action in one language.
 _REMEDIES = {
+    "backing_removed": (("后续切削可能切穿原有壁面。", "保留壁厚，或明确指定贯通。"),
+                        ("A later cut may remove a backing wall.", "Leave stock or specify a through opening.")),
     "intent": (("设计方案不完整或已锁定", "首次建模需给出设计假设和可测条件，重试时保留原方案。"),
                ("Brief missing or locked", "Include assumptions and measurable checks before building. Keep them on retry.")),
     "spatial": (("空间关系未通过核对", "按实测位置核对材料分布、开口方向与实体连接。"),

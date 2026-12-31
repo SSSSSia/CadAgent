@@ -16,8 +16,9 @@ def _tr(zh, en):
 
 
 def _label(op):
-    labels = dict(box="长方体", cylinder="圆柱体", extrude="拉伸", revolve="旋转",
-                  linear_pattern="线性阵列", polar_pattern="环形阵列", translate="平移", attach="附着",
+    labels = dict(box="长方体", cylinder="圆柱体", extrude="拉伸", revolve="旋转", arc_sweep="圆弧扫掠",
+                  add_arch="跨接圆杆",
+                  linear_pattern="线性阵列", polar_pattern="环形阵列", translate="平移", rotate="绕轴旋转", attach="附着",
                   cut="差集", union="并集", intersect="交集", input="输入", reference="参照",
                   left="左输入", right="右输入", dimension="尺寸引用")
     return _tr(labels.get(op, op), op.replace("_", " ").title())

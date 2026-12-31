@@ -14,6 +14,7 @@ from ui.report_state import summarize_report
 from ui.run_journal import Journal
 from ui.strings import t
 from ui.tool_feedback import tool_feedback
+from ui.turn_progress import TurnProgress, document_lines, recap, recap_html, rollback_reason
 
 
 def _status(report):
@@ -61,11 +62,14 @@ class _PanelInspectionMixin:
         self._reply_notes = []
         self._narration = []
         self._note_to_link = None
-        self.btn_usage.setToolTip("")
+        self.views.setCurrentWidget(self.pages)
+        self.btn_details.hide()
         self._draft_index = None
         self._request_text = ""
         self._restoring = historical
         self._journal = Journal("history" if historical else "empty")
+        self._failed_action = False
+        self._progress = TurnProgress()
         self.token_label.clear()
         self.token_label.setToolTip("")
         self._status_reset()
@@ -91,8 +95,11 @@ class _PanelInspectionMixin:
         self._clear_location()
         self._poll_inspection()
         self._note_to_link = None
-        self.btn_usage.setToolTip("")
+        self.views.setCurrentWidget(self.pages)
+        self.btn_details.hide()
         self._journal = Journal(mode, limit)
+        self._failed_action = False
+        self._progress = TurnProgress()
         self._draft_index = None
         self.btn_suggest.hide()
         self._tool_start = None
@@ -117,8 +124,17 @@ class _PanelInspectionMixin:
         if not self._restoring:
             self._render_activity()
             if self._turn_active:
+                self._progress.finish(name, result, feedback["status"])
                 self._refresh_banner()
         return feedback
+
+    def _build_event(self, stage, detail):
+        self._progress.event(stage, detail)
+        # OCC runs on the GUI thread. A synchronous repaint is enough here.
+        # Never pump incoming GUI events inside an open document transaction.
+        if self.pages.currentIndex() == 0 and self._turn_active:
+            self._refresh_banner()
+            self.banner.repaint()
 
     def _open_process(self):
         if self._turn_active or getattr(self, "_local_running", False):
@@ -142,10 +158,18 @@ class _PanelInspectionMixin:
         finally:
             dialog.deleteLater()
 
-    def _open_usage(self):
-        self._journal.show_usage = True
-        self.pages.setCurrentIndex(2)
+    def _open_activity(self):
+        self._clear_location()
+        self.views.setCurrentWidget(self.activity)
+        self._refresh_banner()
         self._render_activity(top=True)
+        self.btn_back.setFocus()
+
+    def _close_activity(self):
+        self.views.setCurrentWidget(self.pages)
+        self._refresh_banner()
+        self._poll_inspection()
+        self.pages.currentWidget().setFocus()
 
     def _on_dock_visibility(self, visible):
         if not visible:
@@ -158,8 +182,6 @@ class _PanelInspectionMixin:
         if index != 1:
             self._clear_location()
         self._poll_inspection()
-        if index == 2:
-            self._render_activity()
 
     def _on_activity_link(self, url):
         if url.toString() == "usage:toggle":
@@ -172,9 +194,7 @@ class _PanelInspectionMixin:
 
     def _render_activity(self, *, top=False, keep=False):
         journal = self._journal
-        count = len(journal.entries)
-        self.pages.setTabToolTip(2, journal.heading())
-        if self._restoring or (self.pages.currentIndex() != 2 and count):
+        if self._restoring or self.views.currentWidget() != self.activity:
             return
         bar = self.steps_display.verticalScrollBar()
         pos, follow = bar.value(), bar.maximum() - bar.value() <= 24
@@ -216,16 +236,24 @@ class _PanelInspectionMixin:
         self.model_status.setText(title)
         self.model_detail.setText(detail)
         self.model_status.setToolTip(detail)
-        self.model_detail.setVisible(bool(detail) and self.pages.currentIndex() != 0)
-        self.model_label.setText(label)
+        self.model_detail.setVisible(bool(detail) and (self.pages.currentIndex() != 0 or self._turn_active))
+        self.model_label.setVisible(bool(label) and self.pages.currentIndex() != 0)
+        self.model_label.setText(label if self.pages.currentIndex() != 0 else "")
         self.model_label.setToolTip(escape(label))
         self.banner.setStyleSheet(
             f"QFrame#ModelState {{ background:{self._get_colors().preview_bg};border-left:3px solid {color}; }}"
             f"QLabel#StatusTitle {{color:{color};font-size:14px;font-weight:600;}}"
         )
+        self.banner.layout().activate()
 
     def _refresh_banner(self):
         c = self._get_colors()
+        details = self.views.currentWidget() == self.activity
+        self.btn_details.setVisible(not details and (self._failed_action or self._turn_note == t("panel_failure")))
+        if details:
+            self.banner.show()
+            self._banner(t("panel_steps"), "", c.status_idle)
+            return
         current = FreeCAD.ActiveDocument
         label = current.Label if current else ""
         state = _status(self._reports[-1] if self._reports else {})
@@ -234,10 +262,10 @@ class _PanelInspectionMixin:
         self.banner.setVisible(self.pages.currentIndex() != 0 or self._turn_active
                                or bool(self._turn_note) or kind != "empty")
         if self._turn_active:
-            self._banner(t("panel_working"), self._journal.heading(), c.button_primary, label)
+            self._banner(*self._progress.live(), c.button_primary)
             return
         if self._turn_note and kind != "restore_failed":
-            detail = t("panel_view_steps")
+            detail = ""
             color = c.status_error if self._turn_note == t("panel_failure") else c.token_warn
             self._banner(self._turn_note, detail, color, label)
             return
@@ -256,7 +284,11 @@ class _PanelInspectionMixin:
                 rev = self._reports[-1].get("revision")
                 if type(rev) is int and rev > 0 and kind not in ("restored", "restore_failed"):
                     label = t("panel_rev", n=rev) + " · " + label
-        self._banner(state["title"], detail, color, label)
+        if (self.pages.currentIndex() == 0 and kind == "partial"
+                and self._reports[-1].get("_draft_ready") is True):
+            self._banner(t("intent_draft"), detail, c.button_primary)
+        else:
+            self._banner(state["title"], detail, color, label)
 
     def _report_title(self, index):
         report = self._reports[index]
@@ -276,6 +308,7 @@ class _PanelInspectionMixin:
             self.report_combo.setItemText(len(self._reports) - 1, self._report_title(len(self._reports) - 1))
         index = len(self._reports)
         self._reports.append(item)
+        live = None
         self._watch.reset()
         self._watch_index = None
         self._turn_note = ""
@@ -317,6 +350,7 @@ class _PanelInspectionMixin:
             return
         state = _status(item)
         past = state["state"] == "historical"
+        draft = state["state"] == "partial" and item.get("_draft_ready") is True
         text = "" if past else item.get("_caption", "")
         if past:
             # Keep warnings when replaying a turn without asserting that a
@@ -330,6 +364,8 @@ class _PanelInspectionMixin:
                 text = prior["detail"]
         elif state["state"] in ("stale", "restore_failed"):
             text = state["title"]
+        elif draft:
+            text = t("intent_invite")
         elif self._note_to_link is not None:
             text = t("intent_hypothesis" if item.get("intent") and state["state"] == "partial" else "read_partial")
         c = self._get_colors()
@@ -337,16 +373,28 @@ class _PanelInspectionMixin:
         links = [f'<a style="color:{c.button_primary}" href="checks:{index}">{link} ›</a>']
         if self._note_to_link is not None:
             links.append(f'<a style="color:{c.button_primary}" href="reply:{self._note_to_link}">'
-                         f'{escape(t("read_agent"))}</a>')
+                         f'{escape(t("intent_notes" if draft else "read_agent"))} ›</a>')
             self._note_to_link = None
         # Keep multiple actions together on narrow docks, including restored turns.
         available = self.chat_display.viewport().width() - 40  # text frame, document and table margins
         width = self.chat_display.fontMetrics().horizontalAdvance(f"{text}　{link} ›")
         separator = "<br>" if len(links) > 1 or width > available else "　"
         body = escape(text) + separator if text else ""
+        from ui.intent_report import concept_lines
+        verdict = prior["state"] if past else state["state"]
+        published = bool(item.get("target") and verdict in ("partial", "verified"))
+        lines = []
+        if published and not past:
+            lines = concept_lines(item.get("intent")) or document_lines(live, item)
+        if verdict in ("stale", "restored", "restore_failed"):
+            rows = rollback_reason(item) if verdict == "restored" and not past else []
+        else:
+            rows = recap(item.get("progress"), lines, past=past, published=published)
+        if rows and text:
+            body = escape(text) + "<br>"
         self._insert_html(
             f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
-            f'<td style="padding:11px 6px 16px;color:{c.text}">{body}'
+            f'<td style="padding:11px 6px 16px;color:{c.text}">{recap_html(rows, c)}{body}'
             f'<span style="font-size:13px">{"　".join(links)}</span></td></tr></table>')
 
     def _defer_reply(self, text):
@@ -385,7 +433,7 @@ class _PanelInspectionMixin:
         self._poll_inspection()
         index = self.report_combo.currentIndex()
         if (self._turn_active or getattr(self, "_local_running", False)
-                or self.pages.currentIndex() != 1 or not self.isVisible()
+                or self.pages.currentIndex() != 1 or self.views.currentWidget() != self.pages or not self.isVisible()
                 or index != self._watch_index or index != len(self._reports) - 1):
             return None
         report = self._reports[index]

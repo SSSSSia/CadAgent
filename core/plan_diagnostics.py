@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from itertools import islice
 
-from core.feature_dimensions import dimension_slots, parse_dimension, scalar_slots
+from core.feature_dimensions import bounds_anchor, dimension_slots, parse_dimension, scalar_slots
 from core.feature_plan import _FIELDS, _finite, FeatureError
 
 
@@ -177,3 +177,32 @@ def reference_issues(plan, *, limit=8) -> list[dict]:
     if type(limit) is not int or limit < 0:
         raise ValueError("Use a nonnegative integer diagnostic limit.")
     return list(islice(_issues(plan), min(limit, 8)))
+
+
+def placement_issues(plan):
+    """Collect related attachment problems without pasting any submitted selectors."""
+    nodes = plan.get("nodes") if isinstance(plan, dict) else None
+    if not isinstance(nodes, list) or len(nodes) > 128:
+        return []
+    findings = []
+    for i, n in enumerate(nodes):
+        if not isinstance(n, dict) or n.get("op") != "attach":
+            continue
+        source, target = n.get("source"), n.get("reference")
+        bounds = bounds_anchor(n.get("anchor")) or any(
+            isinstance(s, dict) and s.get("kind") == "bounds" for s in (source, target))
+        why = []
+        if "anchor" in n and "source" in n:
+            why.append("choose anchor OR source")
+        if bounds and ("align" in n or "gap" in n):
+            why.append("bounds only translate, remove align and gap")
+        elif n.get("align") == "mate" and any(
+                not isinstance(s, dict) or s.get("kind") != "plane" for s in (source, target)):
+            why.append("mate needs two plane selectors")
+        elif "align" in n and "source" not in n:
+            why.append("align requires a source instead of anchor")
+        if why:
+            findings.append((_label(n.get("id")) or f"nodes[{i}]") + ": " + ", ".join(why))
+        if len(findings) == 8:
+            break
+    return findings

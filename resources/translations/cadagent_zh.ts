@@ -164,6 +164,21 @@
 <!-- key:panel_sessions -->
 </message>
 <message>
+<source>More options</source>
+<translation>更多操作</translation>
+<!-- key:panel_more -->
+</message>
+<message>
+<source>‹ Back</source>
+<translation>‹ 返回</translation>
+<!-- key:panel_back -->
+</message>
+<message>
+<source>View details ›</source>
+<translation>查看详情 ›</translation>
+<!-- key:panel_details -->
+</message>
+<message>
 <source>You</source>
 <translation>你</translation>
 <!-- key:panel_user -->
@@ -229,11 +244,6 @@
 <!-- key:panel_rev -->
 </message>
 <message>
-<source>View actions</source>
-<translation>查看执行记录</translation>
-<!-- key:panel_view_steps -->
-</message>
-<message>
 <source>Show request</source>
 <translation>查看原始要求</translation>
 <!-- key:panel_original -->
@@ -282,11 +292,6 @@
 <source>Describe a part or edit…</source>
 <translation>描述模型或修改要求…</translation>
 <!-- key:panel_input -->
-</message>
-<message>
-<source>Working on this request</source>
-<translation>正在处理本轮要求</translation>
-<!-- key:panel_working -->
 </message>
 <message>
 <source>No result</source>
@@ -399,8 +404,8 @@
 <!-- key:panel_no_pass -->
 </message>
 <message>
-<source>Action failed · see Activity</source>
-<translation>操作失败 · 查看执行记录</translation>
+<source>This step did not finish</source>
+<translation>这一步没有完成</translation>
 <!-- key:panel_failure -->
 </message>
 <message>
@@ -1475,6 +1480,86 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:intent_description -->
 </message>
 <message>
+<source>Draft ready for review</source>
+<translation>初稿已生成，造型待确认</translation>
+<!-- key:intent_draft -->
+</message>
+<message>
+<source>Tell me which dimensions or shapes to change.</source>
+<translation>想改尺寸或造型，直接告诉我就行。</translation>
+<!-- key:intent_invite -->
+</message>
+<message>
+<source>Design notes</source>
+<translation>方案说明</translation>
+<!-- key:intent_notes -->
+</message>
+<message>
+<source>Size  {size} mm</source>
+<translation>外形 {size} mm</translation>
+<!-- key:intent_observed_size -->
+</message>
+<message>
+<source>Solids  {count}</source>
+<translation>{count} 个实体</translation>
+<!-- key:intent_body_count -->
+</message>
+<message>
+<source>Below the opening  {size} mm of material on the test line</source>
+<translation>凹腔底部此处余料 {size} mm</translation>
+<!-- key:intent_base_stock -->
+</message>
+<message>
+<source>Behind the opening  {size} mm of material on the test line</source>
+<translation>凹腔背面此处余料 {size} mm</translation>
+<!-- key:intent_rear_stock -->
+</message>
+<message>
+<source>Clear along {axis} at the test point</source>
+<translation>通道在测点处沿 {axis} 方向贯通</translation>
+<!-- key:intent_clear_section -->
+</message>
+<message>
+<source>Elapsed  {elapsed}</source>
+<translation>已用时  {elapsed}</translation>
+<!-- key:chat_elapsed -->
+</message>
+<message>
+<source>The model service did not return a usable reply. Please try again.</source>
+<translation>模型服务没有返回可用的回复，请稍后重试。</translation>
+<!-- key:chat_service_error -->
+</message>
+<message>
+<source>The reply was cut short or could not be read. Please try again.</source>
+<translation>回复不完整或无法读取，请重试。</translation>
+<!-- key:chat_incomplete -->
+</message>
+<message>
+<source>The model service took too long to reply. Please try again.</source>
+<translation>等待模型回复超时，请重试。</translation>
+<!-- key:chat_timeout -->
+</message>
+<message>
+<source>The model service is busy or its usage limit was reached. Please try later.</source>
+<translation>模型服务繁忙或用量已达上限，请稍后重试。</translation>
+<!-- key:chat_busy -->
+</message>
+<message>
+<source>The model service denied access. Check your model settings and permissions.</source>
+<translation>模型服务拒绝了请求，请检查模型设置和访问权限。</translation>
+<!-- key:chat_denied -->
+</message>
+<message>
+<source>This step was interrupted. Check the model before continuing.</source>
+<translation>这一步意外中断，请先检查当前模型。</translation>
+<!-- key:chat_internal_error -->
+</message>
+<message>
+<source>The feature plan fixed these locations before construction. Measurements test the listed geometry. Intended use and appearance still need review.</source>
+<translation>检查位置在建模前根据特征计划锁定。下方实测只核对列出的几何关系，用途和造型仍需确认。</translation>
+<!-- key:intent_graph_checks -->
+</message>
+<message>
 <source>Created. {count} checks measured. Review assumptions.</source>
 <translation>已生成，实测 {count} 项。请确认假设。</translation>
 <!-- key:intent_measured -->
@@ -1945,19 +2030,9 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:status_interrupted -->
 </message>
 <message>
-<source>Thinking... {elapsed}{iters}</source>
-<translation>思考中… {elapsed}{iters}</translation>
-<!-- key:status_thinking -->
-</message>
-<message>
-<source>Executing {tool} "{desc}"  {elapsed}{iters}</source>
-<translation>正在执行 {tool}「{desc}」  {elapsed}{iters}</translation>
-<!-- key:status_executing_desc -->
-</message>
-<message>
-<source>Executing {label}...  {elapsed}{iters}</source>
-<translation>正在{label}…  {elapsed}{iters}</translation>
-<!-- key:status_executing -->
+<source>Working…  {elapsed}</source>
+<translation>正在处理…  {elapsed}</translation>
+<!-- key:status_working -->
 </message>
 <message>
 <source>Stopping... {elapsed}</source>
@@ -2065,6 +2140,16 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <!-- key:feature_op_revolve -->
 </message>
 <message>
+<source>Circular arc sweep</source>
+<translation>圆弧扫掠</translation>
+<!-- key:feature_op_arc_sweep -->
+</message>
+<message>
+<source>Add round arch</source>
+<translation>跨接圆杆</translation>
+<!-- key:feature_op_add_arch -->
+</message>
+<message>
 <source>Linear pattern</source>
 <translation>线性阵列</translation>
 <!-- key:feature_op_linear_pattern -->
@@ -2138,6 +2223,11 @@ Tools {tools:,} · System {system:,} · History {history:,} · Current turn {cur
 <source>Translate</source>
 <translation>平移</translation>
 <!-- key:feature_op_translate -->
+</message>
+<message>
+<source>Rotate</source>
+<translation>绕轴旋转</translation>
+<!-- key:feature_op_rotate -->
 </message>
 <message>
 <source>Union</source>

@@ -10,7 +10,9 @@ import itertools
 import math
 import re
 
-from core.coordinates import AXES, to_local
+from core.arc_sweep import Arc
+from core.arch_feature import Arch
+from core.coordinates import AXES, to_local, turn
 from core.feature_plan import FeatureError, PATTERN_OPS, compile_plan
 from core.plan_preflight import Envelope, placement_offset, preflight
 from core.spatial_relations import MATERIAL
@@ -67,17 +69,9 @@ def _primitive(node, point):
 def _unplace(node, point, index):
     if node["op"] == "linear_pattern":
         return _subtract(point, (d*index for d in node["step"]))
-    k = "XYZ".index(node["axis"][-1])
-    a, b = (k+1) % 3, (k+2) % 3
     angle = node["angle"]
     n = node["count"] - int(abs(angle) < 360)
-    turn = math.radians(-angle * index * AXES[node["axis"]][k] / n)
-    delta = _subtract(point, node["origin"])
-    x, y = delta[a], delta[b]
-    result = list(point)
-    result[a] = node["origin"][a] + math.cos(turn)*x - math.sin(turn)*y
-    result[b] = node["origin"][b] + math.sin(turn)*x + math.cos(turn)*y
-    return tuple(result)
+    return turn(point, node["origin"], node["axis"], -angle*index/n)
 
 
 def _overlap(a, b):
@@ -94,11 +88,15 @@ def _children(node):
 class Regions:
     """A limited, deterministic analytic sampler over the initial declaration."""
 
-    def __init__(self, plan):
+    def __init__(self, plan, *, submitted=False):
         if not isinstance(plan, dict):
             raise Unavailable("Feature selectors need apply_features with a complete plan.")
         try:
-            nodes = compile_plan(plan)
+            if submitted:
+                from core.feature_bindings import compile_submission
+                nodes = compile_submission(plan)
+            else:
+                nodes = compile_plan(plan)
             self.bounds = preflight(nodes)
         except FeatureError:
             raise
@@ -112,6 +110,8 @@ class Regions:
                 n = dict(id=n["id"], op="translate", input=n["input"], offset=offset)
             self.nodes[n["id"]] = n
         self.output = nodes[-1]["id"]
+        self.arcs = {n["id"]: Arc.from_node(n) for n in nodes if n["op"] == "arc_sweep"}
+        self.arches = {n["id"]: Arch.from_node(n) for n in nodes if n["op"] == "add_arch"}
         self.work = 0
         self.cache = {}
         self.parents = {name: [] for name in self.nodes}
@@ -132,8 +132,15 @@ class Regions:
         op = node["op"]
         if op in ("box", "cylinder", "extrude", "revolve"):
             return _primitive(node, point)
+        if op == "arc_sweep":
+            return self.arcs[name].margin(point)
+        if op == "add_arch":
+            return max(self.arches[name].margin(point), self._margin(node["input"], point))
         if op == "translate":
             return self._margin(node["input"], _subtract(point, node["offset"]))
+        if op == "rotate":
+            local = turn(point, node["origin"], node["axis"], -node["angle"])
+            return self._margin(node["input"], local)
         if op in PATTERN_OPS:
             copies = range(node["count"]) if index is None else (index,)
             return max(self._margin(node["input"], _unplace(node, point, i)) for i in copies)
@@ -142,6 +149,107 @@ class Regions:
         a = self._margin(node["left"], point)
         b = self._margin(node["right"], point)
         return max(a, b) if op == "union" else min(a, -b if op == "cut" else b)
+
+    def predicts_material(self, at):
+        return self._margin(self.output, at) >= 1e-4
+
+    def predicts_air(self, at):
+        return self._margin(self.output, at) <= -1e-4
+
+    def _outward_path(self, start):
+        """Unique path through unrotated material, with world translation."""
+        chain = []
+        name = start
+        offset = [0., 0., 0.]
+        while name != self.output:
+            if len(self.parents[name]) != 1:
+                raise Unavailable("Multiple placements.")
+            n, = self.parents[name]
+            op = n["op"]
+            if op == "translate":
+                offset = [x+d for x, d in zip(offset, n["offset"])]
+            elif op not in ("union", "add_arch", "intersect") and not (op == "cut" and n["left"] == name):
+                raise Unavailable("Cannot transport this location.")
+            chain.append((name, n))
+            name = n["id"]
+        return offset, chain
+
+    def arch_checks(self, node):
+        """Freeze contacts and free passage in the output frame before evaluation."""
+        arch = self.arches[node["id"]]
+        for u in (-arch.half, arch.half):
+            seat = arch.point(u, -arch.inset)
+            if self._margin(node["input"], seat) < -1e-5:
+                error = FeatureError("disconnected_join",
+                                     f"Planned foot {seat} falls outside the material of {node['input']}. "
+                                     "Choose a mounting side with material at both ends. Check axis, span "
+                                     "and in-plane offset before building.",
+                                     node["id"], node=node["id"], operation=node["op"])
+                error.diagnostic["stage"] = "preflight"
+                raise error
+        offset, _ = self._outward_path(node["id"])
+
+        def world(p):
+            return [x+d for x, d in zip(p, offset)]
+
+        across = "XYZ"[arch.across]
+        center = world(arch.window)
+        crown = world(arch.point(0, arch.rise))
+        checks = [dict(kind="sections", at=center, material=[node["side"], "+"+node["axis"], "-"+node["axis"]],
+                       clear=["+"+across, "-"+across], node=node["id"])]
+        # Merely checking that the crown and the support are connected
+        # cannot distinguish a severed foot when the other one survives.
+        lift = (arch.rise-arch.bend)/2
+        if arch.inset/2+lift >= .001:
+            checks += [dict(kind="material_path", at=world(arch.point(u, -arch.inset/2)),
+                            to=world(arch.point(u, lift)), node=node["id"])
+                       for u in (-arch.half, arch.half)]
+        checks.append(dict(kind="connected", at=world(arch.point(-arch.half, -arch.inset/2)),
+                           to=crown, node=node["id"]))
+        return checks
+
+    def flush_exit(self, name, at):
+        """Predict a flush-ended axial cut that distance tracing cannot cross.
+
+        A box or axial cylinder has a constant section in this direction.
+        Prove the cutter reaches the stock envelope and exclude any later
+        addition that could block the ray. The actual opening is measured
+        independently on the final solid.
+        """
+        tool = self.nodes[name]
+        if tool["op"] not in ("box", "cylinder") or len(self.parents[name]) != 1:
+            return
+        cut, = self.parents[name]
+        if cut["op"] != "cut" or cut["right"] != name:
+            return
+        stock, cutter = self.bounds[cut["left"]], self.bounds[name]
+        if not stock or not cutter:
+            return
+        try:
+            shift, chain = self._outward_path(cut["id"])
+        except Unavailable:
+            return
+        point = _subtract(at, shift)
+        if self._margin(name, point) <= 1e-5:
+            return
+        for i, axis in enumerate("XYZ"):
+            if tool["op"] == "cylinder" and tool.get("axis", "")[-1:] != axis:
+                continue
+            for sign in ("+", "-"):
+                if (cutter.hi[i] < stock.hi[i] if sign == "+" else cutter.lo[i] > stock.lo[i]):
+                    continue
+                p = point
+                for source, n in chain:
+                    if n["op"] == "translate":
+                        p = tuple(x+d for x, d in zip(p, n["offset"]))
+                    elif n["op"] in ("union", "add_arch"):
+                        extra = (Envelope(*self.arches[n["id"]].bounds()) if n["op"] == "add_arch" else
+                                 self.bounds[n["right"] if source == n["left"] else n["left"]])
+                        if not extra or all(extra.lo[j]-1e-5 <= p[j] <= extra.hi[j]+1e-5
+                                            for j in range(3) if j != i):
+                            break
+                else:
+                    return sign + axis
 
     def predicted_exit(self, at):
         """One demonstrable axial escape in the declaration, never a B-rep result.
@@ -168,21 +276,34 @@ class Regions:
                         return ("+" if sign > 0 else "-") + key
                     point[i] += sign * step
 
-    def predicted_barrier(self, at, axis):
+    def earlier_backing(self, name, at, axis):
+        """A retained ray sample in the original cut frame, in world coordinates."""
+        if len(self.parents[name]) != 1:
+            return
+        cut, = self.parents[name]
+        if cut["op"] != "cut" or cut["right"] != name or cut["id"] == self.output:
+            return
+        offset, _ = self._outward_path(cut["id"])
+        point = self.predicted_barrier(_subtract(at, offset), axis, root=cut["id"])
+        if point:
+            return [x+d for x, d in zip(point, offset)]
+
+    def predicted_barrier(self, at, axis, *, root=None):
         """One point strictly in planned material on a ray, never evidence of a free path.
 
         Inspect intervals between feature extrema, then use the composed
         material field to handle actual profiles, cuts and placements. A
         missed interval, unknown transform or exhausted budget proves nothing.
         """
-        box = self.bounds[self.output]
+        root = root or self.output
+        box = self.bounds[root]
         i = "XYZ".index(axis[1])
         sign = 1 if axis[0] == "+" else -1
         if box is None or not all(lo < x < hi for lo, x, hi in zip(box.lo, at, box.hi)):
             return
         end = box.hi[i] if sign > 0 else box.lo[i]
         stops = {at[i], end}
-        for part in self._breaks(self.output):
+        for part in self._breaks(root):
             for x in (part.lo[i], part.hi[i]):
                 if min(at[i], end) < x < max(at[i], end):
                     stops.add(x)
@@ -191,7 +312,7 @@ class Regions:
             sample = list(at)
             sample[i] = (a + b) / 2
             try:
-                margin = self._margin(self.output, sample)
+                margin = self._margin(root, sample)
             except (Unavailable, ArithmeticError):
                 return
             if math.isfinite(margin) and margin > 1e-4:
@@ -284,7 +405,10 @@ class Regions:
             op = parent["op"]
             if op == "translate":
                 shift = _subtract(shift, parent["offset"])
-            elif op in PATTERN_OPS or op == "attach":
+            elif op == "add_arch":
+                # The input remains in place, with positive material added.
+                pass
+            elif op in PATTERN_OPS or op in ("attach", "rotate"):
                 raise Unavailable("Use a placed member or give the final world coordinates.")
             elif op == "cut" and name == parent["right"]:
                 if removed or positive:
@@ -337,7 +461,7 @@ class Regions:
             if node["op"] == "translate":
                 move = tuple(x+d for x, d in zip(offset, node["offset"]))
                 pending.append((node["input"], move))
-            elif node["op"] not in PATTERN_OPS:
+            elif node["op"] not in PATTERN_OPS and node["op"] != "rotate":
                 pending.extend((source, offset) for source in _children(node))
 
     @staticmethod
@@ -402,7 +526,12 @@ class Regions:
             else:
                 if index is None:
                     breaks.extend(self._breaks(name))
-                samples = dict.fromkeys(self._samples(box, breaks, side))
+                # Thin curved solids can miss every sample on an axis grid.
+                # Stay in the selected region and apply all the same Boolean tests.
+                samples = {}
+                if not side and name in self.arcs:
+                    samples.update(dict.fromkeys(self.arcs[name].point(t) for t in (.5, .25, .75, .1, .9)))
+                samples.update(dict.fromkeys(self._samples(box, breaks, side)))
             best = None
             best_margin = 0
             for point in samples:

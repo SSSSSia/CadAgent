@@ -17,6 +17,7 @@ import FreeCAD
 
 from PySide6 import QtCore, QtWidgets
 
+from agent.build_events import observing
 from agent.controller import AgentController
 from agent.loop import AgentLoop, LoopAction, LoopActionKind, ToolExecution
 from agent.tool_defs import edit_description
@@ -43,6 +44,7 @@ from ui.strings import t
 class _LlmCallThread(QtCore.QThread):
     """Background thread: streams LLM API response, emits incremental chunks."""
     chunkReady = QtCore.Signal(str)
+    preparing = QtCore.Signal(str)
     streamDone = QtCore.Signal(dict)
     error = QtCore.Signal(str)
 
@@ -57,6 +59,7 @@ class _LlmCallThread(QtCore.QThread):
             content = ""
             tc_map = {}  # index -> {id, function: {name, arguments}}
             finish_reason = None
+            announced = False
 
             from core.turn_stats import METRICS
             for chunk in call_llm_streaming(self.messages, tools=self.tools):
@@ -103,6 +106,10 @@ class _LlmCallThread(QtCore.QThread):
                         entry["function"]["name"] += fn["name"]
                     if fn.get("arguments"):
                         entry["function"]["arguments"] += fn["arguments"]
+                        name = entry["function"]["name"]
+                        if not announced and name in ("apply_features", "execute_code", "verify_geometry"):
+                            self.preparing.emit(name)
+                            announced = True
 
             # Assemble final message (same format as non-streaming response)
             tool_calls = [tc_map[i] for i in sorted(tc_map)] if tc_map else []
@@ -113,10 +120,7 @@ class _LlmCallThread(QtCore.QThread):
                 try:
                     json.loads(tc["function"]["arguments"])
                 except (json.JSONDecodeError, KeyError):
-                    self.error.emit(
-                        "Malformed tool call: incomplete JSON arguments "
-                        "(stream truncated or invalid model output)"
-                    )
+                    self.error.emit("incomplete")
                     return
 
             msg: dict = {"content": content or ""}
@@ -133,7 +137,19 @@ class _LlmCallThread(QtCore.QThread):
             tool_calls = [tc_map[i] for i in sorted(tc_map)] if tc_map else []
             self.streamDone.emit({**interrupted_result(content, tool_calls or None), "usage": self.usage})
         except Exception as e:
-            self.error.emit(f"{type(e).__name__}: {e}")
+            # Transport messages can contain provider responses and URLs.
+            # Only a closed category crosses the Qt signal boundary.
+            if isinstance(e, TimeoutError):
+                category = "timeout"
+            elif isinstance(e, ConnectionError):
+                category = "incomplete"
+            elif getattr(e, "code", None) in (401, 403):
+                category = "denied"
+            elif getattr(e, "code", None) == 429:
+                category = "busy"
+            else:
+                category = "service"
+            self.error.emit(category)
 
 
 class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _PanelStreamMixin, _PanelSessionMixin,
@@ -245,7 +261,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         self.btn_send.setText(t("send_update" if running else "send"))
         self.btn_stop.setEnabled(running)
         self.btn_stop.setVisible(running)
-        for button in (self.btn_params, self.btn_measure, self.btn_models, self.btn_settings, self.btn_session):
+        for button in (self.btn_params, self.btn_measure, self.btn_models, self.btn_settings):
             button.setEnabled(not running)
         self.btn_suggest.setEnabled(not running)
         self.btn_process.setEnabled(not running)
@@ -279,6 +295,11 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             if self._loop is not None and self._loop.queue_steering(text):
                 from agent.request_scope import continued_request
                 self._request_text = continued_request(self._request_text, text)
+                if self._request_text == text:
+                    # A replacement has no causal link to a rejected prior proposal.
+                    from ui.turn_progress import TurnProgress
+                    self._progress = TurnProgress()
+                    self._refresh_banner()
                 self._append_user_msg(text)
                 self.text_input.clear()
                 self._append_system_msg(t("queued"))
@@ -340,7 +361,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
                           "falling back to direct UI restore")
         try:
             self._flush_narration()
-            self._append_system_msg(f"Internal error: {exc}")
+            self._append_system_msg(t("chat_internal_error"))
         except Exception:
             pass
         self._journal.finish_request("failed")
@@ -381,7 +402,6 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         self.token_label.setToolTip(usage + "\n" + t(
             "turn_layers", estimate=sum(layers.values()), **layers,
         ))
-        self.btn_usage.setToolTip(self.token_label.toolTip())
 
     def _execute_action(self, action: LoopAction):
         if action.kind == LoopActionKind.CALL_LLM:
@@ -396,6 +416,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
 
     def _start_llm_call(self, action: LoopAction):
         """Kick off a background streaming LLM API call."""
+        self._progress.request(design=bool(self._loop.intent and self._loop.intent.concept),
+                               dimensions=bool(action.extracting or self._loop.review))
         self._journal.begin_request(action.extracting, self._loop.budget.last_layers)
         self._render_activity()
         self._refresh_banner()
@@ -415,6 +437,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         self._llm_seq += 1
         thread.llm_seq = self._llm_seq
         if not action.extracting:
+            thread.preparing.connect(lambda name, t=thread: self._on_preparing(name, t))
             thread.chunkReady.connect(
                 lambda delta, t=thread: self._on_stream_chunk(delta, t),
             )
@@ -427,6 +450,12 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         thread.finished.connect(lambda t=thread: self._forget_thread(t))
         self._llm_threads.append(thread)
         thread.start()
+
+    def _on_preparing(self, name, thread):
+        if (self._turn_active and thread.llm_seq == self._llm_seq and self._loop
+                and not self._loop.stopped):
+            self._progress.preparing(name)
+            self._refresh_banner()
 
     # ---- LLM thread lifecycle (S1-D1/D2) ----
 
@@ -531,11 +560,12 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         self._journal.finish_request("cancel" if self._loop and self._loop.stopped else "failed",
                                      getattr(thread, "usage", None))
         self._render_activity()
-        log_warning(f"LLM API error: {msg}")
+        category = msg if msg in ("timeout", "incomplete", "denied", "busy") else "service"
+        log_warning(f"Model request failed ({category})")
         self._remove_streaming_bubble()
         if self._controller is None:
             return
-        action = self._loop.handle_error(msg)
+        action = self._loop.handle_error(category)
         self._execute_action(action)
 
     def _run_tool_calls(self, action: LoopAction):
@@ -552,7 +582,10 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
                 tool_id = tc.get("id", "")
 
                 self._tool_start = time.monotonic()
-                self._status_set("executing_tool", tool_name)
+                self._progress.start(tool_name)
+                self._refresh_banner()
+                self.banner.repaint()
+                self._status_set("executing_tool")
 
                 desc = edit_description(tool_name, tool_args)
                 if getattr(self._loop, "local_creation", False) is True:
@@ -561,18 +594,15 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
                     changes = self._loop.review.local_changes
                     fields = ", ".join(f"{k}={v:.10g}" for k, v in list(changes.items())[:4])
                     desc = fields + (" …" if len(changes) > 4 else "")
-                if desc:
-                    self._status_tool_desc = desc
-                    self._status_tick()
-
                 # Keep geometry reads and camera updates on the GUI thread,
                 # before the next tool or model request.
                 tool_result = self._loop.tool_restriction(tool_name, tool_args)
                 if not tool_result:
-                    tool_result = dispatch_panel_tool(self._loop, tool_name, tool_args)
+                    with observing(self._build_event if tool_name == "apply_features" else None):
+                        tool_result = dispatch_panel_tool(self._loop, tool_name, tool_args)
                 is_error = tool_result.startswith("ERROR") or tool_result.startswith("FAIL")
                 if is_error:
-                    log_warning(f"Tool '{tool_name}' failed at iteration {self._loop.iteration}: {tool_result[:300]}")
+                    log_warning(f"Tool failed at iteration {self._loop.iteration}")
 
                 # Both geometry tools can create an undo snapshot.
                 self._update_undo_button_state()
@@ -603,12 +633,13 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
 
     def _finish_from_action(self, action: LoopAction):
         """Agent loop complete — show results."""
-        self._flush_narration()
-        log_info(
-            "Agent finished: "
-            f"success={action.success}, iterations={action.iterations}, "
-            f"summary={action.summary[:100]}"
-        )
+        latest = self._loop.design_report if self._loop else None
+        intent = (latest or {}).get("intent") or {}
+        draft = bool(action.success and action.planned_count and intent.get("graph_checks") is True
+                     and intent.get("stage") == "document" and latest.get("target")
+                     and summarize_report(latest)["state"] == "partial")
+        self._flush_narration(attach=draft)
+        log_info(f"Agent finished: success={action.success}, iterations={action.iterations}")
         shown = t("stopped_by_user") if action.summary == "Stopped by user." else action.summary
         design_status = {
             "context_limit": "context_limit",
@@ -623,7 +654,21 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
             "design_restored": "design_restored", "design_restore_failed": "design_restore_failed",
             "design_conflict": "design_conflict", "design_superseded": "design_superseded",
         }
-        latest = self._loop.design_report if self._loop else None
+        if not action.success:
+            if shown.startswith("API error:"):
+                key = {"API error: timeout": "chat_timeout", "API error: incomplete": "chat_incomplete",
+                       "API error: denied": "chat_denied", "API error: busy": "chat_busy"}.get(shown)
+                shown = t(key or "chat_service_error")
+            elif shown in ("API returned a malformed or empty response.", "API returned empty response."):
+                shown = t("chat_service_error")
+            elif shown in ("Malformed tool batch.", "Incomplete model response.", "Incomplete tool batch."):
+                shown = t("chat_incomplete")
+            elif shown.startswith("Internal error:"):
+                shown = t("chat_internal_error")
+        progress = self._progress.snapshot()
+        if not latest and progress.get("finding") and not action.success:
+            from ui.turn_progress import recap, recap_html
+            self._insert_html(recap_html(recap(progress), self._get_colors()))
         if action.success and (action.verified_count or action.planned_count):
             shown = (t("intent_measured", count=action.planned_count) if action.planned_count
                      else t("design_measured_complete", count=action.verified_count))
@@ -644,8 +689,9 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
                 self._append_agent_msg(shown)
         report = None
         if latest:
-            report = latest
-            self._append_design_report(dict(report, _caption=shown) if concise else report)
+            report = dict(latest, progress=progress) if progress else latest
+            display = dict(report, _draft_ready=draft)
+            self._append_design_report(dict(display, _caption=shown) if concise else display)
             persisted = {**report, "after": self._session.message_count()}
             if concise:
                 persisted["host_summary"] = True
@@ -705,7 +751,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         if action.summary == "Stopped by user.":
             self._status_finish(False, t("status_interrupted", elapsed=elapsed_str))
         elif outcome == "incomplete":
-            self._status_finish(None, t("status_unverified", elapsed=elapsed_str))
+            self._status_finish(None, t("chat_elapsed" if draft else "status_unverified", elapsed=elapsed_str))
         elif action.success:
             self._status_finish(True, t("status_done", elapsed=elapsed_str))
         else:
@@ -713,6 +759,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
 
         self._turn_active = False
         self._set_running(False)
+        self._failed_action = outcome == "failed" and bool(self._journal.entries)
         self._update_params_label()
         if action.summary == "Stopped by user.":
             self._turn_note = t("panel_cancel")
@@ -756,6 +803,8 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         request_llm_cancel()
         if self._loop:
             self._loop.request_stop()
+        self._progress.phase = "stop"
+        self._refresh_banner()
         for thread in self._live_threads():
             thread.requestInterruption()
         self._status_set("stopping")
@@ -795,7 +844,7 @@ class AgentPanel(QtWidgets.QDockWidget, _PanelInspectionMixin, _PanelUIMixin, _P
         self._reset_inspection()
         self._update_token_label(0, 0)
         self.token_label.setToolTip("")
-        self._append_system_msg(t("new_session_started"))
+        self.chat_display.setPlaceholderText(t("welcome"))
         self._status_reset()
         self._set_running(False)
         self._refresh_session_list()

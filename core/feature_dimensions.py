@@ -12,15 +12,20 @@ def _vector(path, value, size=3):
             yield f"{path}[{i}]", item
 
 
+def bounds_anchor(anchor):
+    return (isinstance(anchor, list) and len(anchor) == 3
+            and all(k in ("min", "center", "max") for k in anchor))
+
+
 def scalar_slots(node, fields):
     # Walk declared scalar slots only, never arbitrary dictionaries, operation
     # names, selector labels, offsets of affine expressions or their factors.
     for key in sorted(fields):
         value = node.get(key)
-        if key in ("radius", "height", "angle", "count", "distance", "gap"):
+        if key in ("radius", "height", "angle", "count", "distance", "gap", "span"):
             yield key, value
-        elif key in ("size", "origin", "start", "end", "offset", "step", "anchor"):
-            if key != "anchor" or node["op"] == "attach":
+        elif key in ("size", "origin", "start", "via", "end", "offset", "step", "anchor"):
+            if key != "anchor" or node["op"] == "attach" and not bounds_anchor(value):
                 yield from _vector(key, value)
         elif key == "profile" and isinstance(value, list) and 3 <= len(value) <= 129:
             for i, point in enumerate(value):

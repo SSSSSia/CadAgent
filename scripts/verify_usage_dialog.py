@@ -66,12 +66,13 @@ def verify_usage_dialog(panel, preview=None):
             if dialog:
                 dialog.reject()
 
-    panel.pages.setCurrentIndex(2)
+    panel.btn_activity.trigger()
     W.QApplication.processEvents()
     assert panel.btn_history.isVisible() and panel.btn_history.isEnabled()
     QtCore.QTimer.singleShot(150, inspect)
     panel.btn_history.click()
-    panel.pages.setCurrentIndex(before)
+    panel.btn_back.click()
+    assert panel.pages.currentIndex() == before and panel.pages.isVisible()
     if errors:
         raise errors[0]
     assert completed and records == panel._session.turn_stats

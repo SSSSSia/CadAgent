@@ -44,7 +44,14 @@ def _drivers(plan):
 
 def placement_links(plan):
     """Semantic attachments remain drivers even on a plan with no numeric parameters."""
-    return {n["id"]: (n["input"], n.get("source"), n["reference"], n.get("align"))
+    from core.feature_dimensions import bounds_anchor
+
+    def source(node):
+        if bounds_anchor(node.get("anchor")):
+            return dict(kind="bounds", at=node["anchor"])
+        return node.get("source")
+
+    return {n["id"]: (n["input"], source(n), n["reference"], n.get("align"))
             for n in plan["nodes"] if n["op"] == "attach"}
 
 

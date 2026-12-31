@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from graphlib import CycleError, TopologicalSorter
 
 from core.coordinates import AXES, BOX_ANCHORS, PLANE_NORMAL, center_offset, span
-from core.feature_dimensions import dimension_slots, parse_dimension, quantity
+from core.feature_dimensions import bounds_anchor, dimension_slots, parse_dimension, quantity
 from core.planar_profile import validate_profile
 
 PATTERN_OPS = frozenset(("linear_pattern", "polar_pattern"))
@@ -24,11 +24,14 @@ MAX_PATTERN_INSTANCES = 256
 _FIELDS = {
     "box": {"size", "origin", "anchor"},
     "cylinder": {"radius", "height", "origin", "axis", "anchor", "start", "end"},
+    "arc_sweep": {"start", "via", "end", "radius"},
+    "add_arch": {"input", "side", "axis", "span", "gap", "radius", "offset"},
     "extrude": {"profile", "plane", "origin", "distance"},
     "revolve": {"profile", "plane", "origin", "axis", "angle"},
     "linear_pattern": {"input", "count", "step"},
     "polar_pattern": {"input", "count", "origin", "axis", "angle"},
     "translate": {"input", "offset"},
+    "rotate": {"input", "origin", "axis", "angle"},
     "attach": {"input", "reference", "anchor", "source", "align", "gap", "offset"},
     "cut": {"left", "right", "keep_clear"},
     "union": {"left", "right"},
@@ -144,7 +147,7 @@ def _attachment(node, scalar, xyz):
             keys.add("node")
         _check_keys(raw, keys, f"{name}.{field}")
         at = raw.get("at", ["center"] * 3)
-        if not isinstance(at, list) or len(at) != 3 or any(k not in ("min", "center", "max") for k in at):
+        if not bounds_anchor(at):
             reject(field + ".at", "Use three bounds anchors in XYZ order: min, center or max.")
         ref = dict(kind="bounds", at=at.copy())
         if target:
@@ -156,7 +159,10 @@ def _attachment(node, scalar, xyz):
     if "anchor" in node:
         if "source" in node:
             reject("anchor", "Use either an explicit world anchor or a source selector.")
-        result["anchor"] = xyz(node["anchor"], "anchor")
+        if bounds_anchor(node["anchor"]):
+            result["source"] = dict(kind="bounds", at=node["anchor"].copy())
+        else:
+            result["anchor"] = xyz(node["anchor"], "anchor")
     if "source" in node:
         result["source"] = endpoint("source")
     if "align" in node:
@@ -293,6 +299,26 @@ def _resolve_node(node, params, dimensions):
             if anchor == "center":
                 origin = [v - d * height / 2 for v, d in zip(origin, AXES[axis])]
             resolved.update(origin=origin, height=height, axis=axis)
+    elif op == "arc_sweep":
+        from core.arc_sweep import Arc
+        resolved.update(start=vector("start"), via=vector("via"), end=vector("end"),
+                        radius=scalar(node.get("radius"), "radius", positive=True))
+        try:
+            Arc.from_node(resolved)
+        except ValueError as exc:
+            raise FeatureError("invalid_value", str(exc), name) from exc
+    elif op == "add_arch":
+        side = node.get("side")
+        if not isinstance(side, str) or side.lstrip("+") not in AXES or len(side) > 2:
+            raise FeatureError("invalid_value", "Choose a signed side, e.g. +Y.", f"{name}.side")
+        if node.get("axis") not in ("X", "Y", "Z"):
+            raise FeatureError("invalid_value", "Use X, Y or Z for the span axis.", f"{name}.axis")
+        radius = scalar(node.get("radius"), "radius", positive=True)
+        resolved.update(input=_name(node.get("input"), f"{name}.input"), axis=node["axis"],
+                        side=side if len(side) == 2 else "+"+side, radius=radius,
+                        span=scalar(node.get("span"), "span", positive=True),
+                        gap=scalar(node.get("gap"), "gap", positive=True),
+                        offset=vector("offset", [0, 0, 0]))
     elif op in ("extrude", "revolve"):
         plane = node.get("plane", "XY")
         if not isinstance(plane, str) or plane not in PLANE_NORMAL:
@@ -335,6 +361,12 @@ def _resolve_node(node, params, dimensions):
     elif op == "translate":
         resolved["input"] = _name(node.get("input"), f"{name}.input")
         resolved["offset"] = vector("offset")
+    elif op == "rotate":
+        angle = scalar(node.get("angle"), "angle")
+        if not 0 < abs(angle) < 360:
+            raise FeatureError("invalid_value", "Use a nonzero signed rotation under 360 degrees.", f"{name}.angle")
+        resolved.update(input=_name(node.get("input"), f"{name}.input"), axis=world_axis(),
+                        origin=vector("origin", [0, 0, 0]), angle=angle)
     elif op == "attach":
         resolved.update(_attachment(node, scalar, xyz))
     else:
@@ -472,6 +504,7 @@ def _compile(plan: dict, changed: Iterable[str]) -> tuple[list[dict], list[str]]
     # Only compute envelopes in the source subgraphs of actual dimension links.
     # Existing plans without links keep the ordinary preflight boundary.
     sources = {ref[0] for values in references.values() for ref in values.values()}
+    sources.update(n["input"] for n in nodes if n["op"] == "add_arch")
     for name in reversed(order):
         if name in sources:
             sources.update(inputs[name].values())
@@ -484,6 +517,9 @@ def _compile(plan: dict, changed: Iterable[str]) -> tuple[list[dict], list[str]]
             else:
                 dimensions = _solve(raw, references[name], known)
                 node, used = _resolve_node(raw, params, dimensions)
+            if node["op"] == "add_arch":
+                from core.arch_feature import place_arch
+                node = place_arch(node, known[node["input"]])
         except FeatureError as exc:
             exc.diagnostic.update(node=name, operation=raw["op"])
             raise
@@ -499,7 +535,7 @@ def _compile(plan: dict, changed: Iterable[str]) -> tuple[list[dict], list[str]]
                 raise FeatureError("invalid_solid", "Use a single solid as a pattern seed.",
                                    f"{name}.input", node=name, operation=node["op"])
             patterns.add(name)
-        elif node["op"] in ("translate", "attach") and node["input"] in patterns:
+        elif node["op"] in ("translate", "rotate", "attach") and node["input"] in patterns:
             patterns.add(name)
         if name in sources:
             from core.plan_preflight import envelope_for

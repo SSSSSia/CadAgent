@@ -54,11 +54,12 @@ def verify_process(panel, preview, attempts=False):
             if dialog:
                 dialog.reject()
 
-    panel.pages.setCurrentIndex(2)
+    panel.btn_activity.trigger()
     W.QApplication.processEvents()
     assert panel.btn_process.isVisible() and panel.btn_process.isEnabled()
     QtCore.QTimer.singleShot(150, inspect)
     panel.btn_process.click()
+    panel.btn_back.click()
     panel.pages.setCurrentIndex(0)
     if errors:
         raise errors[0]

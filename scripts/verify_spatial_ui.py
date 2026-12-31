@@ -202,6 +202,11 @@ def verify_spatial_ui(panel, send, preview):
         rejected = panel._session.design_reports[-1]
         assert rejected["intent"]["stage"] == "candidate" and rejected["host_summary"]
         assert panel.model_status.text() == "候选方案有偏差", panel.model_status.text()
+        assert panel.btn_details.isVisible() and panel.pages.count() == 2
+        panel.btn_details.click()
+        assert panel.steps_display.isVisible() and not panel.btn_details.isVisible()
+        panel.btn_back.click()
+        assert panel.chat_display.isVisible() and panel.btn_details.isVisible()
         chat = panel.chat_display.toPlainText()
         assert chat.count("未发布模型") == 1 and "开口未通过核对" in chat and t("chat_report") in chat, chat
         assert panel.session_combo.currentText().startswith("生成一个沿 +Z 开口")
@@ -342,6 +347,15 @@ def verify_spatial_ui(panel, send, preview):
         App.closeDocument(doc.Name)
         doc = App.newDocument("ScopedInputs")
         _verify_numbered_ui(panel, send, doc)
+        switch_test_session()
+        App.closeDocument(doc.Name)
+        doc = App.newDocument("OpenDesign")
+        from verify_open_design import verify_open_ui, verify_react_ui
+        verify_open_ui(panel, send, preview, doc)
+        switch_test_session()
+        App.closeDocument(doc.Name)
+        doc = App.newDocument("TextModel")
+        verify_react_ui(panel, send, preview, doc)
         switch_test_session()
         App.closeDocument(doc.Name)
         doc = App.newDocument("ReviewedEdit")

@@ -207,6 +207,8 @@ def _place(parts, node):
             copy = part.copy()
             if node["op"] == "translate":
                 copy.translate(Vector(*node["offset"]))
+            elif node["op"] == "rotate":
+                copy.rotate(Vector(*node["origin"]), Vector(*AXES[node["axis"]]), node["angle"])
             elif node["op"] == "linear_pattern":
                 copy.translate(Vector(*(i * d for d in node["step"])))
             else:
@@ -231,7 +233,10 @@ def _affected_parts(model, nodes, changed):
                 return None
         elif op in ("cut", "union", "intersect"):
             parts[name] = parts[node["left"]] + parts[node["right"]]
-        elif op == "translate" or op in PATTERN_OPS:
+        elif op == "add_arch":
+            # With unchanged placement the added material is identical.
+            parts[name] = parts[node["input"]]
+        elif op in ("translate", "rotate") or op in PATTERN_OPS:
             source = parts[node["input"]]
             if len(source) * node.get("count", 1) > _LIMIT:
                 return None

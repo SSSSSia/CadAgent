@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Open-ended requests can produce editable drafts with host-selected checks for material, joints and passages. The workbench separates design assumptions from geometry measured in the document.
+- Added rigid rotation about a pivot, round arc sweeps and curved connections relative to a support. Existing saved workflows can still use the legacy Python helpers.
+- Chat shows the current action, the reason for a revision and the corresponding measurements. Activity moved to the overflow menu. Failures offer a direct link to details.
+
 ## v1.4.1 (2026-11-15)
 
 A full review cycle (S11): three parallel deep reviews produced 79 findings;

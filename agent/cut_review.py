@@ -40,7 +40,7 @@ def _route(nodes, name):
         role, node = parents[key][0]
         if node["op"] == "translate":
             offset = [a+b for a, b in zip(offset, node["offset"])]
-        elif node["op"] == "union":
+        elif node["op"] in ("union", "add_arch"):
             joined = True
         elif node["op"] != "intersect" and not (node["op"] == "cut" and role == "left"):
             return
@@ -76,7 +76,7 @@ def _placed_regions(nodes, parents, shapes, cut):
     while key != nodes[-1]["id"]:
         (role, node), = parents[key]
         op = node["op"]
-        if op in PATTERN_OPS or op in ("attach", "translate"):
+        if op in PATTERN_OPS or op in ("attach", "translate", "rotate"):
             # Read the rigid movement from the evaluated B-rep, including
             # non-identity input locations and turns about off-origin pivots.
             moved = shapes[node["id"]]
@@ -91,7 +91,7 @@ def _placed_regions(nodes, parents, shapes, cut):
                     copy.Placement = delta.multiply(region.Placement)
                     copies.append(copy)
             regions = copies
-        elif op not in ("union", "intersect") and not (op == "cut" and role == "left"):
+        elif op not in ("union", "intersect", "add_arch") and not (op == "cut" and role == "left"):
             raise ValueError
         key = node["id"]
     return regions

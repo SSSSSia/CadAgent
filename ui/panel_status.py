@@ -5,7 +5,6 @@ import time
 
 from PySide6 import QtCore
 
-import core.config as _config
 from ui.strings import t
 
 
@@ -23,28 +22,18 @@ class _PanelStatusMixin:
     def _setup_status(self):
         """Initialize status state and timer. Call once from _setup_ui()."""
         self._status_state = "idle"
-        self._status_tool_name = ""
-        self._status_tool_desc = ""
         self._status_phase_start = 0.0
         self._status_timer = QtCore.QTimer(self)
         self._status_timer.setInterval(500)
         self._status_timer.timeout.connect(self._status_tick)
 
-    def _status_set(self, state, detail=""):
+    def _status_set(self, state):
         """Transition to a new status state and update display immediately."""
         self._status_state = state
         self._status_phase_start = time.time()
 
-        if state == "thinking":
-            self._status_tool_name = ""
-            self._status_tool_desc = ""
-        elif state == "executing_tool":
-            self._status_tool_name = detail
-            self._status_tool_desc = ""
-        elif state == "idle":
+        if state == "idle":
             self._status_timer.stop()
-            self._status_tool_name = ""
-            self._status_tool_desc = ""
             self._status_phase_start = 0.0
 
         if state in ("thinking", "executing_tool", "stopping"):
@@ -82,34 +71,13 @@ class _PanelStatusMixin:
 
         elapsed = time.time() - self._status_phase_start if self._status_phase_start else 0
         elapsed_str = self._format_elapsed(elapsed)
-        iter_str = (
-            f"  [{self._loop.budget.calls}/{_config.MAX_ITERATIONS}]"
-            if self._loop and self._loop.budget.calls > 0
-            else ""
-        )
-
-        if state == "thinking":
-            return t("status_thinking", elapsed=elapsed_str, iters=iter_str)
-
-        if state == "executing_tool":
-            tool = self._status_tool_name
-            desc = self._status_tool_desc
-            if desc:
-                display = desc[:40] + ("..." if len(desc) > 40 else "")
-                return t(
-                    "status_executing_desc",
-                    tool=tool, desc=display, elapsed=elapsed_str, iters=iter_str,
-                )
-            label_key = {
-                "apply_features": "tool_apply_features",
-                "execute_code": "tool_execute_code",
-                "undo_last": "tool_undo_last",
-                "capture_view": "tool_capture_view",
-                "analyze_image": "tool_analyze_image",
-                "export_step": "tool_export_step",
-            }.get(tool)
-            label = t(label_key) if label_key else tool
-            return t("status_executing", label=label, elapsed=elapsed_str, iters=iter_str)
+        if state in ("thinking", "executing_tool"):
+            if self._turn_active:
+                # The banner explains the current action on both tabs. Counts
+                # and tool metadata belong only to the on-demand activity page.
+                total = time.time() - self._loop.start_time if self._loop else elapsed
+                return t("chat_elapsed", elapsed=self._format_elapsed(total))
+            return t("status_working", elapsed=elapsed_str)
 
         if state == "stopping":
             return t("status_stopping", elapsed=elapsed_str)

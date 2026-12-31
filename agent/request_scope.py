@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import re
 
+from core.design_action import creation_request, discussion_only
 from core.text_utils import strip_markdown
 
 
@@ -39,7 +40,7 @@ _FINISHES = {
 
 def read_only(request: str) -> bool:
     """An explicit instruction to leave the document intact also applies to inspection."""
-    return bool(_NO_EDITS.search(request.strip()))
+    return bool(_NO_EDITS.search(request.strip()) or discussion_only(request))
 
 
 def view_only(request: str) -> bool:
@@ -56,9 +57,9 @@ def view_only(request: str) -> bool:
 def requests_edit(request: str) -> bool:
     """A document alone is not evidence that the user wants it changed."""
     text = request.strip()
-    if read_only(text) or re.match(r"^(?:如何|怎样|怎么|为什么|how (?:to|do|can)|why\b)", text, re.I):
+    if read_only(text):
         return False
-    return bool(_EDIT.search(text))
+    return bool(_EDIT.search(text) or creation_request(text))
 
 
 def continued_request(previous: str, message: str) -> str:

@@ -675,7 +675,9 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
             if (supplied and not intent.brief and drafts and (not deferred or not drafts.brief_pending) and structured
                     and "plan" in args and target_doc is FreeCAD.ActiveDocument):
                 drafts.reject(args["plan"], target_doc, Evaluation(), exc.diagnostic)
-            return feature_model.Rejection(exc, drafts=drafts)
+            # Sampling can now discover a graph error before prepare().
+            # Return the same batch of diagnostics on either path.
+            return feature_model.Rejection(exc, plan=args.get("plan") if structured else None, drafts=drafts)
     local_changes = getattr(review, "local_changes", None)
     if getattr(review, "edit_regions", None) or local_changes is not None:
         if not structured or "changes" not in args or target_doc != FreeCAD.ActiveDocument:
@@ -731,6 +733,8 @@ def _execute_code_in_edit(args_json: str, *, _retry: bool, structured=False, reg
                 from agent.spatial_repair import check_private
                 model = check_private(intent, model, args, evaluation, review)
             if review is not None and not review.guarded:
+                from agent.build_events import notify
+                notify("measure")
                 try:
                     feature_model.check_candidate(model, review)
                 except feature_model.FeatureError as exc:

@@ -224,7 +224,7 @@ class _PanelParamsMixin:
         from agent.tools import dispatch_tool
         from agent.verification import GeometryResult
 
-        self._status_set("executing_tool", action.tool)
+        self._status_set("executing_tool")
         name, uid = _active_target()
         measuring = action.tool == "verify_geometry"
         args = dict(action.args)
@@ -305,7 +305,7 @@ class _PanelParamsMixin:
         local = self._journal is not None and not getattr(self, "_local_running", False)
         if local:
             self._begin_activity("local")
-        self._status_set("executing_tool", "apply_features" if state else "rebuild")
+        self._status_set("executing_tool")
         try:
             if state is None:
                 result = rebuild_with_params(params)
